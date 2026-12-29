@@ -216,10 +216,11 @@ class Worker:
         self.exit_reviews = 0
         self.output_recoveries: set[str] = set()
         self.messages = []
-        self.seen = {}
+        self.seen = set()
         self.stop = StopRule()
         self.reviewed = False
         self.rounds = 0
+        self.stop_reason = "worker"
         self.faults = []
         self.repairs = 0
         self.pending_method = None
@@ -1079,17 +1080,45 @@ class Worker:
             pieces.append("Limits encountered: " + ", ".join(sorted(set(self.faults))) + ".")
         return self.gateway.clean("\n".join(p for p in pieces if p) or "No verified output yet.")
 
+    def work_version(self) -> str:
+        """A committed output or application transition can justify a fresh read."""
+        return stable(
+            "work",
+            {p: v for p, v in self.io.written.items() if p in self.contracts.outputs},
+            {key: record.state for key, record in self.apps.actions.items()},
+        )
+
+    def observation(self, name: str, args: dict, value: object) -> str:
+        if name == "read_file":
+            # The view includes the file digest, selected page and position.
+            # Normalize path aliases and omit default options already in it.
+            args = {"path": self.io.path(args["path"])}
+        if name in {"view_page", "view_image"} and self.images:
+            value = self.images[-1]
+        if name in {"verify_file", "verify_claim", "check_table", "inspect_cad"}:
+            # Ignore the clock only in our own typed check results. Timestamps
+            # inside user files, sensor returns and other evidence are material.
+            def facts(item):
+                return {k: v for k, v in item.items() if k not in {"elapsed_s", "cost_usd"}}
+
+            if isinstance(value, list):
+                value = [facts(item) for item in value]
+            elif isinstance(value, dict) and "checks" in value:
+                value = {**value, "checks": [facts(item) for item in value["checks"]]}
+        return stable("observation", name, args, value)
+
     async def invoke(self, call: dict):
         name = call["name"]
+        args = None
         try:
             args = arguments(call, self.tools)
-            token = stable("invocation", name, args)
             if call["id"] in self.seen:
                 raise ValueError("duplicate call ID, inspect existing result")
-            self.seen[call["id"]] = token
+            self.seen.add(call["id"])
             self.budget.tools += 1
             value = await self.dispatch(name, args)
             body = json.dumps(value, default=str, ensure_ascii=False)
+            signal = self.observation(name, args, value), True
         except (taskbridge.Cancelled, Exhausted):
             raise
         except (
@@ -1112,13 +1141,15 @@ class Worker:
             body = json.dumps(
                 {"error": type(exc).__name__, "detail": self.gateway.clean(str(exc))[:320]}
             )
+            signal = stable("failed", name, args, body), False
         remaining = round(self.budget.left, 2)
         cue = " Save a usable first version now." if self.budget.save_due else ""
-        return {
+        message = {
             "role": "tool",
             "tool_call_id": call["id"],
             "content": clip(self.gateway.clean(body)) + f"\nRemaining {remaining}s." + cue,
         }
+        return message, signal
 
     async def next_turn(self):
         # Never resend an identical rejected prompt. Keep opaque continuation
@@ -1299,7 +1330,7 @@ class Worker:
                         + self.gateway.clean(json.dumps(data)),
                     },
                 ]
-        while self.rounds < 300 and self.budget.left > self.budget.reserve:
+        while self.budget.left > self.budget.reserve:
             self.rounds += 1
             try:
                 reply = await self.next_turn()
@@ -1320,6 +1351,7 @@ class Worker:
                     or self.session.cancelled.is_set()
                 ):
                     self.faults.append("output limit")
+                    self.stop_reason = "response_limit"
                     return await self.settle("Stopped at the response size limit.")
                 self.output_recoveries.add(version)
                 self.messages.append(
@@ -1364,14 +1396,17 @@ class Worker:
                     )
                     continue
                 break
-            prior = (dict(self.io.written), len(self.apps.actions), self.repairs)
+            prior = self.work_version()
             self.audit_pending = True
             results = []
+            attempts = []
             self.is_single_call = len(reply.calls) == 1
             for call in reply.calls.values():
                 if self.budget.left < min(1.0, self.budget.seconds * 0.1):
                     raise Exhausted("closing window reached")
-                results.append(await self.invoke(call))
+                message, signal = await self.invoke(call)
+                results.append(message)
+                attempts.append(signal)
                 self.session.final_message = self.closing("Work in progress. Final review incomplete.")
             self.messages.append(reply.message())
             self.messages.extend(results)
@@ -1381,6 +1416,7 @@ class Worker:
                     issues = await self.audit()
                     if not issues and complete(self.checks):
                         self.table_receipt = True
+                        self.stop_reason = "receipt"
                         self.session.final_message = self.closing(self.receipt)
                         break
                 self.expand()
@@ -1398,23 +1434,15 @@ class Worker:
                     }
                 )
                 self.images = []
-            signature = stable(
-                "step",
-                [(c["name"], c["arguments"]) for c in reply.calls.values()],
-                [m["content"].rsplit("\nRemaining", 1)[0] for m in results],
-            )
-            progress = prior != (dict(self.io.written), len(self.apps.actions), self.repairs)
-            # Distinct, successful reads are progress before any outputs exist.
-            learned = signature not in self.stop.seen and any(
-                not row["content"].startswith('{"error":') for row in results
-            )
-            if self.stop.update(signature, progress or learned, new_evidence=progress):
+            if self.stop.record(prior, self.work_version(), attempts):
+                self.stop_reason = "stalled"
                 self.faults.append("repeated unchanged action")
                 self.session.final_message = await self.settle(
                     "Stopped after repeated actions without progress."
                 )
                 break
         else:
+            self.stop_reason = "reserve"
             self.session.final_message = await self.settle("Reached the work limit.")
         return self.session.final_message
 
@@ -1432,6 +1460,8 @@ class Worker:
         )
         summary = {
             "event": "usage_summary",
+            "rounds": self.rounds,
+            "stop_reason": self.stop_reason,
             "calls": self.budget.calls,
             "tool_calls": self.budget.tools,
             "observed_tokens": self.budget.usage.total,
@@ -1504,6 +1534,13 @@ async def solve(session: taskbridge.Session) -> str:
         ):
             return await worker.run()
     except (Exhausted, ModelFault, TimeoutError) as exc:
+        worker.stop_reason = (
+            "budget"
+            if isinstance(exc, Exhausted)
+            else "deadline"
+            if isinstance(exc, TimeoutError)
+            else "model"
+        )
         worker.faults.append(type(exc).__name__)
         return await worker.settle("Stopped before another model turn.")
     finally:

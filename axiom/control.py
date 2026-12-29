@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import math
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
+from collections.abc import Hashable
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -235,11 +236,38 @@ class Scheduler:
 
 @dataclass
 class StopRule:
-    seen: set[str] = field(default_factory=set)
+    """Track results within a project version, independent of turn encoding.
+
+    The window contains short fingerprints only. It bounds the cost of
+    detecting loops, never the number of distinct productive observations.
+    """
+
+    seen: OrderedDict[Hashable, None] = field(default_factory=OrderedDict)
     stalled: int = 0
 
-    def update(self, state: str, progress: bool, new_evidence: bool = False) -> bool:
+    def _remember(self, key: Hashable) -> bool:
+        if key in self.seen:
+            self.seen.move_to_end(key)
+            return False
+        self.seen[key] = None
+        if len(self.seen) > 8192:
+            self.seen.popitem(last=False)
+        return True
+
+    def record(self, before: str, after: str, attempts: list[tuple[str, bool]]) -> bool:
+        """Return True on a repeated state or two turns without new evidence."""
+        self._remember(("version", before))
+        changed = self._remember(("version", after))
+        learned = False
+        for action, ok in attempts:
+            if ok and self._remember(("observation", before, action)):
+                learned = True
+        # A new companion error must not make an old success count again.
+        state = ("step", before, tuple(sorted(set(attempts))))
+        return self.update(state, changed or learned, new_evidence=changed)
+
+    def update(self, state: Hashable, progress: bool, new_evidence: bool = False) -> bool:
         repeat = state in self.seen and not new_evidence
-        self.seen.add(state)
+        self._remember(state)
         self.stalled = 0 if progress else self.stalled + 1
         return repeat or self.stalled >= 2
