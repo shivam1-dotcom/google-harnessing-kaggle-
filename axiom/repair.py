@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import secrets
 from collections.abc import Callable
@@ -42,6 +43,49 @@ def prefer(before: list[Check], after: list[Check], *, improved: bool = False) -
 
 class Regression(RuntimeError):
     pass
+
+
+class RejectedMethod(ValueError):
+    """An independent physical law rejected one calculation before any promotion."""
+
+    def __init__(self, check: Check):
+        super().__init__(check.reason)
+        self.check = check
+
+
+@dataclass(frozen=True)
+class Amendment:
+    """One proposed expression may change. Never mutate an accepted project."""
+
+    proposal: dict
+    index: int
+    check: Check
+
+    @classmethod
+    def bind(cls, args: dict, rejection: RejectedMethod):
+        failed = rejection.check
+        if failed.state != State.FAIL or not failed.outputs or not failed.key.startswith("physical/"):
+            return None
+        if len(json.dumps(args, ensure_ascii=False).encode()) > 120000:
+            return None
+        index = [i for i, c in enumerate(args["calculations"]) if "physical/" + c["key"] == failed.key]
+        if len(index) != 1:
+            return None
+        return cls(copy.deepcopy(args), index[0], failed)
+
+    @property
+    def target(self):
+        return self.proposal["calculations"][self.index]["key"]
+
+    def amend(self, expression):
+        current = self.proposal["calculations"][self.index]["expression"]
+        if not isinstance(expression, str) or not expression.strip() or len(expression) > 512:
+            raise ValueError("supply a short replacement expression")
+        if expression.strip() == current.strip():
+            raise ValueError("the rejected expression is unchanged")
+        args = copy.deepcopy(self.proposal)
+        args["calculations"][self.index]["expression"] = expression
+        return args
 
 
 @dataclass

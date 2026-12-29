@@ -31,7 +31,7 @@ from .evidence import (
     unit,
 )
 from .io import MAX_PROJECT, TaskIO, sha
-from .repair import Regression, Transaction, prefer
+from .repair import Regression, RejectedMethod, Transaction, prefer
 
 
 def complete(checks: list[Check]) -> bool:
@@ -182,7 +182,7 @@ class Project:
                 self.graph.link(k, "written-to", d.id)
         for check in self.physical(probe=True):
             if check.state != State.PASS:
-                raise ValueError(check.reason)
+                raise RejectedMethod(check)
 
     def physical(self, *, probe=False):
         return [
