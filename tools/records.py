@@ -12,6 +12,7 @@ from axiom.control import Usage, count
 
 from .analysis import FAILURES, average
 from .audit import KIT_SHA, digest, load_kit, private_path, roster
+from .provenance import verify_design
 
 
 def read_json(path: Path):
@@ -182,6 +183,7 @@ def official_records(kit: Path, run: Path, design: dict):
         raise ValueError("dataset changed since design")
     raw = read_json(run / "export.json")
     source = raw["harness"]
+    verify_design(design, source)
     dev_digest = art.dev_set_digest(art.DEV_SET_FILE)
     if (
         source.get("dirty") is not False
@@ -208,6 +210,9 @@ def official_records(kit: Path, run: Path, design: dict):
             "kit_sha",
             "harness_sha",
             "config_digest",
+            "code_digest",
+            "policy_digest",
+            "tree",
             "arm",
             "repeat",
             "worker_model",

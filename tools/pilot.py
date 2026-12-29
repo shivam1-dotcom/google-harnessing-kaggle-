@@ -25,6 +25,7 @@ from .audit import (
     roster,
     validate_config,
 )
+from .provenance import receipt, snapshot
 from .records import read_json
 
 MUST_PASS = ("submission.yaml", "files", "build", "model", "listen", "smoke", "mcp", "cancel")
@@ -37,7 +38,9 @@ def stage_audit(check):
         for name in MUST_PASS
         if not any(s["name"] == name and s["status"] == "pass" for s in stages)
     ]
-    issues = [s["name"] for s in stages if s["status"] in {"fail", "skip"}]
+    issues = [s["name"] for s in stages if s["status"] not in {"pass", "warn"}]
+    if check.get("unready", "") not in {"", "artifacts", "own-model"}:
+        issues.append("repository not ready")
     if "cancel" not in check.get("requested", []):
         issues.append("cancellation not requested")
     return {
@@ -156,7 +159,9 @@ def launch(args):
     if args.repeat < 1:
         raise ValueError("invalid repeat")
     art, _ = load_kit(kit)
-    tree = art.harness_tree(art.from_ls_tree(git(entry, "ls-tree", "-rlz", "HEAD")))
+    entries = art.from_ls_tree(git(entry, "ls-tree", "-rlz", "HEAD"))
+    tree = art.harness_tree(entries)
+    config = (entry / "submission.yaml").read_bytes()
     design = {
         "kind": "generation",
         "utc_started": datetime.now(UTC).isoformat(),
@@ -165,7 +170,8 @@ def launch(args):
         "harness_sha": head(entry),
         "tree": tree,
         "entry_name": sub.name,
-        "config_digest": digest((entry / "submission.yaml").read_bytes()),
+        "config_digest": digest(config),
+        **snapshot(art, entries, config),
         "arm": args.arm,
         "tasks": tasks,
         "worker_model": sub.model.api,
@@ -181,14 +187,16 @@ def launch(args):
         "no_export": args.no_export,
     }
     out.parent.mkdir(parents=True, exist_ok=True)
-    receipt = out.with_name(out.name + ".design.json")
-    with receipt.open("x", encoding="utf8") as dest:
+    design_file = out.with_name(out.name + ".design.json")
+    with design_file.open("x", encoding="utf8") as dest:
         json.dump(design, dest, indent=2)
     # No accidental fallback to cloud judge, proxy settings or hosted endpoints.
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("JUDGE_", "MODEL_", "OPENAI_", "ANTHROPIC_", "GOOGLE_", "GEMINI_", "HF_"))
+        if not k.startswith(
+            ("JUDGE_", "MODEL_", "OPENAI_", "ANTHROPIC_", "GOOGLE_", "GEMINI_", "HF_", "UV_ENV_FILE")
+        )
     }
     base = ["uv", "run", "python"]
     connection = ["--env-file", str(envfile), "--model-base-url", address]
@@ -211,11 +219,16 @@ def launch(args):
         result = subprocess.run(cmd, cwd=kit, env=env, check=False)
         if result.returncode:
             return result.returncode, {"blocked": "kit check failed, inspect its local report"}
-        stages = stage_audit(read_json(check_dir / "check.json"))
+        observed = read_json(check_dir / "check.json")
+        if observed.get("submission") != sub.name:
+            raise ValueError("different submission in kit check report")
+        stages = stage_audit(observed)
         if not stages["complete"]:
             return 2, stages
     if head(entry) != design["harness_sha"] or not is_clean(entry):
         raise ValueError("checkout changed during preflight")
+    if args.check_first:
+        receipt(check_dir / "check.json", design)
     cmd = [
         *base,
         "eval/run.py",

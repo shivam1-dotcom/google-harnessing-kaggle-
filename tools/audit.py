@@ -182,6 +182,8 @@ def batch_reader(entry, blobs):
 
 
 def committed(kit: Path, entry: Path = ROOT):
+    from .provenance import snapshot
+
     art, spec = load_kit(kit)
     revision = head(entry)
     entries = art.from_ls_tree(git(entry, "ls-tree", "-rlz", revision))
@@ -240,6 +242,7 @@ def committed(kit: Path, entry: Path = ROOT):
         "tree": harness_tree,
         "dev_digest": dev_digest,
         "config_sha256": digest(config),
+        **snapshot(art, entries, config),
         "model": sub.model.api,
         "tracked_bytes": total,
         "git_bytes": storage,

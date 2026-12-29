@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import audit, pilot, records, report
+from . import audit, pilot, provenance, records, report
 
 WORK = audit.ROOT.parent / "work"
 
@@ -154,13 +154,27 @@ def execute(args):
         blocking = list(info["source_problems"])
         if not args.source_only:
             blocking += info["artifact_problems"]
+            origins = [r for r in rows if r["run_id"] in args.runs]
             if not args.check:
                 blocking.append("no recorded Linux kit check with model, smoke, MCP and cancel")
             else:
-                info["stages"] = pilot.stage_audit(records.read_json(args.check))
+                check = records.read_json(args.check)
+                info["stages"] = pilot.stage_audit(check)
                 if not info["stages"]["complete"]:
                     blocking.append("one or more kit stages incomplete")
-            origins = [r for r in rows if r["run_id"] in args.runs]
+                proof = args.check.with_name("verification.json")
+                if not proof.is_file():
+                    blocking.append("missing verification.json from the checked development checkout")
+                else:
+                    blocking.extend(
+                        provenance.release_errors(
+                            check,
+                            records.read_json(proof),
+                            info,
+                            origins,
+                            audit.digest(args.check.read_bytes()),
+                        )
+                    )
             if not origins or set(args.runs) != {r["run_id"] for r in origins}:
                 blocking.append("identify actual generating runs and verify the configuration delta")
             blocking += audit.origin_errors(exports, origins)
