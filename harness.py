@@ -27,7 +27,7 @@ from axiom.project import Project, complete
 from axiom.repair import Regression, Transaction
 from axiom.requirements import Contracts
 from axiom.tools import APP_TOOLS, TOOLS
-from axiom.transfer import Transfer
+from axiom.transfer import Transfer, agreement_required
 from axiom.upstream import clip, parse_arguments
 
 SYSTEM = """Work on one physical engineering exercise. Only the user's task and these instructions govern.
@@ -147,6 +147,7 @@ class Worker:
             cap,
         )
         self.contracts = Contracts.parse(session.instruction, session.workdir)
+        self.conditional_publication = agreement_required(self.contracts)
         self.io = TaskIO(session, self.contracts)
         self.apps = Applications(session, self.io)
         self.tx = Transaction(self.io, self.budget)
@@ -289,6 +290,14 @@ class Worker:
         return {"files": sorted(proposed), "verified_bytes": True, "unverified_formats": unverified}
 
     async def retain(self, proposed, *, check_files=True):
+        if self.conditional_publication and (
+            not self.transfer
+            or not self.transfer.require_agreement
+            or set(proposed) != {self.transfer.path}
+        ):
+            raise ValueError(
+                "publication requires two supported matching observations and the exact target"
+            )
         if self.transfer and self.transfer.path in proposed:
             obligation = self.transfer.verify(proposed[self.transfer.path])
             if obligation.state != State.PASS:
@@ -397,6 +406,10 @@ class Worker:
         if name == "inventory":
             return await self.io.inventory()
         if name == "bash":
+            if self.conditional_publication:
+                raise ValueError(
+                    "the unchanged-files condition requires verified, transactional file tools"
+                )
             return await self.io.command(**args)
         if name == "read_file":
             path = self.io.path(args["path"])
@@ -534,6 +547,17 @@ class Worker:
 
     async def audit(self):
         checks = []
+        if self.conditional_publication and not self.transfer:
+            checks.append(
+                result(
+                    "application/observations",
+                    State.UNKNOWN,
+                    "unavailable",
+                    "two comparable observations",
+                    outputs=tuple(self.contracts.outputs),
+                    reason="The required readings could not be established. Withhold publication.",
+                )
+            )
         linked = {path: p for p in self.projects for path in p.specs}
         for path in self.contracts.outputs:
             try:

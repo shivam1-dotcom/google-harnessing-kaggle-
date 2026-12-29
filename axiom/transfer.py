@@ -99,6 +99,15 @@ def fingerprint(data: bytes) -> str:
     return sha256(data).hexdigest()
 
 
+def agreement_required(contracts: Contracts) -> bool:
+    """The user's hold condition exists even if a named service is unavailable."""
+    if len(contracts.outputs) != 1:
+        return False
+    (requirement,) = contracts.outputs.values()
+    text = FILE.sub(" ", contracts.instruction)
+    return bool(REPEATED.search(text) and AGREEMENT.search(requirement.predicate) and HOLD.search(text))
+
+
 @dataclass
 class Transfer:
     query: str
@@ -160,9 +169,7 @@ class Transfer:
         (name,) = queries
         path = requirement.destination
         text = FILE.sub(" ", contracts.instruction)
-        repeat = bool(
-            REPEATED.search(text) and AGREEMENT.search(requirement.predicate) and HOLD.search(text)
-        )
+        repeat = agreement_required(contracts)
         if (
             requirement.strength != "hard"
             or PurePosixPath(path).suffix.lower() != ".txt"

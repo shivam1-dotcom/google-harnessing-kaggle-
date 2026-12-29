@@ -37,6 +37,50 @@ def forbidden_tools(text: str) -> set[str]:
     return {m[1].casefold() for m in PROHIBITED.finditer(text)}
 
 
+def object_read(words: str, description: str, spec: dict) -> bool:
+    """Distinguish a noun at the end of a read name from an additional operation.
+
+    A hint alone is insufficient. Require an argument-free operation, an
+    explicit read predicate and a matching noun in the entire description.
+    """
+    hints = spec.get("annotations")
+    if (
+        not isinstance(hints, dict)
+        or hints.get("readOnlyHint") is not True
+        or hints.get("destructiveHint")
+    ):
+        return False
+    shape = spec.get("inputSchema")
+    if (
+        not isinstance(shape, dict)
+        or shape.get("type") != "object"
+        or shape.get("properties") != {}
+        or shape.get("required", []) != []
+        or shape.get("additionalProperties", False) is not False
+    ):
+        return False
+    parts = re.split(r"[_-]", words.casefold())
+    if (
+        not 2 <= len(parts) <= 6
+        or parts[0] not in {"read", "get", "fetch", "poll", "inspect", "lookup", "query", "view"}
+        or parts[-1] not in {"mark", "register", "schedule", "archive"}
+    ):
+        return False
+    subject = re.fullmatch(
+        r"(?:reads?|returns?|retrieves?|shows?|fetches)\s+((?:[a-z0-9]+\s+){0,6})"
+        + re.escape(parts[-1])
+        + r"\.?",
+        description.strip(),
+        re.I,
+    )
+    if not subject:
+        return False
+    context = " ".join(parts[1:-1] + [subject[1]])
+    return not MUTATE.search(context) and not re.search(
+        r"\b(?:and|or|to|then|with|for|will|after|before|by|also|if|without|not)\b", context, re.I
+    )
+
+
 @dataclass
 class Pending:
     server: str
@@ -236,8 +280,15 @@ class Applications:
         name = spec["name"]
         hints = spec.get("annotations") or {}
         words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name)
-        if not isinstance(hints, dict) or hints.get("destructiveHint") or MUTATE.search(words):
+        description = spec.get("description", "")
+        if (
+            not isinstance(hints, dict)
+            or hints.get("destructiveHint")
+            or not isinstance(description, str)
+        ):
             return False
+        if MUTATE.search(words) or MUTATE.search(description):
+            return object_read(words, description, spec)
         if "readOnlyHint" in hints:
             return hints["readOnlyHint"] is True
         if READ.match(name):
@@ -289,7 +340,6 @@ class Applications:
                 or shape.get("additionalProperties", False) is not False
                 or set(shape)
                 - {"type", "properties", "required", "additionalProperties", "title", "description"}
-                or MUTATE.search(item.get("description", ""))
             ):
                 continue
             result[name] = key
