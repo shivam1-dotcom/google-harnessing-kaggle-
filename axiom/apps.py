@@ -6,6 +6,7 @@ import asyncio
 import copy
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass
 
 import taskbridge
@@ -212,6 +213,47 @@ class Applications:
             and RETRIEVAL.match(description)
             and not MUTATE.search(description)
         )
+
+    def named_queries(self, instruction: str, reserved: set[str]) -> dict[str, str]:
+        """Expose a bounded selection of unambiguous reads named by the task.
+
+        A tool name is a convenience for a model call, never permission to call
+        the server. Execution still uses read(), including its schema and action
+        checks. Do not put server-provided prose in the function definitions.
+        """
+        names = Counter(item["name"].casefold() for item in self.catalog.values())
+        occupied = {name.casefold() for name in reserved}
+        tokens = set(re.findall(r"[A-Za-z0-9_-]+", instruction))
+        result = {}
+        for key in sorted(self.catalog):
+            item = self.catalog[key]
+            name = item["name"]
+            folded = name.casefold()
+            if (
+                name not in tokens
+                or names[folded] != 1
+                or folded in occupied
+                or folded.startswith("mcp_")
+                or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{2,47}", name)
+                or key.count("/") != 1
+                or not self.is_read(key)
+            ):
+                continue
+            shape = item.get("inputSchema", {})
+            if (
+                shape.get("type") != "object"
+                or shape.get("properties") != {}
+                or shape.get("required", []) != []
+                or shape.get("additionalProperties", False) is not False
+                or set(shape)
+                - {"type", "properties", "required", "additionalProperties", "title", "description"}
+                or MUTATE.search(item.get("description", ""))
+            ):
+                continue
+            result[name] = key
+            if len(result) == 4:
+                break
+        return result
 
     async def _raw(self, key: str, arguments: dict) -> dict:
         if key not in self.catalog or not isinstance(arguments, dict):
