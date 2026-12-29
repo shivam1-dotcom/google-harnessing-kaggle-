@@ -218,6 +218,11 @@ class Projection:
     @classmethod
     def bind(cls, c, selection, path, columns, ids):
         origin = selection["path"]
+        if (
+            PurePosixPath(origin).suffix.lower() == ".xlsx"
+            and selection.get("visibility") != "dimensions-checked"
+        ):
+            raise ValueError("literal copy requires a visible worksheet selection")
         request = c.outputs.get(path)
         ext = PurePosixPath(path).suffix.lower()
         if (

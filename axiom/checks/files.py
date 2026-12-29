@@ -21,6 +21,7 @@ from .sources import (
     TITLE_FIELDS,
     Formula,
     document,
+    measurement_sheet,
     rows_from,
     sheet_rows,
     table_records,
@@ -78,7 +79,10 @@ def select_rows(
     ):
         raise ValueError("use distinct nonempty text IDs with exact case and zeros")
     try:
-        table = rows_from(raw, path, sheet)
+        if ext == ".xlsx":
+            table, visibility = measurement_sheet(raw, sheet, inspect_concealed=not literal)
+        else:
+            table = rows_from(raw, path, sheet)
     except (csv.Error, KeyError) as exc:
         raise ValueError("invalid sheet or delimited data") from exc
     if type(header_row) is not int or not 1 <= header_row < len(table):
@@ -137,6 +141,25 @@ def select_rows(
         "missing": [k for k, group in by_id.items() if not group],
         "repeated": [k for k, group in by_id.items() if len(group) > 1],
     }
+    if ext == ".xlsx":
+        # Include metadata used to identify issues. Keep unrelated annotations
+        # and rows outside the requested range out of the export decision.
+        positions = {i for i, label in enumerate(headers, 1) if label in names}
+        matched = {header_row, *(header_row + row[0] for row in result["rows"])}
+        try:
+            if visibility is None:
+                raise ValueError("worksheet defaults conceal cells")
+            visibility.require(matched, positions)
+        except ValueError:
+            if literal:
+                raise ValueError("review concealed cells before copying worksheet records") from None
+            result["visibility"] = "concealed"
+            result["warning"] = (
+                "A selected row, heading or supporting column is hidden. "
+                "Treat these as stored values and check the source before use."
+            )
+        else:
+            result["visibility"] = "dimensions-checked"
     if len(json.dumps(result, ensure_ascii=False).encode()) > 14000:
         raise ValueError("selection too large to return intact, use fewer IDs or columns")
     return result

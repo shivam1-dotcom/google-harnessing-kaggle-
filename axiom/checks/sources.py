@@ -112,14 +112,21 @@ def spreadsheet(raw: bytes, name: str = "", *, first: bool = True) -> tuple[str,
         return ws.title, sheet_rows(ws)
 
 
-def measurement_sheet(raw: bytes, name: str):
+def measurement_sheet(raw: bytes, name: str, *, inspect_concealed=False):
     """Bind values and dimension metadata to the same package and relationship."""
     with workbook(raw) as wb:
         ws = wb[name]
         if ws.sheet_state != "visible":
             raise ConcealedSheet("hidden worksheets need explicit review")
         rows = sheet_rows(ws)
-        return rows, SheetVisibility.read(raw, ws._worksheet_path)
+        try:
+            visibility = SheetVisibility.read(raw, ws._worksheet_path)
+        except ConcealedSheet:
+            if not inspect_concealed:
+                raise
+            # Permit inspecting raw rows while explicitly withholding approval.
+            visibility = None
+        return rows, visibility
 
 
 def sheet_rows(ws) -> list[list]:
