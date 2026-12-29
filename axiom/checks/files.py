@@ -5,18 +5,17 @@ from __future__ import annotations
 import ast
 import io
 import json
-import re
 from pathlib import PurePosixPath
 from time import perf_counter
 
 from ..archive import unpack
 from ..evidence import number
 from . import Check, State, compare, result
+from .formulas import check_formulas
 from .sources import MAX_BYTES, document, rows_from, spreadsheet, table_records, unique_dict
 
 TABLE = {".csv", ".tsv", ".xlsx"}
 TEXT = {".txt", ".md", ".docx", ".html", ".pdf", ".tex", ".rst", ".py"}
-ERRORS = (ValueError, KeyError, TypeError, IndexError, OSError, ImportError)
 
 
 def summary(raw: bytes, path: str, sheet: str = "", page: int = 1) -> dict:
@@ -239,57 +238,4 @@ def inspect_file(
         checks.append(
             result(key + "/parse", state, type(exc).__name__, "readable requested format", **base)
         )
-    return checks
-
-
-def check_formulas(path: str, rows: list[list], formulas: dict) -> list[Check]:
-    """Bounded SUM ranges, recomputed from cells, independent of display cache."""
-    from openpyxl.utils.cell import coordinate_to_tuple
-
-    checks = []
-    for addr, spec in formulas.items():
-        start = perf_counter()
-        k = "file/" + path + "/formula/" + addr
-        try:
-
-            def cell(at):
-                r, c = coordinate_to_tuple(at.replace("$", ""))
-                if min(r, c) < 1:
-                    raise ValueError("bad reference")
-                return rows[r - 1][c - 1]
-
-            actual = str(cell(addr)).replace(" ", "").replace("$", "").upper()
-            expected = spec["range"].upper().replace("$", "")
-            if not re.fullmatch(r"[A-Z]{1,3}[1-9]\d*:[A-Z]{1,3}[1-9]\d*", expected):
-                raise ValueError("bad range")
-            if actual != f"=SUM({expected})":
-                checks.append(result(k, State.FAIL, actual, expected, outputs=(path,), start=start))
-                continue
-            (r, c), (r2, c2) = map(coordinate_to_tuple, expected.split(":"))
-            if not (r <= r2 <= len(rows) and c <= c2 and (r2 - r + 1) * (c2 - c + 1) <= 100_000):
-                raise ValueError("invalid range")
-            value = sum(number(rows[i - 1][j - 1]) for i in range(r, r2 + 1) for j in range(c, c2 + 1))
-            tolerance = number(spec.get("tolerance", 0))
-            checks.append(
-                compare(
-                    k,
-                    abs(value - number(spec["value"])) <= tolerance,
-                    value,
-                    spec["value"],
-                    tolerance=str(tolerance),
-                    outputs=(path,),
-                    start=start,
-                )
-            )
-        except ERRORS as exc:
-            checks.append(
-                result(
-                    k,
-                    State.UNKNOWN,
-                    type(exc).__name__,
-                    "literal SUM inputs",
-                    outputs=(path,),
-                    start=start,
-                )
-            )
     return checks

@@ -63,6 +63,10 @@ def guard_zip(raw: bytes) -> None:
             raise ValueError("duplicate archive member")
 
 
+class Formula(str):
+    """Only cells with a real worksheet formula element receive this type."""
+
+
 def spreadsheet(raw: bytes, name: str = "", *, first: bool = True) -> tuple[str, list[list]]:
     """Read formulas, never trust the cache. Bound sparse sheet expansion."""
     import openpyxl
@@ -75,13 +79,24 @@ def spreadsheet(raw: bytes, name: str = "", *, first: bool = True) -> tuple[str,
         ws = wb[name] if name else wb.worksheets[0]
         if (ws.max_row or 1) * (ws.max_column or 1) > MAX_CELLS:
             raise ValueError("sheet exceeds inspection limit")
-        rows = []
-        count = 0
-        for row in ws.iter_rows(values_only=True):
-            count += max(1, len(row))
-            if count > MAX_CELLS:
+        # Do not let stale advertised dimensions hide extra rows or columns.
+        ws.reset_dimensions()
+        rows, width = [], 0
+        for row in ws.iter_rows(values_only=False):
+            width = max(width, len(row), 1)
+            if (len(rows) + 1) * width > MAX_CELLS:
                 raise ValueError("sheet exceeds inspection limit")
-            rows.append(list(row))
+            values = []
+            for cell in row:
+                value = cell.value
+                if cell.data_type == "f":
+                    if not isinstance(value, str):
+                        raise ValueError("unsupported array formula")
+                    value = Formula(value)
+                values.append(value)
+            rows.append(values)
+        for row in rows:
+            row.extend([None] * (width - len(row)))
         return ws.title, rows
     finally:
         wb.close()

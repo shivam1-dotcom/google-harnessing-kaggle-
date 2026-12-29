@@ -38,19 +38,27 @@ def workbook(fault=""):
         "stale cache": "=SUM(B2:B2)",
     }.get(fault, "=SUM(B2:B3)")
     ws.append(["sum", formula])
-    if fault == "outside sum":
+    if fault == "number as text":
+        ws["B2"] = "5"
+    if fault == "formula as text":
+        ws["B4"].data_type = "s"
+    if fault in {"outside sum", "hidden row"}:
         ws.append(["C", 3])
     out = io.BytesIO()
     wb.save(out)
     raw = out.getvalue()
-    if fault == "stale cache":
+    if fault in {"stale cache", "hidden row"}:
         dest = io.BytesIO()
         with zipfile.ZipFile(out) as original, zipfile.ZipFile(dest, "w") as changed:
             for entry in original.namelist():
                 b = original.read(entry)
                 if entry.endswith("worksheets/sheet1.xml"):
-                    b = b.replace(b"</f><v></v>", b"</f><v>17</v>")
-                    assert b"<v>17</v>" in b
+                    if fault == "stale cache":
+                        b = b.replace(b"</f><v></v>", b"</f><v>17</v>")
+                        assert b"<v>17</v>" in b
+                    else:
+                        b = b.replace(b"A1:B5", b"A1:B4")
+                        assert b"A1:B4" in b
                 changed.writestr(entry, b)
         return dest.getvalue()
     if fault == "corrupt ZIP":
@@ -102,6 +110,9 @@ def cases():
         "outside sum",
         "stale cache",
         "transposition",
+        "number as text",
+        "formula as text",
+        "hidden row",
         "corrupt ZIP",
     ]:
         yield Pair(
