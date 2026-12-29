@@ -110,12 +110,22 @@ TOOLS = [
     tool(
         "inspect_cad",
         "Inspect saved IFC or DXF geometry, length scale, classes and placements. "
-        "Bounded meshes are a sample. Bounding boxes by themselves cannot prove clashes.",
+        "Bounded meshes are a sample. Bounding boxes by themselves cannot prove clashes. "
+        "For IFC, optional clearances checks upright rectangular extrusions in one frame. "
+        "Give two element GUIDs and the required minimum in metres for each pair.",
         ["path"],
         path=S,
         schema=S,
         classes=SS,
         require_mesh={"type": "boolean"},
+        clearances=array(
+            obj(
+                ["first", "second", "minimum_m"],
+                first=S,
+                second=S,
+                minimum_m={"type": "number"},
+            )
+        ),
     ),
     tool(
         "view_page",

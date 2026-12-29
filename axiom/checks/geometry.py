@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 from time import perf_counter
 
 from . import Check, State, compare, result
+from .solids import evaluate, extract, selection
 from .sources import MAX_BYTES
 
 
@@ -81,7 +82,7 @@ def clearance(
     )
 
 
-def _ifc(data: bytes, *, mesh_limit: int = 8):
+def _ifc(data: bytes, *, mesh_limit: int = 8, requested=frozenset()):
     import ifcopenshell
     import ifcopenshell.geom
     import ifcopenshell.util.placement as placement
@@ -109,6 +110,7 @@ def _ifc(data: bytes, *, mesh_limit: int = 8):
     settings.set("use-world-coords", True)
     frames = []
     meshes = []
+    solids = {}
     missing = 0
     attempts = 0
     guids = set()
@@ -126,7 +128,7 @@ def _ifc(data: bytes, *, mesh_limit: int = 8):
             frames.append(
                 {"guid": obj.GlobalId, "type": obj.is_a(), "origin_m": [v * scale for v in origin]}
             )
-        if scale and obj.Representation and attempts < mesh_limit:
+        if scale and obj.Representation and (attempts < mesh_limit or obj.GlobalId in requested):
             attempts += 1
             try:
                 shape = ifcopenshell.geom.create_shape(settings, obj)
@@ -135,6 +137,19 @@ def _ifc(data: bytes, *, mesh_limit: int = 8):
                     continue
                 low, high = aabb(coords[i : i + 3] for i in range(0, len(coords), 3))
                 meshes.append({"guid": obj.GlobalId, "bounds_m": [low, high]})
+                if obj.GlobalId in requested and len(coords) == 24:
+                    try:
+                        solids[obj.GlobalId] = extract(obj, scale, coords, shape.geometry.faces)
+                    except (
+                        AttributeError,
+                        ArithmeticError,
+                        ValueError,
+                        TypeError,
+                        IndexError,
+                        RuntimeError,
+                    ):
+                        # Retain the mesh as a screening candidate only.
+                        continue
             except (RuntimeError, ValueError):
                 continue
     return {
@@ -147,7 +162,7 @@ def _ifc(data: bytes, *, mesh_limit: int = 8):
         "mesh_attempted": attempts,
         "mesh_read": len(meshes),
         "meshes": meshes,
-    }
+    }, solids
 
 
 def _dxf(data: bytes):
@@ -182,6 +197,7 @@ def model_report(
     schema: str = "",
     classes: tuple[str, ...] = (),
     require_mesh: bool = False,
+    clearances: list[dict] | None = None,
 ) -> tuple[dict, list[Check]]:
     start = perf_counter()
     k = "cad/" + path
@@ -190,9 +206,19 @@ def model_report(
         return {}, [result(k, State.UNKNOWN, "missing or oversized", "bounded file", **meta)]
     ext = PurePosixPath(path).suffix.lower()
     if ext not in {".ifc", ".dxf"}:
-        return {}, [result(k, State.NA, ext, "IFC or DXF", **meta)]
+        return {}, [
+            result(k, State.NA if clearances is None else State.UNKNOWN, ext, "IFC or DXF", **meta)
+        ]
     try:
-        data = _ifc(raw) if ext == ".ifc" else _dxf(raw)
+        pairs = selection(clearances)
+    except ValueError as exc:
+        return {}, [result(k + "/clearance", State.UNKNOWN, str(exc), "valid pairs", **meta)]
+    try:
+        requested = {guid for pair in pairs for guid in (pair.first, pair.second)}
+        if ext == ".ifc":
+            data, solids = _ifc(raw, requested=requested)
+        else:
+            data, solids = _dxf(raw), {}
     except ImportError:
         return {}, [result(k, State.UNKNOWN, "parser unavailable", ext, **meta)]
     except Exception as exc:
@@ -253,6 +279,9 @@ def model_report(
         checks.append(
             result(k + "/extents", State.UNKNOWN, "no resolved extents", "world coordinates", **meta)
         )
+    if pairs:
+        data["confirmed_prisms"] = sorted(solids)
+        checks.extend(evaluate(path, pairs, solids, start))
     return data, checks
 
 
