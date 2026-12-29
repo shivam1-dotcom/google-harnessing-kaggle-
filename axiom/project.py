@@ -211,7 +211,7 @@ class Project:
             )
         return checks
 
-    async def first_save(self) -> None:
+    async def first_save(self, guard=None) -> None:
         before = {}
         for path in self.specs:
             old = await self.io.read(path, missing=True)
@@ -223,6 +223,8 @@ class Project:
             proposed[p] = await asyncio.to_thread(render.render, spec, self.facts)
             if sum(map(len, proposed.values())) > MAX_PROJECT:
                 raise ValueError("project exceeds memory budget")
+        if guard:
+            await guard(proposed)
         self.saved = await self.tx.replace(proposed, before, lambda f: complete(self.validate(f)))
         self.io.contracts.sources.update(
             loc["path"] for group in self.readings.values() for loc in group
@@ -335,19 +337,84 @@ class Project:
                 )
             )
 
-    async def audit(self) -> None:
+    async def audit(self, guard=None) -> None:
         self.audit_complete = False
-        await self._audit()
+        await self._audit(guard=guard)
         self.audit_complete = True
 
-    async def _audit(self) -> None:
+    async def reconsider(self, changes, guard=None) -> Project:
+        """A reviewer may add primary evidence, never remove it or dictate the answer.
+
+        Work on a private copy and reuse only the single task I/O, budget and
+        transaction journal. Callers replace the project on success only.
+        """
+        if not self.audit_complete or not 1 <= len(changes) <= 16:
+            raise ValueError("use one to sixteen corrections on an audited project")
+        if self.budget.left <= self.budget.reserve:
+            raise Regression("verification reserve reached")
+        fork = copy.deepcopy(self, {id(obj): obj for obj in (self.io, self.budget, self.tx)})
+        fork.recomputed, fork.regenerated, fork.changed = [], [], []
+        proposals = {}
+        for change in changes:
+            key = key_name(change["key"])
+            if key in proposals or key not in self.readings or not self.graph.outputs(key):
+                raise ValueError("review a distinct, influential source input")
+            q = self.facts[key]
+            if change.get("frame", q.frame) != q.frame:
+                raise ValueError("review cannot change the coordinate frame")
+            proposals[key] = convert(change["value"], change["unit"], q.unit)
+            old = fork.readings[key]
+            additions = copy.deepcopy(change["sources"])
+            if not additions:
+                raise ValueError("cite the source for each proposed reading")
+            for loc in additions:
+                loc["path"] = primary_path(self.io, loc["path"])
+                # Distinct assets must not silently share a revision series.
+                if old and not any(
+                    ref["field"] == loc["field"] and ref.get("match", {}) == loc.get("match", {})
+                    for ref in old
+                ):
+                    raise ValueError("the primary data selector changed")
+                if loc not in old:
+                    old.append(loc)
+                if len(old) > 16:
+                    raise ValueError("too many primary locators")
+        all_inputs = fork.readings
+        if self.policy == "B":
+            # The general reviewer must explicitly find the suspect input and
+            # propose its value. Do not discover other errors on its behalf.
+            fork.readings = {
+                k: v for k, v in all_inputs.items() if k in proposals or k in self.evidence
+            }
+        await fork._audit(proposals, guard)
+        fork.readings = all_inputs
+        self.io.contracts.sources.update(loc["path"] for group in all_inputs.values() for loc in group)
+        return fork
+
+    async def _audit(self, proposals=None, guard=None) -> None:
         actual = {p: await self.io.read(p, missing=True) for p in self.specs}
         saved_checks = self.validate(actual)
-        if self.policy == "B":
+        if self.policy == "B" and not proposals:
             self.initial = self.checks = saved_checks
             return
+        previous = self.checks
+        old_sources = self.source_versions
+        if proposals and (not complete(saved_checks) or actual != self.saved):
+            raise Regression("review requires the previous verified files")
         await self.scan()
         sources, decisions = self.source_checks()
+        if proposals:
+            if any(self.source_versions.get(path) != version for path, version in old_sources.items()):
+                raise Regression("the original evidence has changed")
+            for key, proposed in proposals.items():
+                if decisions[key].value != proposed or decisions[key].state != State.PASS:
+                    raise Regression("proposed value lacks governing evidence")
+            prior = {c.key: c.state for c in previous}
+            for c in sources:
+                if c.key.split("/", 1)[1] not in proposals and (
+                    c.state == State.FAIL or (prior.get(c.key) == State.PASS and c.state != State.PASS)
+                ):
+                    raise Regression("new evidence compromises another quantity")
         for c in sources:
             name = c.key.split("/", 1)[1]
             choice = decisions[name]
@@ -378,8 +445,12 @@ class Project:
             return
         cause = [c.key.split("/", 1)[1] for c in sources if c.state == State.FAIL and c.outputs]
         if not cause:
+            if proposals and not any(prior.get("source/" + key) != State.PASS for key in proposals):
+                raise Regression("no new evidence or correction")
             return
         if self.budget.left <= self.budget.reserve:
+            if proposals:
+                raise Regression("verification reserve reached")
             return
         snapshot = copy.deepcopy((self.graph, self.facts))
         try:
@@ -423,6 +494,8 @@ class Project:
             if not accepted(new) or not any(new[p] != self.saved[p] for p in affected):
                 raise Regression("no measurable improvement")
             changed = {p: new[p] for p in affected}
+            if guard:
+                await guard(changed)
             saved = await self.tx.replace(
                 changed,
                 {p: self.saved[p] for p in affected},

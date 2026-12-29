@@ -42,7 +42,7 @@ async def worker(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_linked_to_unlinked_does_not_erase_existing_checks(worker):
+async def test_linked_after_unlinked_does_not_erase_existing_checks(worker):
     """A change of production tool must not reduce protections."""
     await worker.dispatch("write_file", dict(path="memo.md", content="Protected survey note"))
     await worker.dispatch("verify_file", dict(path="memo.md", required=["Protected survey note"]))
@@ -50,6 +50,40 @@ async def test_linked_to_unlinked_does_not_erase_existing_checks(worker):
         await worker.dispatch("linked_outputs", beam()[2])
     assert worker.session.files["/app/memo.md"] == b"Protected survey note"
     assert len(worker.io.written) == 1
+
+
+@pytest.mark.asyncio
+async def test_first_linked_delivery_must_respect_prior_requirements(worker):
+    await worker.dispatch("verify_file", {"path": "memo.md", "required": ["Required reference"]})
+    with pytest.raises(Regression, match="retained file"):
+        await worker.dispatch("linked_outputs", beam()[2])
+    assert not worker.io.written and not worker.projects
+
+
+@pytest.mark.asyncio
+async def test_late_review_preserves_existing_requirements(worker):
+    plan = beam()[2]
+    plan["inputs"][0]["sources"] = []
+    await worker.dispatch("linked_outputs", plan)
+    await worker.dispatch("verify_file", {"path": "memo.md", "required": ["48 kN"]})
+    old = worker.session.files.copy()
+    with pytest.raises(Regression, match="retained file"):
+        await worker.dispatch(
+            "review_inputs",
+            {
+                "path": "memo.md",
+                "changes": [
+                    {
+                        "key": "L",
+                        "value": 6.5,
+                        "unit": "m",
+                        "sources": [{"path": "a.csv", "field": "value", "match": {"id": "bay"}}],
+                    }
+                ],
+            },
+        )
+    assert worker.session.files == old and worker.repairs == 0
+    assert (await worker.audit())[0]["state"] == State.UNKNOWN
 
 
 @pytest.mark.asyncio

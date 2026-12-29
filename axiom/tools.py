@@ -159,6 +159,15 @@ TOOLS = [
         page=INTEGER,
     ),
     tool(
+        "review_inputs",
+        "Inspect or correct a saved linked project. Use a deliverable path, changes=[] to see input keys and source locators. "
+        "To correct a draft or resolve an assumption, submit its input key, value, unit and primary sources. "
+        "Previous sources stay attached. Only independently confirmed readings can trigger repair.",
+        ["path", "changes"],
+        path=S,
+        changes=array(INPUT),
+    ),
+    tool(
         "linked_outputs",
         "Compute and safely save several linked files. Use for numeric schedules, analyses and reports. "
         "For every input give the draft value and ALL primary locators. CSV/TSV/XLSX/JSON field is the value column, "

@@ -42,7 +42,8 @@ session scratch and use publish_files to safely commit the resulting binary file
 with archive for related numerical files in a ZIP. Preserve originals and unrelated content. Save files by
 about 30% of the available time. Never install packages at runtime. Read back each actual delivery and
 test a plausible source or unit error. A formula string or agreement between copies is insufficient.
-Use verify_claim for important numeric claims in independently written files, check_table for applicable
+Use review_inputs for linked corrections when you have primary evidence. Use verify_claim for
+important numeric claims in independently written files, check_table for applicable
 invariants and inspect_cad for geometry. If an image cannot be sent, try embedded text and vector data.
 For an app, find the tool, read the destination, preview the intended change, commit once, reconcile the
 actual state. Never repeat an uncertain action. If evidence conflicts, state conditional conclusions.
@@ -225,16 +226,7 @@ class Worker:
                     unverified.append(path)
                 else:
                     raise Regression("output does not pass retained file checks")
-        view = PendingFiles(self.io, proposed)
-        for name, options in self.review_specs.values():
-            target = self.io.path(
-                options["output"]["path"] if name == "verify_claim" else options["path"]
-            )
-            if target not in proposed:
-                continue
-            _, checks = await self.review(name, options, view)
-            if any(c.hard and c.state in (State.UNKNOWN, State.FAIL) for c in checks):
-                raise Regression("retained engineering check not satisfied")
+        await self.retain(proposed, check_files=False)
         delivered = [p for p in proposed if not p.startswith(self.io.scratch + "/")]
         # Semantic checks above cover a specific byte sequence. Staging and final
         # read-back must match that same sequence, including arbitrary binary formats.
@@ -247,6 +239,22 @@ class Worker:
         for path in delivered:
             self.contracts.declare(path, "saved and read back")
         return {"files": sorted(proposed), "verified_bytes": True, "unverified_formats": unverified}
+
+    async def retain(self, proposed, *, check_files=True):
+        if check_files:
+            for path, raw in proposed.items():
+                if path in self.probes and not complete(await self.reopen(path, raw)):
+                    raise Regression("retained file check not satisfied")
+        view = PendingFiles(self.io, proposed)
+        for name, options in self.review_specs.values():
+            target = self.io.path(
+                options["output"]["path"] if name == "verify_claim" else options["path"]
+            )
+            if target not in proposed:
+                continue
+            _, checks = await self.review(name, options, view)
+            if any(c.hard and c.state in (State.UNKNOWN, State.FAIL) for c in checks):
+                raise Regression("retained engineering check not satisfied")
 
     async def dispatch(self, name: str, args: dict):
         if self.gateway.key in json.dumps(args, ensure_ascii=False):
@@ -322,6 +330,18 @@ class Worker:
             if complete(checks) and self.budget.first_valid is None and path in self.contracts.outputs:
                 self.budget.first_valid = self.budget.elapsed
             return [c.public() for c in checks]
+        if name == "review_inputs":
+            path = self.io.path(args["path"])
+            for index, project in enumerate(self.projects):
+                if path not in project.specs:
+                    continue
+                if not args["changes"]:
+                    return {"inputs": project.readings, **project.report()}
+                updated = await project.reconsider(args["changes"], self.retain)
+                self.projects[index] = updated
+                self.repairs += updated.repairs - project.repairs
+                return updated.report()
+            raise ValueError("expected a saved linked deliverable")
         if name == "linked_outputs":
             if len(self.projects) >= 12:
                 raise ValueError("project limit")
@@ -329,10 +349,10 @@ class Worker:
             project.plan(**args)
             if any(set(project.specs) & p.specs.keys() for p in self.projects):
                 raise ValueError("use distinct project destinations")
-            await project.first_save()
+            await project.first_save(self.retain)
             self.projects.append(project)
             self.session.final_message = self.closing("Initial version saved. Source review pending.")
-            await project.audit()
+            await project.audit(self.retain)
             self.repairs += project.repairs
             await self.session.log(
                 json.dumps(
