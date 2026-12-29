@@ -13,7 +13,7 @@ from pathlib import PurePosixPath
 
 from .checks import Check, State, result
 from .evidence import Deliverable, Graph, Requirement, Source, stable
-from .requirements import EXAMPLE, FILE, SOFT, Contracts
+from .requirements import EXAMPLE, FILE, NEGATED, SOFT, Contracts
 
 READ = re.compile(r"\b(call|invoke|retrieve|fetch|query|read|look up|use)\b", re.I)
 DENIED = re.compile(
@@ -97,6 +97,40 @@ def direct_copy(predicate: str) -> bool:
 
 def fingerprint(data: bytes) -> str:
     return sha256(data).hexdigest()
+
+
+def scalar(response: dict, credential: str) -> str | None:
+    """A single bounded atom, with no conflict between structured and plain data."""
+    text = response.get("text")
+    structured = response.get("data")
+    one = text[0] if isinstance(text, list) and len(text) == 1 else None
+    if one is None and text == [] and type(structured) in (int, str):
+        one = str(structured)
+    if (
+        not isinstance(one, str)
+        or not ATOM.fullmatch(one)
+        or (credential and credential in one)
+        or (structured is not None and (type(structured) not in (str, int) or str(structured) != one))
+    ):
+        return None
+    return one
+
+
+def after_read(contracts: Contracts) -> bool:
+    """Suggest a write only on a single unconditional destination. Never infer its content."""
+    if len(contracts.outputs) != 1 or contracts.conditions:
+        return False
+    text = FILE.sub(" ", contracts.instruction)
+    return not (
+        any(p.search(text) for p in (NEGATED, SOFT, EXAMPLE, HOLD, AGREEMENT))
+        or REPEATED.search(re.sub(r"\b(?:write|save|record|put|store) twice\b", " ", text, flags=re.I))
+        or re.search(
+            r"\b(if|unless|when|either|otherwise|repeat\w*|again|both|multiple|compare|"
+            r"two (?:readings|calls|samples|times)|(?:read|query|call|fetch) [\w-]+ twice)\b",
+            text,
+            re.I,
+        )
+    )
 
 
 def agreement_required(contracts: Contracts) -> bool:
@@ -192,21 +226,8 @@ class Transfer:
     def observe(self, key: str, args: dict, response: dict, credential: str) -> None:
         if key != self.query:
             return
-        text = response.get("text")
-        structured = response.get("data")
-        one = text[0] if isinstance(text, list) and len(text) == 1 else None
-        if one is None and text == [] and type(structured) in (int, str):
-            one = str(structured)
-        if (
-            args
-            or not isinstance(one, str)
-            or not ATOM.fullmatch(one)
-            or (credential and credential in one)
-            or (
-                structured is not None
-                and (type(structured) not in (str, int) or str(structured) != one)
-            )
-        ):
+        one = scalar(response, credential)
+        if args or one is None:
             self.uncertain = True
             if self.require_agreement:
                 self.observations.append(None)
