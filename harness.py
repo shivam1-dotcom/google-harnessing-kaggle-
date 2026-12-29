@@ -30,7 +30,7 @@ from axiom.keyed import requested as requested_conversion
 from axiom.locations import prepare_locations
 from axiom.measurement import Measurement
 from axiom.model import ContextFull, Gateway, ModelFault, OutputLimit, compact, payload_size, state_page
-from axiom.parsers import cad, isolated
+from axiom.parsers import CadReviews, cad, isolated
 from axiom.project import MethodHolds, Project, complete
 from axiom.projection import Coverage, Projection, Retained, SelectionOffer, prepare_selection
 from axiom.projection import focus as register_focus
@@ -250,6 +250,7 @@ class Worker:
         self.selection_offered = False
         self.selection_saved = False
         self.io = TaskIO(session, self.contracts)
+        self.geometry = CadReviews(cad)
         self.apps = Applications(session, self.io)
         self.tx = Transaction(self.io, self.budget)
         self.gateway = Gateway(session, self.budget)
@@ -342,7 +343,7 @@ class Worker:
 
     async def inspect(self, path, raw, options):
         if raw and PurePosixPath(path).suffix.lower() in {".ifc", ".dxf"}:
-            _, checks = await cad(path, raw)
+            _, checks = await self.geometry.inspect(path, raw)
             if options:
                 checks.append(
                     result(
@@ -375,7 +376,7 @@ class Worker:
             if raw is None:
                 checks = [result("file/" + path, State.FAIL, "missing", "present", outputs=(path,))]
             elif name == "inspect_cad":
-                report, checks = await cad(path, raw, **opts)
+                report, checks = await self.geometry.inspect(path, raw, **opts)
             else:
                 checks = await asyncio.to_thread(invariant, raw, path, **opts)
         return report, checks
@@ -1856,6 +1857,7 @@ class Worker:
             "truncated": self.io.truncations,
             "timeouts": self.io.timeouts,
             "check_failures": sum(c.state == State.FAIL for c in self.checks),
+            "cad_reused": self.geometry.reused,
             "unknown_checks": sum(c.state == State.UNKNOWN for c in self.checks),
             "requested_effort": self.gateway.effort,
             "observed_effort": self.gateway.observed_effort,

@@ -185,6 +185,10 @@ async def test_actual_saved_geometry_guarded_by_pair_and_file_version(monkeypatc
         await worker.save({captured: source})
         review = await worker.dispatch("inspect_cad", opts)
         assert review["checks"][-1]["state"] == State.PASS
+        count = worker.geometry.reused
+        saved, checks = await worker.review("inspect_cad", opts)
+        assert saved == review["report"] and checks[-1].evidence == review["checks"][-1]["evidence"]
+        assert worker.geometry.reused == count + 1
         for modification in ("", "triangular"):
             changed, names = pair_file((0, 0.24, 0), angle=38, modification=modification)
             for field, new in names.items():
