@@ -149,7 +149,8 @@ async def test_mcp_large_catalog_initialization_and_ambiguous_commit():
             "tools/list",
         ]
         assert app.catalog_bytes > 500_000 and len(app.changes) == 1
-        assert len(app.methods) == 9
+        # The final audit reopens the target without repeating the update.
+        assert len(app.methods) == 10 and app.methods[5:] == ["tools/call"] * 5
         assert extract(model.seen[1])["count"] == 2
         assert max(len(json.dumps(r)) for r in model.seen) < 44000
 

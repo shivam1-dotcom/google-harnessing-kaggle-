@@ -149,6 +149,9 @@ async def test_exact_preview_must_still_match_on_commit_and_after_timeout(drift)
         assert len(model.seen) == (5 if drift else 4) and memo.get("key")
         if drift:
             assert "changed before commit" in model.seen[-1]["messages"][-1]["content"]
-        assert app.reads == (2 if drift else 3)
+        # The second precondition read ends a drifted preview. A committed
+        # record is reopened once immediately and once more at handoff.
+        assert app.reads == (2 if drift else 4)
+        assert ev.logs[-1]["action_rechecks"] == int(not drift)
         assert app.changes == ([] if drift else [{"record": "A77", "limit": Decimal(AFTER)}])
         assert ("target seen after change" in result) is not drift

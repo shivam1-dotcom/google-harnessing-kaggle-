@@ -12,7 +12,8 @@ from decimal import Decimal
 
 import taskbridge
 
-from .evidence import stable
+from .checks import Check, State, result
+from .evidence import Deliverable, Graph, Source, stable
 from .io import TaskIO
 from .jsondata import application_data, application_json, same
 
@@ -36,6 +37,24 @@ PROHIBITED = re.compile(
 def forbidden_tools(text: str) -> set[str]:
     """Honor explicit named prohibitions on every application call path."""
     return {m[1].casefold() for m in PROHIBITED.finditer(text)}
+
+
+def read_limits(text: str) -> dict[str, int]:
+    """Recognize explicit ceilings on a named query, without interpreting minimums."""
+    limits = {}
+    for match in re.finditer(
+        r"\b(?:call|invoke|query|use|read)\s+(?:the\s+)?(?:tool\s+)?"
+        r"[\x60'\"]?([\w-]+(?:/[\w-]+)?)[\x60'\"]?\s+"
+        r"(?:(?:at most|no more than|only|exactly|up to)\s+)?"
+        r"(once|twice|(?:\d{1,6}|one|two|three|four)\s+times?)\b",
+        text,
+        re.I,
+    ):
+        key, count = match[1].casefold(), match[2].casefold().split()[0]
+        number = {"once": 1, "twice": 2, "one": 1, "two": 2, "three": 3, "four": 4}
+        n = number[count] if count in number else int(count)
+        limits[key] = min(n, limits.get(key, n))
+    return limits
 
 
 def object_read(words: str, description: str, spec: dict) -> bool:
@@ -91,6 +110,10 @@ class Pending:
     before: str
     target: str
     state: str = "preview"
+
+    @property
+    def query(self) -> str:
+        return identity("query", self.readback)
 
 
 def contains_value(obj, value: str) -> bool:
@@ -194,6 +217,10 @@ class Applications:
         self.failures = []
         self.actions: dict[str, Pending] = {}
         self.reads: set[str] = set()
+        self.graph = Graph()
+        self.rechecks = 0
+        self.limits = read_limits(getattr(session, "instruction", ""))
+        self.query_counts = Counter()
         self.denied = forbidden_tools(getattr(session, "instruction", ""))
 
     def allowed(self, key: str) -> bool:
@@ -353,13 +380,16 @@ class Applications:
                 break
         return result
 
-    async def _raw(self, key: str, arguments: dict) -> dict:
+    async def _raw(self, key: str, arguments: dict, *, reading: bool = False) -> dict:
         if not self.allowed(key):
             raise ValueError("task prohibits this application tool")
         if key not in self.catalog or not isinstance(arguments, dict):
             raise ValueError("unknown tool or arguments")
         server, _, name = key.partition("/")
         await self.check_conditions(key)
+        if reading:
+            # Failed file gates do not consume an application read allowance.
+            self._room(key, claim=True)
         response = await self.clients[server].call_tool(name, arguments)
         if (
             not isinstance(response, dict)
@@ -391,6 +421,37 @@ class Applications:
                 raise taskbridge.MCPError("unreadable application JSON state") from exc
         return {"data": data, "text": content}
 
+    def _room(self, tool: str, *, claim: bool = False) -> None:
+        key = tool.casefold()
+        for name in (key, key.partition("/")[2]):
+            if name in self.limits and self.query_counts[name] >= self.limits[name]:
+                raise ValueError("task limit on this read has been reached")
+        if claim:
+            self.query_counts.update((key, key.partition("/")[2]))
+
+    def _observe(self, token: str, item: Pending, version: str, confirmed: bool) -> None:
+        """Bind a record to its exact read query. Keep only fingerprints in the graph."""
+        key = item.query
+        self.graph.put(Source(key, item.readback["tool"], version, "observed", key, "MCP", "task", key))
+        self.graph.put(
+            Deliverable(
+                token,
+                item.server + "/" + item.name + "/" + item.target,
+                "application",
+                tuple(sorted(item.args)),
+                (key,),
+                version,
+                "PASS" if confirmed else "UNKNOWN",
+            )
+        )
+        self.graph.link(key, "written-to", token)
+        if confirmed:
+            self.graph.confirm(token)
+            item.state = "target seen after change"
+        else:
+            self.graph.stale.add(token)
+            item.state = "uncertain"
+
     async def read(self, tool: str, arguments: dict) -> dict:
         if not self.allowed(tool):
             raise ValueError("task prohibits this application tool")
@@ -398,23 +459,73 @@ class Applications:
             raise ValueError("select a read tool, mutations require preview")
         schema = self.catalog[tool].get("inputSchema", {})
         compatible(arguments, schema)
-        data = await self._raw(tool, arguments)
+        data = await self._raw(tool, arguments, reading=True)
         self.reads.add(tool)
-        for item in self.actions.values():
+        version = None
+        for token, item in self.actions.items():
             if item.state not in {"uncertain", "target seen after change"} or not same(
                 item.readback, {"tool": tool, "arguments": arguments}
             ):
                 continue
-            _, related = target_records(data, item.args, item.target)
-            item.state = (
-                "target seen after change"
-                if len(related) == 1
+            version = version or identity("state", data)
+            _, related = target_records(data["data"], item.args, item.target)
+            self._observe(
+                token,
+                item,
+                version,
+                len(related) == 1
                 and len(item.args) > 1
-                and identity("state", data) != item.before
-                and matches_record(related[0], item.args)
-                else "uncertain"
+                and version != item.before
+                and matches_record(related[0], item.args),
             )
         return data
+
+    async def final_checks(self, seconds: float) -> list[Check]:
+        """Reconcile only attempted changes, once per read query in this audit."""
+        queries = {}
+        for item in self.actions.values():
+            if item.state in {"target seen after change", "uncertain"}:
+                # Invalidate before yielding so interruption cannot confirm stale evidence.
+                self.graph.invalidate(item.query)
+                item.state = "uncertain"
+                queries[item.query] = item.readback
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.0, seconds)
+        for i, query in enumerate(queries.values()):
+            remaining = deadline - loop.time()
+            cancelled = getattr(self.session, "cancelled", None)
+            if remaining <= 0 or (cancelled is not None and cancelled.is_set()):
+                break
+            try:
+                self._room(query["tool"])
+                self.rechecks += 1
+                async with asyncio.timeout(remaining / (len(queries) - i)):
+                    await self.read(**query)
+            except (taskbridge.TaskError, taskbridge.MCPError, OSError, ValueError):
+                # Never replay a change when read-back fails or times out.
+                continue
+        checks = []
+        for i, (token, item) in enumerate(self.actions.items()):
+            current = (
+                item.state == "target seen after change"
+                and token in self.graph.nodes
+                and token not in self.graph.stale
+                and token in self.graph.downstream.get(item.query, ())
+            )
+            checks.append(
+                result(
+                    f"action/{i}",
+                    State.PASS if current else State.UNKNOWN,
+                    item.state,
+                    "unique current record matching the attempted update",
+                    evidence=(item.query,) if item.query in self.graph.nodes else (),
+                    outputs=(token,),
+                    reason=""
+                    if current
+                    else "State unconfirmed. Inspect by reading. Never repeat a change.",
+                )
+            )
+        return checks
 
     async def preview(self, tool: str, arguments: dict, readback: dict, target: str) -> dict:
         if not self.allowed(tool) or not self.allowed(readback.get("tool", "")):
@@ -439,12 +550,13 @@ class Applications:
         if token in self.actions and self.actions[token].state != "preview":
             raise ValueError("already attempted. Reconcile by reading")
         before = await self.read(**readback)
-        rows, related = target_records(before, arguments, target)
+        state = before.get("data", before)
+        rows, related = target_records(state, arguments, target)
         if rows and len(related) != 1:
             raise ValueError("read-back does not uniquely address the intended target")
         if not contains_value(readback.get("arguments"), target) and not contains_value(before, target):
             raise ValueError("read-back does not address the intended target")
-        if len(arguments) > 1 and matches_record(before, arguments):
+        if len(arguments) > 1 and matches_record(state, arguments):
             raise ValueError("requested record already present. Do not replay")
         self.actions[token] = Pending(
             server,
@@ -479,13 +591,14 @@ class Applications:
         item.state = "checking"
         try:
             current = await self.read(**item.readback)
+            self._room(item.readback["tool"])
         except BaseException:
             item.state = "precondition unavailable"
             raise
         if identity("state", current) != item.before:
             item.state = "changed before commit"
             raise ValueError("state changed. Reconcile first")
-        item.state = "uncertain"
+        self._observe(preview_id, item, item.before, False)
         try:
             await self._raw(item.server + "/" + item.name, item.args)
         except (taskbridge.TaskError, taskbridge.MCPError, TimeoutError):

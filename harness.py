@@ -319,6 +319,7 @@ class Worker:
             "scratch": self.io.scratch,
             "saved": sorted(self.io.written),
             "apps": self.apps.summary(),
+            **({"action_dependencies": self.apps.graph.trace()} if self.apps.actions else {}),
             "application_dependencies": self.transfer.graph.trace() if self.transfer else {},
             "conflict": self.notice.graph.compact() if self.notice else {},
             "unavailable_apps": self.apps.failures,
@@ -1205,9 +1206,9 @@ class Worker:
                     reason="inspect the requested action and reconcile the target before claiming success",
                 )
             )
-        for i, action in enumerate(self.apps.summary()):
-            if action["state"] != "target seen after change":
-                checks.append(result(f"action/{i}", State.UNKNOWN, action["state"], "confirmed state"))
+        if self.apps.actions:
+            remaining = self.budget.left - min(2.0, self.budget.seconds * 0.04)
+            checks.extend(await self.apps.final_checks(min(remaining, self.budget.reserve)))
         self.checks = checks
         self.audit_pending = False
         return [c.public() for c in checks if c.state != State.PASS]
@@ -1227,6 +1228,10 @@ class Worker:
                     self.faults.append("incomplete closing review")
             else:
                 self.faults.append("insufficient time for closing review")
+        if self.audit_pending and self.apps.actions:
+            # A deadline can interrupt the file audit before action checks start.
+            self.checks = [c for c in self.checks if not c.key.startswith("action/")]
+            self.checks.extend(await self.apps.final_checks(0))
         return self.closing(reason)
 
     def closing(self, text: str = ""):
@@ -1278,6 +1283,8 @@ class Worker:
         ):
             pieces.append("Assumption. " + ASSUMPTION)
         if self.apps.actions:
+            if any(a.state != "target seen after change" for a in self.apps.actions.values()):
+                pieces.insert(0, "Application changes remain unconfirmed. Do not repeat them.")
             pieces.append(
                 "Application state: "
                 + ", ".join(a["tool"] + " " + a["state"] for a in self.apps.summary())
@@ -1861,6 +1868,7 @@ class Worker:
             "conflicting_issues": bool(self.notice),
             "read_focus": self.read_focus,
             "measurement_bound": isinstance(self.transfer, Measurement),
+            "action_rechecks": self.apps.rechecks,
             "measurement_saved": self.measurement_saved,
             "measurement_responded": self.measurement_response is not None,
             "measurement_first_approval": self.measurement_response == "save_measurement",
