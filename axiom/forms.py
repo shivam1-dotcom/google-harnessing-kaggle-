@@ -312,7 +312,16 @@ class Form:
                 "issues": entry["issues"],
                 "sources": entry["files"],
             }
-        return {"row": self.layout.record, "symbols": data}
+        view = {"row": self.layout.record, "symbols": data}
+        if ASSUMPTION in self.assumptions:
+            view["conditional_calculation"] = {
+                "unknown": "loaded length",
+                "condition": ASSUMPTION,
+                "if_justified": "Set assume_full_span to true for this disclosed case. "
+                "The resultant then acts at midspan. Balance its moment about the opposite support.",
+                "otherwise": "Use show_tools. Check the actual extent or report the missing information.",
+            }
+        return view
 
     def receipt(self, project):
         """Use the actual accepted project. Revalidate it at the point of use."""
@@ -358,7 +367,7 @@ class Form:
         if ASSUMPTION in self.assumptions:
             props["assume_full_span"] = {
                 "type": "boolean",
-                "description": "Set true only if this assumption is justified. "
+                "description": "Set true only for a justified conditional calculation. "
                 + ASSUMPTION
                 + " Otherwise use show_tools.",
             }
