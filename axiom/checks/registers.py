@@ -19,10 +19,13 @@ from .sources import (
     MAX_CELLS,
     NoMatch,
     Reading,
+    document,
     guard_zip,
+    read_series,
     records_to_readings,
     rows_from,
     sheet_rows,
+    subject,
     table_records,
     unique_dict,
 )
@@ -108,6 +111,46 @@ def _tables(raw: bytes, path: str):
         book.close()
 
 
+def labelled_peer(raw: bytes, path: str, anchor: Reading) -> list[Reading]:
+    """Compare a bounded named text source against a printed, anchored ID."""
+    field = anchor.field
+    expected = {k: v for k, v in anchor.entity if subject(k)}
+    if not expected:
+        raise ValueError("no printed subject for document lookup")
+    text = document(raw, path)
+    if not any(
+        re.split(r"[:=]", line, maxsplit=1)[0].strip().casefold() == field
+        for line in text.splitlines()
+        if ":" in line or "=" in line
+    ):
+        raise NoMatch("different document quantity")
+    entries = read_series(raw, {"path": path, "field": field})
+    identified = dict(entries[0].entity)
+    if not expected.keys() <= identified.keys():
+        raise ValueError("document lacks identifying fields")
+    if any(identified[k] != v for k, v in expected.items()):
+        raise NoMatch("different printed subject")
+    return entries
+
+
+def _aligned(rows, match):
+    """Map spelling variants of an identity heading, preserving cell text."""
+    aliases = {subject(k): k for k in match if subject(k)}
+    if not aliases:
+        return rows
+    result = []
+    names = {}
+    for row in rows:
+        for k in row:
+            if k not in names:
+                names[k] = aliases.get(subject(k), k)
+        revised = {names[k]: v for k, v in row.items()}
+        if len(revised) != len(row):
+            raise ValueError("repeated register identity heading")
+        result.append(revised)
+    return result
+
+
 def discover(raw: bytes, path: str, anchor: dict, *, cache: dict) -> list[Reading]:
     """Check all bounded candidate tables. A malformed match cannot be skipped."""
     if not anchor.get("match") or anchor.get("cell"):
@@ -122,11 +165,12 @@ def discover(raw: bytes, path: str, anchor: dict, *, cache: dict) -> list[Readin
     expected = _metric(anchor.get("field", "value"))
     found = []
     for table in tables:
+        rows = _aligned(table.rows, anchor["match"])
         # Only material columns in rows with the requested entity can bear
         # evidence. A different attribute in a separate table is irrelevant.
         columns = {
             k
-            for row in table.rows
+            for row in rows
             if all(
                 k in row and str(row[k]).strip() == str(v).strip() for k, v in anchor["match"].items()
             )
@@ -138,7 +182,7 @@ def discover(raw: bytes, path: str, anchor: dict, *, cache: dict) -> list[Readin
         if len(columns) != 1:
             raise ValueError("ambiguous register measurement")
         findings = records_to_readings(
-            table.rows,
+            rows,
             path=path,
             digest=digest,
             field=next(iter(columns)),

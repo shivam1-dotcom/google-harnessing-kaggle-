@@ -207,6 +207,75 @@ def read_primary(raw: bytes, location: dict[str, Any], *, cache: dict | None = N
     return found[0]
 
 
+# Match printed subject names, never values, without regard to capitalization
+# or the conventional spacing of a compound heading. Revision names are not
+# asset IDs. Do not upgrade a bare filename or a measurement into an entity.
+SUBJECTS = frozenset(
+    {
+        "id",
+        "tag",
+        "asset",
+        "member",
+        "element",
+        "component",
+        "asset_id",
+        "equipment_id",
+        "component_id",
+        "element_id",
+        "part_id",
+        "member_id",
+        "item_id",
+        "circuit_id",
+        "record_id",
+        "object_id",
+        "entity_id",
+        "serial_number",
+    }
+)
+
+
+def subject(name: str) -> str:
+    key = re.sub(r"[ _-]+", "_", name.strip().casefold())
+    return key if key in SUBJECTS else ""
+
+
+def identifier(value: object) -> str:
+    if type(value) not in (str, int):
+        raise ValueError("printed ID is missing, fractional or computed")
+    literal = str(value).strip()
+    if (
+        not literal
+        or len(literal) > 256
+        or literal.startswith("=")
+        or any(ord(ch) < 32 for ch in literal)
+        or literal.casefold() in {"?", "-", "unknown", "tbd", "n/a", "null", "none", "pending"}
+    ):
+        raise ValueError("unresolved printed ID")
+    return literal
+
+
+def entity_fields(row: dict, match: dict, field: str) -> tuple[tuple[str, str], ...]:
+    """Intersect the selector with printed identity rather than trusting a unique row."""
+    selected = {}
+    for name, value in match.items():
+        key = subject(name) or name.strip().casefold()
+        if key in selected:
+            raise ValueError("duplicate entity selector")
+        selected[key] = str(value).strip()
+    known = set()
+    for name, value in row.items():
+        key = subject(name)
+        if not key or name.strip().casefold() == field.strip().casefold():
+            continue
+        if key in known:
+            raise ValueError("duplicate identity heading")
+        known.add(key)
+        printed = identifier(value)
+        if selected.setdefault(key, printed) != printed:
+            raise ValueError("printed identity contradicts selector")
+    return tuple(sorted(selected.items()))
+
+
 def _measurement(digest, path, row, selector, method, raw_value, label, field, match) -> Reading:
     unit(label)
     status = _metadata(row, "status").casefold()
@@ -214,6 +283,9 @@ def _measurement(digest, path, row, selector, method, raw_value, label, field, m
     supersedes = _metadata(row, "supersedes")
     frame = _metadata(row, "frame")
     lineage = _metadata(row, "lineage") or digest
+    entity = entity_fields(row, match, field)
+    if entity and (method == "labelled text" or len(entity) > len(match)):
+        selector += " identity " + json.dumps(dict(entity), ensure_ascii=False, sort_keys=True)
     why = "printed issue status" if status else "no explicit precedence"
     source = Source(
         stable("source", path, revision, selector, digest),
@@ -234,7 +306,6 @@ def _measurement(digest, path, row, selector, method, raw_value, label, field, m
         metric = re.sub(r"\s*(?:\[[^\]]+\]|\([^()]+\))\s*$", "", metric).strip()
     if not metric:
         raise ValueError("missing measurement name")
-    entity = tuple(sorted((k.strip().casefold(), str(v).strip()) for k, v in match.items()))
     return Reading(source, number(raw_value), label, metric, entity)
 
 
@@ -329,6 +400,11 @@ def labelled(text: str, field: str) -> tuple[int, str, str, dict[str, str]]:
         if len(parts) != 2:
             continue
         name, raw = parts[0].strip().casefold(), parts[1].strip()
+        key = subject(name)
+        if key and name != wanted:
+            if key in block:
+                raise ValueError("ambiguous document identity")
+            block[key] = identifier(raw)
         if name in TITLE_FIELDS:
             if name == "status" and not raw:
                 raise ValueError("missing issue status")
@@ -419,9 +495,12 @@ def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = No
     else:
         page = int(location.get("page", 1))
         text = document(raw, path, page)
-        if match:
-            raise ValueError("use a unique printed field for document sources")
         i, raw_value, label, row = labelled(text, field)
+        if not isinstance(match, dict) or any(
+            not isinstance(k, str) or not subject(k) or row.get(subject(k)) != identifier(v)
+            for k, v in match.items()
+        ):
+            raise ValueError("expected an exact printed ID for this document")
         selector, method = f"page {page} line {i} {field}", "labelled text"
     return [
         _measurement(

@@ -22,7 +22,7 @@ import taskbridge
 from .checks import State, result
 from .checks.ramps import bind_ramps
 from .checks.relations import ASSUMPTION, BeamResult, rectangle, simple_supports
-from .checks.sources import ACTIVE, TITLE_FIELDS, issue_ids, read_series, resolve
+from .checks.sources import ACTIVE, SUBJECTS, TITLE_FIELDS, issue_ids, read_series, resolve, subject
 from .checks.steady import bind_steady
 from .evidence import Deliverable, Graph, convert, expression, key_name, stable, unit
 from .io import sha
@@ -32,7 +32,7 @@ from .symbols import bind, choices, symbols
 from .upstream import tool
 
 EXTENSIONS = {".txt", ".md", ".csv", ".tsv"}
-ENTITY = {
+ENTITY = SUBJECTS | {
     "id",
     "tag",
     "part",
@@ -218,7 +218,11 @@ def selectors(path, raw):
     if extension(path) in {".txt", ".md"}:
         for line in text.splitlines():
             parts = re.split(r"[:=]", line, maxsplit=1)
-            if len(parts) == 2 and parts[0].strip().casefold() not in TITLE_FIELDS:
+            if (
+                len(parts) == 2
+                and parts[0].strip().casefold() not in TITLE_FIELDS
+                and not subject(parts[0])
+            ):
                 yield {"path": path, "field": parts[0].strip()}
         return
     reader = csv.DictReader(
@@ -233,8 +237,8 @@ def selectors(path, raw):
         or any(n.strip() != n for n in names)
     ):
         raise ValueError("ambiguous source header")
-    keys = [n for k, n in lower.items() if k in ENTITY | ATTRIBUTE]
-    measures = [n for k, n in lower.items() if k not in ENTITY | ATTRIBUTE | TITLE_FIELDS | {"unit"}]
+    keys = [n for k, n in lower.items() if k in ENTITY | ATTRIBUTE or subject(k)]
+    measures = [n for k, n in lower.items() if n not in keys and k not in TITLE_FIELDS | {"unit"}]
     if not keys or not measures:
         raise ValueError("use explicit entity and field selectors")
     seen = set()
