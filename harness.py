@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+from dataclasses import replace
 from pathlib import PurePosixPath
 
 import taskbridge
@@ -18,7 +19,7 @@ from axiom.checks.engineering import invariant
 from axiom.checks.files import inspect_file, select_rows, summary
 from axiom.checks.relations import ASSUMPTION
 from axiom.control import Budget, Exhausted, StopRule
-from axiom.delivery import PendingFiles, collect
+from axiom.delivery import FinalReads, PendingFiles, collect
 from axiom.evidence import stable
 from axiom.fields import FieldProjection, field_offer
 from axiom.forms import RECEIPT, SAVE_NOTICE, SHOW, positive_inputs, prepare, prepare_notice
@@ -333,14 +334,17 @@ class Worker:
             return checks
         return await asyncio.to_thread(inspect_file, path, raw, missing=raw is None, **options)
 
+    def review_path(self, name, args):
+        return self.io.path(args["output"]["path"] if name == "verify_claim" else args["path"])
+
     async def review(self, name, args, view=None):
         reader = self.io if view is None else view
-        path = self.io.path(args["output"]["path"] if name == "verify_claim" else args["path"])
+        path = self.review_path(name, args)
         ident = stable("review", name, args)
         report = {}
         if name == "verify_claim":
             outcome = await audit_claim(reader, budget=self.budget, **args)
-            if view is None:
+            if view is None or isinstance(view, FinalReads):
                 self.claims[ident] = outcome
             checks = [outcome.check]
         else:
@@ -477,9 +481,7 @@ class Worker:
                     raise Regression("retained file check not satisfied")
         view = PendingFiles(self.io, proposed)
         for name, options in self.review_specs.values():
-            target = self.io.path(
-                options["output"]["path"] if name == "verify_claim" else options["path"]
-            )
+            target = self.review_path(name, options)
             if target not in proposed:
                 continue
             _, checks = await self.review(name, options, view)
@@ -983,6 +985,32 @@ class Worker:
             return action(**args) if name == "mcp_find" else await action(**args)
         raise ValueError("unknown tool")
 
+    async def final_reviews(self, view, checks):
+        """Recheck retained obligations with a coherent source and output set."""
+        groups = []
+        for ident, (name, args) in self.review_specs.items():
+            view.touched = set()
+            try:
+                _, rerun = await self.review(name, args, view)
+                groups.append((ident, view.touched, rerun))
+            except (taskbridge.TaskError, ValueError, OSError):
+                checks.append(result("read/" + name, State.UNKNOWN, "unavailable", "complete evidence"))
+        observed = await view.finish()
+        for ident, paths, rerun in groups:
+            changed = paths & view.changed
+            for check in rerun:
+                if changed and check.state == State.PASS:
+                    check = replace(
+                        check,
+                        state=State.UNKNOWN,
+                        reason="File changed or unreadable during final review. Reopen "
+                        + ", ".join(sorted(changed))[:320],
+                    )
+                    if ident in self.claims:
+                        self.claims[ident].check = check
+                checks.append(check)
+        return observed
+
     async def audit(self):
         checks = []
         self.register_hold = ""
@@ -1000,6 +1028,8 @@ class Worker:
                 )
             )
         linked = {path: p for p in self.projects for path in p.specs}
+        review_paths = {self.review_path(name, args) for name, args in self.review_specs.values()}
+        view = FinalReads(self.io)
         for path in self.contracts.outputs:
             try:
                 raw = await self.io.read(path, missing=True)
@@ -1068,6 +1098,8 @@ class Worker:
                     )
                 verified = await self.reopen(path, raw)
                 checks.extend(verified)
+                if path in review_paths:
+                    view.remember(path, raw)
             except taskbridge.TaskError:
                 checks.append(
                     result(
@@ -1078,13 +1110,7 @@ class Worker:
                         outputs=(path,),
                     )
                 )
-        for name, args in self.review_specs.values():
-            try:
-                _, rerun = await self.review(name, args)
-                checks.extend(rerun)
-            except (taskbridge.TaskError, ValueError, OSError):
-                checks.append(result("read/" + name, State.UNKNOWN, "unavailable", "complete evidence"))
-        observed_sources = {}
+        observed_sources = await self.final_reviews(view, checks)
         for projection in self.projections.values():
             source = projection.source
             if source not in observed_sources:

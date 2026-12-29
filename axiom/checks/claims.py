@@ -70,7 +70,9 @@ async def audit_claim(
         required = frozenset(
             primary_path(io, loc["path"], path) for field in inputs for loc in field["sources"]
         )
-        reader = Reader(io, budget, output=path, required_paths=required)
+        reader = Reader(
+            io, budget, output=path, required_paths=required, parsed=getattr(io, "parsed", {})
+        )
         for field in inputs:
             name = key_name(field["key"])
             if name in facts:
@@ -113,7 +115,9 @@ async def audit_claim(
         calc = graph.put(Calculation(stable("calc", formula), formula, names, 10, (), (key,)))
         for name in names:
             graph.link(calc, "derived-from", name)
-        actual = await asyncio.to_thread(read_primary, await io.read(path), {**output, "path": path})
+        actual = await asyncio.to_thread(
+            read_primary, await io.read(path), {**output, "path": path}, cache=reader.parsed
+        )
         if actual.source.lineage in lineages:
             return unknown("output reuses the same source lineage")
         printed = common_frame([actual], frame)

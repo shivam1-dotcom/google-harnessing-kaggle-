@@ -6,8 +6,10 @@ import asyncio
 import copy
 from pathlib import PurePosixPath
 
+import taskbridge
+
 from .archive import names_unique, pack
-from .io import MAX_PROJECT, TaskIO, sha
+from .io import MAX_PROJECT, TaskIO, batches, sha
 from .repair import Regression
 
 
@@ -19,6 +21,7 @@ class PendingFiles:
         self.contracts = copy.deepcopy(actual.contracts)
         self.scratch = actual.scratch
         self.proposed = proposed
+        self.parsed: dict = {}
         self.versions: dict[str, str] = {}
         self.written = {**actual.written, **{p: sha(blob) for p, blob in proposed.items()}}
 
@@ -37,6 +40,61 @@ class PendingFiles:
             if self.versions.setdefault(path, version) != version:
                 raise Regression("input changed between retained checks")
         return raw
+
+
+class FinalReads:
+    """One final review, with a bounded byte cache and a fresh closing read.
+
+    A source omitted by the model can still be a competing issue. Keep the
+    set of paths consulted by each check, including unsuccessful matches.
+    """
+
+    def __init__(self, actual: TaskIO):
+        self.actual = actual
+        self.path = actual.path
+        self.contracts = actual.contracts
+        self.written = actual.written
+        self.scratch = actual.scratch
+        self.parsed: dict = {}
+        self.blocks: dict[str, bytes] = {}
+        self.used = 0
+        self.versions: dict[str, str | None] = {}
+        self.changed: set[str] = set()
+        self.touched: set[str] = set()
+
+    def remember(self, path: str, raw: bytes | None) -> None:
+        version = sha(raw)
+        if self.versions.setdefault(path, version) != version:
+            self.changed.add(path)
+        if raw is not None and path not in self.blocks and self.used + len(raw) <= MAX_PROJECT:
+            self.blocks[path] = raw
+            self.used += len(raw)
+
+    async def read(self, path: str, *, missing=False):
+        path = self.path(path)
+        self.touched.add(path)
+        if path in self.blocks:
+            return self.blocks[path]
+        raw = await self.actual.read(path, missing=missing)
+        self.remember(path, raw)
+        return raw
+
+    async def finish(self) -> dict[str, str | None]:
+        self.blocks.clear()
+        self.parsed.clear()
+        self.used = 0
+
+        async def confirm(path):
+            try:
+                return sha(await self.actual.read(path, missing=True))
+            except (taskbridge.TaskError, ValueError, OSError):
+                return None
+
+        current = await batches(sorted(self.versions), confirm)
+        self.changed.update(
+            p for p, version in current.items() if version is None or version != self.versions[p]
+        )
+        return current
 
 
 async def collect(io: TaskIO, files: dict[str, str], archive: str = "") -> dict[str, bytes]:
