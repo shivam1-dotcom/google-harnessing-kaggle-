@@ -14,6 +14,7 @@ import io
 import json
 import re
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import PurePosixPath
 
 import taskbridge
@@ -23,6 +24,7 @@ from .checks.sources import ACTIVE, TITLE_FIELDS, issue_ids, read_series, resolv
 from .evidence import Deliverable, Graph, convert, expression, key_name, stable, unit
 from .io import sha
 from .requirements import Contracts, destination, extract_paths
+from .symbols import bind, choices, symbols
 from .upstream import tool
 
 EXTENSIONS = {".txt", ".md", ".csv", ".tsv"}
@@ -244,6 +246,23 @@ class Form:
     outputs: tuple[str, ...]
     versions: dict
 
+    @cached_property
+    def symbols(self):
+        return symbols(self.catalog, self.layout.columns, self.layout.record, ENTITY, ATTRIBUTE)
+
+    def preview(self):
+        data = {}
+        for name, key in self.symbols.items():
+            entry = self.catalog[key]
+            data[name] = {
+                "measurement": entry["value"] + " " + entry["unit"],
+                "field": entry["field"],
+                "selector": entry["match"],
+                "issues": entry["issues"],
+                "sources": entry["files"],
+            }
+        return {"row": self.layout.record, "symbols": data}
+
     @property
     def schema(self):
         props = {}
@@ -252,11 +271,17 @@ class Form:
                 "type": "string",
                 "description": "Exact ID for this row as stated by the task.",
             }
+        available = {name: self.catalog[k]["unit"] for name, k in self.symbols.items()}
         for key, (name, label) in self.layout.columns.items():
+            examples = choices(available, label)
+            hint = ""
+            if examples:
+                hint = " Same dimensions: " + ", ".join(examples) + ". Check the method and factors."
             props[key] = {
                 "type": "string",
-                "description": f"Expression for {name} in {label}. Use variable names.",
+                "description": f"Expression for {name} in {label}." + hint,
             }
+            available[key] = label
         return tool(
             "fill_table",
             "Calculate and save the requested table and related files. "
@@ -276,7 +301,7 @@ class Form:
         cells = [row_id]
         lines = [self.layout.headings[0].strip() + " = " + row_id]
         for key, (name, label) in self.layout.columns.items():
-            formula = args[key].strip()
+            formula = bind(args[key].strip(), self.symbols)
             tree, deps = expression(formula)
             if not deps or set(deps) - self.inputs.keys() - self.layout.columns.keys():
                 raise ValueError("use only the listed source variables and calculated columns")
@@ -346,7 +371,7 @@ def assemble(c, layout, blocks):
         )
     if not inputs or len(json.dumps(catalog)) > 5400:
         return None
-    return Form(
+    form = Form(
         layout,
         c.instruction,
         catalog,
@@ -354,6 +379,7 @@ def assemble(c, layout, blocks):
         tuple(c.outputs),
         {p: sha(raw) for p, raw in blocks.items()},
     )
+    return form if form.symbols else None
 
 
 async def prepare(io, budget):
