@@ -297,6 +297,42 @@ def records_to_readings(
     return series
 
 
+TITLE_FIELDS = frozenset({"status", "revision", "supersedes", "frame", "lineage"})
+PRINTED_VALUE = re.compile(r"([+\-−]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+\-]?[0-9]+)?)\s+(\S+)")
+
+
+def labelled(text: str, field: str) -> tuple[int, str, str, dict[str, str]]:
+    """Read one unambiguous field and its title block using the same line boundaries."""
+    if not isinstance(field, str) or not field.strip() or len(field) > 256:
+        raise ValueError("expected printed field name")
+    wanted = field.strip().casefold()
+    block: dict[str, str] = {}
+    found = None
+    for i, line in enumerate(text.splitlines(), 1):
+        parts = re.split(r"[:=]", line, maxsplit=1)
+        if len(parts) != 2:
+            continue
+        name, raw = parts[0].strip().casefold(), parts[1].strip()
+        if name in TITLE_FIELDS:
+            if name == "status" and not raw:
+                raise ValueError("missing issue status")
+            if block.setdefault(name, raw) != raw:
+                raise ValueError("conflicting title block")
+        if name != wanted:
+            continue
+        # Count the label before parsing the number. An entry with missing
+        # units or an unresolved annotation is evidence, not a blank line.
+        if found is not None:
+            raise ValueError("expected one labelled measurement")
+        hit = PRINTED_VALUE.fullmatch(raw)
+        if not hit:
+            raise ValueError("incomplete labelled measurement")
+        found = (i, hit[1].replace("−", "-"), hit[2])
+    if found is None:
+        raise ValueError("expected one labelled measurement")
+    return *found, block
+
+
 def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = None) -> list[Reading]:
     """The caller supplies select-by-ID/path fields. Reject assertions about authority."""
     if not isinstance(location, dict) or set(location) - {
@@ -369,23 +405,8 @@ def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = No
         text = document(raw, path, page)
         if match:
             raise ValueError("use a unique printed field for document sources")
-        pattern = re.compile(
-            r"^\s*" + re.escape(field) + r"\s*[:=]\s*([-+]?\d+(?:\.\d*)?(?:[Ee][+-]?\d+)?)\s+(\S+)\s*$",
-            re.I,
-        )
-        hits = [(i, m) for i, line in enumerate(text.splitlines(), 1) if (m := pattern.fullmatch(line))]
-        if len(hits) != 1:
-            raise ValueError("expected one labelled measurement")
-        i, m = hits[0]
-        raw_value, label = m.groups()
+        i, raw_value, label, row = labelled(text, field)
         selector, method = f"page {page} line {i} {field}", "labelled text"
-        row = {}
-        for key in ("status", "revision", "supersedes", "frame", "lineage"):
-            values = re.findall(r"(?im)^[ \t]*" + key + r"[ \t]*[:=][ \t]*([^\r\n]+)$", text)
-            if len(set(values)) > 1:
-                raise ValueError("conflicting title block")
-            if values:
-                row[key] = values[0]
     return [
         _measurement(
             hashlib.sha256(raw).hexdigest(), path, row, selector, method, raw_value, label, field, match
