@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from fractions import Fraction
 
 # (independent quantity, signed rate, change in dependent quantity).
 # A complete row must use one consistent triple after conversion to SI.
@@ -21,7 +22,9 @@ SIGNALS = frozenset(
 )
 
 
-def segment(x0: Decimal, x1: Decimal, rate0: Decimal, rate1: Decimal) -> Decimal:
+def segment[Scalar: (Decimal, Fraction)](
+    x0: Scalar, x1: Scalar, rate0: Scalar, rate1: Scalar
+) -> Scalar:
     """Exact midpoint quadrature on a linear segment, with signed endpoints."""
     if x0 >= x1:
         raise ValueError("independent coordinate is not strictly increasing")

@@ -13,6 +13,7 @@ import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from typing import Literal
 
 Kind = Literal["observed", "inferred", "assumption", "unknown"]
@@ -281,7 +282,16 @@ _units((0, 1, -3, 0, -1), "W/(m2*K)", {"W/(m2*K)": "1"})
 CANONICAL = {dim: canonical for _, dim, canonical in UNITS.values()}
 
 
-def _compound(key: str) -> tuple[Decimal, Dimension, str]:
+def _exact_scale(key: str) -> Fraction:
+    # The decimal catalogue necessarily approximates repeating quotients.
+    if key == "m3/h":
+        return Fraction(1, 3600)
+    if key == "psi":
+        return Fraction(UNITS["lbf"][0]) / Fraction(UNITS["in"][0]) ** 2
+    return Fraction(UNITS[key][0])
+
+
+def _compound(key: str, *, exact=False):
     """Explicit products, powers and one ratio of known dimensional units.
 
     A grouped denominator removes ambiguity in labels such as W/(m*K).
@@ -296,7 +306,7 @@ def _compound(key: str) -> tuple[Decimal, Dimension, str]:
             raise ValueError("group a product in the denominator")
         if not denominator or "/" in denominator:
             raise ValueError("invalid unit ratio")
-    scale = Decimal(1)
+    scale = Fraction(1) if exact else Decimal(1)
     dimension = list(ZERO)
     groups = [(numerator, 1)]
     if slash:
@@ -313,6 +323,8 @@ def _compound(key: str) -> tuple[Decimal, Dimension, str]:
                     raise ValueError(f"unsupported unit {term!r}")
                 term, power = raised[1], int(raised[2])
             factor, exponents, _ = UNITS[term]
+            if exact:
+                factor = _exact_scale(term)
             if exponents == ZERO and not (sign == 1 and numerator == "1" and slash):
                 raise ValueError("unexpected dimensionless factor")
             scale *= factor ** (power * sign)
@@ -324,7 +336,7 @@ def _compound(key: str) -> tuple[Decimal, Dimension, str]:
     return scale, dim, CANONICAL[dim]
 
 
-def unit(label: str) -> tuple[Decimal, Dimension, str]:
+def _unit_key(label: str) -> str:
     if not isinstance(label, str) or len(label) > 96:
         raise ValueError("invalid unit label")
     key = (
@@ -337,10 +349,22 @@ def unit(label: str) -> tuple[Decimal, Dimension, str]:
         .replace("^3", "3")
         .replace("^4", "4")
     )
-    key = re.sub(r"[ \t]*([*/])[ \t]*", r"\1", key)
+    return re.sub(r"[ \t]*([*/])[ \t]*", r"\1", key)
+
+
+def unit(label: str) -> tuple[Decimal, Dimension, str]:
+    key = _unit_key(label)
     if key in UNITS:
         return UNITS[key]
     return _compound(key)
+
+
+def exact_unit(label: str) -> tuple[Fraction, Dimension, str]:
+    """Use the same dimensional grammar without first rounding a ratio."""
+    key = _unit_key(label)
+    if key in UNITS:
+        return _exact_scale(key), UNITS[key][1], UNITS[key][2]
+    return _compound(key, exact=True)
 
 
 def number(value: object) -> Decimal:

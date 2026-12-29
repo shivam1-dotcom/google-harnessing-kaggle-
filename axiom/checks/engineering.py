@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import csv
 import re
-from decimal import Decimal, localcontext
+from fractions import Fraction
 from time import perf_counter
 
-from ..evidence import convert, number, unit
+from ..evidence import exact_unit, number, unit
 from . import Check, State, compare, result
 from .accumulation import SIGNALS, segment
 from .sources import Formula, rows_from, table_records
@@ -100,8 +100,13 @@ def label(row: dict, column: str, *, scalar: bool = False) -> str:
     return printed or caption or "1"
 
 
-def measure(row: dict, column: str, target: str) -> Decimal:
-    return convert(row[column], label(row, column, scalar=target == "1"), target)
+def measure(row: dict, column: str, target: str) -> Fraction:
+    measured = label(row, column, scalar=target == "1")
+    scale, dim, _ = exact_unit(measured)
+    wanted, required, _ = exact_unit(target)
+    if dim != required:
+        raise ValueError("incompatible dimensions")
+    return Fraction(number(row[column])) * scale / wanted
 
 
 def invariant(
@@ -133,8 +138,8 @@ def invariant(
         return unknown("method not established or incomplete file")
     outcomes = []
     try:
-        tol = number(tolerance)
-        if not 0 <= tol <= Decimal(".01"):
+        tol = Fraction(number(tolerance))
+        if not 0 <= tol <= Fraction(1, 100):
             raise ValueError("tolerance must be a fraction <= 0.01")
         required = METHODS[method]
         if (
@@ -179,7 +184,11 @@ def invariant(
             not frame or not frame_column
         ):
             return unknown("assert a common project frame")
-        if frame and (not frame_column or any(r.get(frame_column) != frame for r in records)):
+        if frame and (
+            not frame_column
+            or frame_column in {*columns.values(), id_column}
+            or any(r.get(frame_column) != frame for r in records)
+        ):
             return unknown("mixed or unidentified frames")
         if method == "linear_accumulation":
             if len(records) < 2:
@@ -193,12 +202,9 @@ def invariant(
             ):
                 return unknown("specify a common spatial reference frame")
             required = dict(zip(keys, axes, strict=True))
-        with localcontext() as ctx:
-            # Preserve the least significant digits of a cumulative counter even
-            # when a small interval is observed on top of a large initial datum.
-            if method == "linear_accumulation":
-                ctx.prec = max(ctx.prec, 340)
-            data = [{k: measure(r, columns[k], u) for k, u in required.items()} for r in records]
+        # Derive exact ratios from the supplied decimal lexemes. Neither measuring
+        # a small difference nor comparing a hard limit may round a reading.
+        data = [{k: measure(r, columns[k], u) for k, u in required.items()} for r in records]
 
         def test(name, ok, obs, exp, unit="", allowed=0):
             outcomes.append(
@@ -206,7 +212,8 @@ def invariant(
             )
 
         def near(name, a, b, unit, scale=None):
-            bound = tol * (max(abs(a), abs(b), Decimal("1e-9")) if scale is None else scale)
+            # Fractional tolerance has no implicit absolute floor in SI units.
+            bound = tol * (max(abs(a), abs(b)) if scale is None else scale)
             test(name, abs(a - b) <= bound, a, b, unit, bound)
 
         if method == "linear_accumulation":
