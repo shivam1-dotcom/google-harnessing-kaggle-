@@ -14,7 +14,7 @@ from .checks import State, result
 from .checks.files import TABLE, inspect_file
 from .evidence import Quantity, number
 
-TOKEN = re.compile(r"\{\{([A-Za-z][A-Za-z0-9_]*)(?::(unit|[0-9]))?\}\}")
+TOKEN = re.compile(r"\{\{([A-Za-z][A-Za-z0-9_]*)(?::(unit|(?:fixed)?[0-9]))?\}\}")
 
 
 def dependencies(spec: dict) -> tuple[str, ...]:
@@ -24,13 +24,17 @@ def dependencies(spec: dict) -> tuple[str, ...]:
     return tuple(sorted({m[0] for m in tokens}))
 
 
-def display(q: Quantity, places: int | None = None) -> str:
+def display(q: Quantity, places: int | None = None, *, fixed: bool = False) -> str:
+    """Pad decimals by default. Only explicit fixed formatting may discard digits."""
     if q.value is None:
         raise ValueError("unresolved quantity")
-    if places is not None:
-        return f"{q.value:.{places}f}"
     v = format(q.value, "f")
-    return v.rstrip("0").rstrip(".") if "." in v else v
+    plain = v.rstrip("0").rstrip(".") if "." in v else v
+    if places is None:
+        return plain
+    if not fixed:
+        places = max(places, len(plain.partition(".")[2]))
+    return f"{q.value:.{places}f}"
 
 
 def material(spec: dict, facts: dict[str, Quantity]):
@@ -45,7 +49,10 @@ def material(spec: dict, facts: dict[str, Quantity]):
 
         def sub(m):
             q = facts[m[1]]
-            return q.unit if m[2] == "unit" else display(q, int(m[2]) if m[2] else None)
+            fmt = m[2] or ""
+            if fmt == "unit":
+                return q.unit
+            return display(q, int(fmt[-1]) if fmt else None, fixed=fmt.startswith("fixed"))
 
         text = TOKEN.sub(sub, value)
         if "{{" in text or "}}" in text:

@@ -10,6 +10,7 @@ import pytest_asyncio
 from axiom.checks import State
 from axiom.checks.sources import read_primary
 from axiom.evidence import evaluate
+from axiom.render import material
 from axiom.repair import Regression
 from harness import Worker
 from taskbridge import TaskError
@@ -162,3 +163,18 @@ def test_equivalent_printed_units_remain_valid():
 
 def test_decimal_literals_do_not_round_through_binary_float():
     assert evaluate("1.0000000000000001 - 1", {}, "1") == Decimal("0.0000000000000001")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clean", [True, False])
+async def test_quarter_unit_dimensions_reconcile_across_reopened_files(clean):
+    from tools.experiment import actual
+
+    files, text, plan = beam(old=13.25, span=14.75, load=3, clean=clean)
+    obj, mem = project(files, text, "E")
+    await obj.run(**plan)
+    initial = {p: x for i, p, x in mem.promoted if i == 1}
+    assert actual(initial, 14.75 if clean else 13.25, 3)
+    assert actual(mem.files, 14.75, 3)
+    rendered = material({"path": "figure.md", "text": "{{L:1}}, {{L:fixed1}}, {{L:3}}"}, obj.facts)
+    assert rendered == "14.75, 14.8, 14.750"
