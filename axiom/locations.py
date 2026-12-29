@@ -10,10 +10,11 @@ from dataclasses import dataclass, replace
 import taskbridge
 
 from .checks import State, result
-from .checks.sources import MAX_CELLS, Formula, document, rows_from, sheet_rows, unique_dict, workbook
+from .checks.sources import MAX_CELLS, Formula, document, rows_from, sheet_rows, workbook
 from .evidence import Graph, Source, stable
 from .forms import EXTENSIONS, extension, positive_inputs
 from .io import sha
+from .jsondata import InexactNumber, decode, wire_float
 from .requirements import Contracts, destination, extract_paths
 
 FORMATS = EXTENSIONS | {".json", ".docx", ".pdf", ".xlsx"}
@@ -66,8 +67,20 @@ def request(c: Contracts):
     return path, keys.pop(), inputs
 
 
+@dataclass(frozen=True)
+class NumericToken:
+    text: str
+
+
+def _record_number(token):
+    try:
+        return wire_float(token)
+    except InexactNumber:
+        return NumericToken(token)
+
+
 def json_table(raw):
-    data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_dict)
+    data = decode(raw.decode("utf-8-sig"), parse_float=_record_number)
     if not isinstance(data, list) or not data:
         raise ValueError("require flat array")
     header = None
@@ -127,6 +140,15 @@ def _locate(raw: bytes, path: str, key: str, options: dict):
         data["location"] = "non-empty record"
     if ext == ".json":
         data["location"] = "array member"
+
+        # Flat source tables cannot themselves contain JSON objects in cells.
+        # Tag long numbers in the display only. The typed source stays intact.
+        def shown(row):
+            return [{"json_number": v.text} if isinstance(v, NumericToken) else v for v in row]
+
+        data["hits"] = [[i, shown(row)] for i, row in hits]
+        if "first" in data:
+            data["first"] = shown(data["first"])
     if ext == ".pdf":
         data["scope"] = "embedded page text only"
     if ext == ".docx":

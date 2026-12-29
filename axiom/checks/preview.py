@@ -7,6 +7,7 @@ import json
 from pathlib import PurePosixPath
 
 from ..archive import unpack
+from ..jsondata import InexactNumber, decode
 from .sources import (
     MAX_BYTES,
     Formula,
@@ -14,7 +15,6 @@ from .sources import (
     pdf_page,
     rows_from,
     sheet_rows,
-    unique_dict,
     workbook,
 )
 
@@ -220,9 +220,14 @@ def summary(
             if "\0" in text:
                 raise ValueError("not a UTF-8 text document")
             if ext == ".json":
-                parsed = json.loads(raw, object_pairs_hook=unique_dict)
-                if find is None and start == 1 and size(parsed) <= PAGE:
-                    return dict(view, json=parsed, next=None)
+                try:
+                    parsed = decode(raw)
+                except InexactNumber:
+                    # Paginate the original text instead of rounding a reading.
+                    view["extraction"] = "JSON source text with original numeric precision"
+                else:
+                    if find is None and start == 1 and size(parsed) <= PAGE:
+                        return dict(view, json=parsed, next=None)
         view.update(reading(text, start - 1, find))
     if size(view) > BODY:
         raise ValueError("preview metadata exceeds budget, use a narrower task-side read")

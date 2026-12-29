@@ -11,9 +11,9 @@ from dataclasses import dataclass
 
 import taskbridge
 
-from .checks.sources import unique_dict
 from .evidence import stable
 from .io import TaskIO
+from .jsondata import decode, same
 
 READ = re.compile(
     r"^(?:get|list|search|find|read|fetch|inspect|describe|view|query|lookup|show|count|preview)(?:[_A-Z-]|$)"
@@ -118,7 +118,7 @@ def compatible(value, schema, depth=0):
     allowed = kind if isinstance(kind, list) else [kind]
     if kind and not any(k in types and type(value) in types[k] for k in allowed):
         raise ValueError("application argument type mismatch")
-    if "enum" in schema and value not in schema["enum"]:
+    if "enum" in schema and not any(same(value, option, numeric=True) for option in schema["enum"]):
         raise ValueError("unadvertised application option")
     if isinstance(value, dict):
         props = schema.get("properties", {})
@@ -172,10 +172,9 @@ def matches_record(obj, args: dict) -> bool:
     if isinstance(obj, list):
         return any(matches_record(v, args) for v in obj)
     if isinstance(obj, dict):
-        return (
-            bool(args)
-            and all(k in obj and type(obj[k]) is type(v) and obj[k] == v for k, v in args.items())
-        ) or any(matches_record(v, args) for v in obj.values())
+        return (bool(args) and all(k in obj and same(obj[k], v) for k, v in args.items())) or any(
+            matches_record(v, args) for v in obj.values()
+        )
     return False
 
 
@@ -376,7 +375,7 @@ class Applications:
             and content[0].lstrip().startswith(("{", "["))
         ):
             try:
-                data = json.loads(content[0], object_pairs_hook=unique_dict)
+                data = decode(content[0])
             except json.JSONDecodeError:
                 # Bracketed plain text may be a valid response. Retain it as
                 # text only. It cannot confirm a structured mutation.
@@ -395,10 +394,9 @@ class Applications:
         data = await self._raw(tool, arguments)
         self.reads.add(tool)
         for item in self.actions.values():
-            if item.state not in {"uncertain", "target seen after change"} or item.readback != {
-                "tool": tool,
-                "arguments": arguments,
-            }:
+            if item.state not in {"uncertain", "target seen after change"} or not same(
+                item.readback, {"tool": tool, "arguments": arguments}
+            ):
                 continue
             _, related = target_records(data, item.args, item.target)
             item.state = (

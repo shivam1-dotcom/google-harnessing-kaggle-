@@ -18,6 +18,9 @@ from __future__ import annotations
 import json
 import re
 from typing import Any
+
+from .jsondata import decode
+
 TOOL_RESULT_CHARS = 16000
 
 CALL_FIELDS = {"index", "id", "type", "function"}
@@ -99,17 +102,8 @@ def parse_arguments(call: dict[str, Any]) -> dict[str, Any] | str:
     The parsed arguments dictionary, or an error string for the model.
   """
 
-  def reject(constant):
-    raise ValueError(f"{constant} is not valid JSON")
-
-  def unique(items):
-    obj = dict(items)
-    if len(obj) != len(items):
-      raise ValueError("duplicate tool argument key")
-    return obj
-
   try:
-    args = json.loads(call["arguments"] or "{}", parse_constant=reject, object_pairs_hook=unique)
+    args = decode(call["arguments"] or "{}")
     if not isinstance(args, dict):
       raise ValueError("the arguments must be a JSON object")
     call["arguments"] = (

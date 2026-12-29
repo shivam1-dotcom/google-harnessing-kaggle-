@@ -17,6 +17,7 @@ from time import perf_counter
 from typing import Any
 
 from ..evidence import Quantity, Source, decimal_view, describe, exact_convert, number, stable, unit
+from ..jsondata import decode
 from . import Check, State, compare
 
 ACTIVE = {"approved", "governing", "issued for construction", "current", "final", "ifc"}
@@ -183,15 +184,6 @@ def document(raw: bytes, path: str, page: int = 1) -> str:
     if ext == ".pdf":
         return pdf_page(raw, page)[0]
     raise ValueError("no text reader for this format")
-
-
-def unique_dict(items):
-    result = {}
-    for key, value in items:
-        if key in result:
-            raise ValueError("duplicate object key")
-        result[key] = value
-    return result
 
 
 def _metadata(row: dict, key: str) -> str:
@@ -502,7 +494,7 @@ def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = No
             cache_key = ("array", path, digest, tuple(keys))
             records = cache.get(cache_key) if cache is not None else None
             if records is None:
-                value = json.loads(raw, object_pairs_hook=unique_dict, parse_float=Decimal)
+                value = decode(raw, parse_float=Decimal)
                 for key in keys:
                     value = value[key]
                 values = value if isinstance(value, list) else [value]

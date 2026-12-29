@@ -13,6 +13,7 @@ from time import perf_counter
 
 from ..archive import unpack
 from ..evidence import number
+from ..jsondata import decode, same
 from . import Check, State, compare, result
 from .formulas import check_formulas
 from .preview import summary as summary
@@ -23,29 +24,11 @@ from .sources import (
     rows_from,
     sheet_rows,
     table_records,
-    unique_dict,
     workbook,
 )
 
 TABLE = {".csv", ".tsv", ".xlsx"}
 TEXT = {".txt", ".md", ".docx", ".html", ".pdf", ".tex", ".rst", ".py"}
-
-
-def _same_json(actual, expected) -> bool:
-    """Compare JSON values without treating true as 1 or losing decimal digits."""
-    if type(expected) in (int, Decimal):
-        return type(actual) in (int, Decimal) and actual == expected
-    if type(actual) is not type(expected):
-        return False
-    if isinstance(expected, dict):
-        return actual.keys() == expected.keys() and all(
-            _same_json(actual[k], v) for k, v in expected.items()
-        )
-    if isinstance(expected, list):
-        return len(actual) == len(expected) and all(
-            _same_json(a, b) for a, b in zip(actual, expected, strict=True)
-        )
-    return actual == expected
 
 
 def _same_cell(actual, expected, *, workbook: bool) -> bool:
@@ -272,14 +255,13 @@ def inspect_file(
                     "all versioned claims and surrounding content",
                 )
         elif ext == ".json":
-            options = dict(object_pairs_hook=unique_dict, parse_float=Decimal, parse_constant=number)
-            obj = json.loads(raw, **options)
+            obj = decode(raw, parse_float=Decimal)
             text = raw.decode("utf-8-sig")
             check("", obj not in (None, {}, [], ""), type(obj).__name__, "populated JSON")
             if expected_text is not None:
                 check(
                     "/values",
-                    _same_json(obj, json.loads(expected_text, **options)),
+                    same(obj, decode(expected_text, parse_float=Decimal), numeric=True),
                     "decoded object",
                     "exact expected data",
                 )

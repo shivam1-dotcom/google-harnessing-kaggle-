@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import PurePosixPath
 
+from ..jsondata import decode
 from .sources import (
     MAX_BYTES,
     MAX_CELLS,
@@ -28,7 +28,6 @@ from .sources import (
     sheet_rows,
     subject,
     table_records,
-    unique_dict,
 )
 
 TABLES = frozenset({".xlsx", ".csv", ".tsv", ".json"})
@@ -60,7 +59,7 @@ def _metric(caption: str) -> str:
 
 
 def _json_tables(raw: bytes):
-    root = json.loads(raw, object_pairs_hook=unique_dict, parse_float=Decimal)
+    root = decode(raw, parse_float=Decimal)
     # Walk only object paths that an explicit locator could reproduce. A nested
     # list-of-lists or array of objects containing tables needs an explicit read.
     checks = [((), root)]

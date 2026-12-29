@@ -30,8 +30,7 @@ the task's MCP servers:
 
     taskbridge.run(solve)                             # listens on $PORT
 
-Uses only the Python standard library plus `websockets`. Copy this file into
-your submission.
+The adapted bridge also imports the local JSON precision checks for MCP.
 """
 
 from __future__ import annotations
@@ -54,6 +53,8 @@ import urllib.parse
 
 from websockets.asyncio.server import serve as _ws_serve
 from websockets.exceptions import ConnectionClosed
+
+from axiom.jsondata import decode as decode_json
 
 # Limits the evaluator enforces (docs/protocol.md). It counts a message past one
 # of them as malformed, or closes the connection.
@@ -1120,7 +1121,7 @@ class MCPClient:
     found = []
     for chunk in filter(None, chunks):
       try:
-        data = json.loads(chunk)
+        data = decode_json(chunk)
       except ValueError:
         continue
       found += [
