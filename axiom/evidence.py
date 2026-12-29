@@ -18,7 +18,13 @@ from typing import Literal
 
 Kind = Literal["observed", "inferred", "assumption", "unknown"]
 Relation = Literal[
-    "derived-from", "supersedes", "satisfies", "conflicts-with", "written-to", "references"
+    "derived-from",
+    "supersedes",
+    "satisfies",
+    "conflicts-with",
+    "written-to",
+    "references",
+    "checked-by",
 ]
 DEPENDENCY = {"derived-from", "written-to"}
 
@@ -135,6 +141,7 @@ class Graph:
     downstream: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     upstream: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     stale: set[str] = field(default_factory=set)
+    checked: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
 
     def put(self, node: Record) -> str:
         old = self.nodes.get(node.id)
@@ -161,6 +168,13 @@ class Graph:
                 raise ValueError("circular derivation")
             self.downstream[parent].add(child)
             self.upstream[child].add(parent)
+        elif relation == "checked-by":
+            # A test of a result cannot supply that result's numerical value.
+            if not isinstance(self.nodes[subject], Quantity) or not isinstance(
+                self.nodes[obj], Calculation
+            ):
+                raise ValueError("invalid verification endpoints")
+            self.checked[obj].add(subject)
         elif relation not in {"references", "satisfies", "conflicts-with", "supersedes"}:
             raise ValueError("unsupported relation")
         self.links.add((subject, relation, obj))
@@ -195,6 +209,17 @@ class Graph:
                 if isinstance(self.nodes[k], Deliverable)
             )
         )
+
+    def review_outputs(self, node: str) -> tuple[str, ...]:
+        """Find deliveries that need rechecking, independently of rerendering."""
+        if not self.checked:
+            return self.outputs(node)
+        children = self.descendants(node)
+        paths = {self.nodes[k].path for k in children if isinstance(self.nodes[k], Deliverable)}
+        for proof in self.checked.keys() & children:
+            for result in self.checked[proof]:
+                paths.update(self.outputs(result))
+        return tuple(sorted(paths))
 
     def trace(self) -> dict:
         """Private diagnostics. Never send task data to logging."""
@@ -474,6 +499,20 @@ def expression(text: str) -> tuple[ast.AST, tuple[str, ...]]:
     if any(not isinstance(n, allowed) for n in nodes):
         raise ValueError("use arithmetic only")
     return node, tuple(sorted({n.id for n in nodes if isinstance(n, ast.Name)}))
+
+
+def same_expression(left: str, right: str) -> bool:
+    """Ignore spacing and grouping, but never merge distinct decimal literals."""
+
+    def normalized(text):
+        node = expression(text)[0]
+        for term in ast.walk(node):
+            if isinstance(term, ast.Constant) and type(term.value) in (int, float):
+                raw = ast.get_source_segment(text, term) if type(term.value) is float else term.value
+                term.value = str(Fraction(number(raw)))
+        return ast.dump(node)
+
+    return normalized(left) == normalized(right)
 
 
 def bounded_ratio(v: Fraction, *, partial_sum=False) -> Fraction:

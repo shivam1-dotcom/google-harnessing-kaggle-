@@ -29,6 +29,7 @@ from .evidence import (
     expression,
     key_name,
     number,
+    same_expression,
     stable,
     unit,
     within,
@@ -129,6 +130,8 @@ class Project:
     changed: list[str] = field(default_factory=list)
     stop: StopRule = field(default_factory=StopRule)
     relations: tuple[PhysicalRelation, ...] = ()
+    identity_issues: dict[str, str] = field(default_factory=dict)
+    identity_routes: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.policy not in {"B", "C", "D", "E"}:
@@ -224,6 +227,7 @@ class Project:
                     self.graph.link(calc.id, "derived-from", k)
                 self.calculate(key)
                 self.graph.link(key, "derived-from", calc.id)
+        self.bind_identities()
         for spec in copy.deepcopy(outputs):
             path = spec["path"] = self.io.contracts.permit(spec["path"])
             if path in self.specs or path in prospective.sources:
@@ -298,6 +302,63 @@ class Project:
         checks.extend(self.identities())
         return checks
 
+    def independent_route(self, key: str, names: tuple[str, ...]):
+        """Resolve downstream terms from their own alternative formulas, if any.
+
+        A balance may refer to reactions computed from the load being tested.
+        Evaluate the reactions again from their alternative expressions and
+        original observations. A copy with no such route cannot prove its parent.
+        """
+        dependent = self.graph.descendants(key)
+        active = {key}
+        roots = set()
+        order = {}
+
+        def visit(name):
+            if name in active:
+                return False
+            if name not in dependent:
+                roots.add(name)
+                return True
+            if name in order:
+                return True
+            other = self.calcs[name].get("check")
+            if not other:
+                return False
+            active.add(name)
+            if not all(visit(term) for term in expression(other)[1]):
+                return False
+            active.remove(name)
+            order[name] = None
+            return True
+
+        if not all(visit(name) for name in names):
+            return None
+        return tuple(sorted(roots)), tuple(order)
+
+    def bind_identities(self) -> None:
+        """Attach the alternative route after every numerical result is known."""
+        for key, spec in self.calcs.items():
+            if not (alt := spec.get("check")):
+                continue
+            names = expression(alt)[1]
+            if not set(names) <= self.facts.keys():
+                raise ValueError("unknown identity operand")
+            route = self.independent_route(key, names)
+            roots = names
+            if route is None:
+                self.identity_issues[key] = "the alternative depends on the value being checked"
+            elif same_expression(alt, spec["expression"]):
+                self.identity_issues[key] = "the alternative repeats the calculation"
+            else:
+                roots, steps = route
+                self.identity_routes[key] = steps
+            proof = Calculation("identity/" + key, alt, roots, 0, (), (key,), ())
+            self.graph.put(proof)
+            for name in sorted({*names, *roots, key}):
+                self.graph.link(proof.id, "derived-from", name)
+            self.graph.link(key, "checked-by", proof.id)
+
     def identities(self) -> list[Check]:
         """Also usable on an unsaved program before offering a method change."""
         checks = []
@@ -307,21 +368,34 @@ class Project:
                 continue
             q = self.facts[key]
             start = perf_counter()
-            if key in expression(alt)[1] or alt.strip() == spec["expression"].strip():
+            evidence = self.graph.nodes["identity/" + key].inputs
+            if key in self.identity_issues:
                 checks.append(
                     result(
                         "identity/" + key,
                         State.UNKNOWN,
-                        "self reference",
+                        self.identity_issues[key],
                         "distinct identity",
+                        evidence=evidence,
+                        outputs=self.graph.outputs(key),
                         start=start,
                     )
                 )
                 continue
-            v = evaluate_exact(alt, self.facts, q.unit)
+            actual = evaluate_exact(alt, self.facts, q.unit)
             tol = number(spec.get("tolerance", "1e-9"))
             if tol < 0:
                 raise ValueError("negative tolerance")
+            v = actual
+            steps = self.identity_routes[key]
+            replayed = bool(steps) and within(q.magnitude, actual, tol)
+            if replayed:
+                fresh = dict(self.facts)
+                for name in steps:
+                    term = self.calcs[name]
+                    value = evaluate_exact(term["check"], fresh, term["unit"])
+                    fresh[name] = fresh[name].with_exact(value)
+                v = evaluate_exact(alt, fresh, q.unit)
             checks.append(
                 compare(
                     "identity/" + key,
@@ -329,6 +403,8 @@ class Project:
                     describe(q.magnitude),
                     describe(v),
                     unit=q.unit,
+                    evidence=evidence,
+                    reason="recomputed from alternative expressions" if replayed else "",
                     outputs=self.graph.outputs(key),
                     start=start,
                     tolerance=str(tol),
@@ -392,6 +468,8 @@ class Project:
         self.checks = self.validate(self.saved)
 
     def record_files(self):
+        for proof in self.graph.checked:
+            self.graph.confirm(proof)
         for path, raw in self.saved.items():
             key = stable("file", path)
             node = self.graph.nodes[key]
@@ -405,33 +483,28 @@ class Project:
         self.incomplete.clear()
         self.evidence.clear()
         reader = self.primary_reader(self.readings)
-        pending = set(self.readings)
+        # The plan's inputs and output paths are fixed during this scan.
+        # Costs, coverage and remaining resources still change after each read.
+        pending = {}
+        for key, locs in self.readings.items():
+            outputs = self.graph.review_outputs(key)
+            pending[key] = Action(
+                key,
+                "source",
+                outputs,
+                Action.risk(len(locs) > 1, not locs, 1, 0),
+                1 if outputs else 0.4,
+                0.2 * max(1, len(locs)),
+                mandatory=True,
+            )
         while pending:
-            actions = []
-            for key in self.readings:
-                if key not in pending:
-                    continue
-                locs = self.readings[key]
-                outputs = self.graph.outputs(key)
-                u = Action.risk(len(locs) > 1, not locs, 1, 0)
-                actions.append(
-                    Action(
-                        key,
-                        "source",
-                        outputs,
-                        u,
-                        1 if outputs else 0.4,
-                        0.2 * max(1, len(locs)),
-                        mandatory=True,
-                    )
-                )
             action = self.schedule.choose(
-                actions,
+                list(pending.values()),
                 self.budget.left - self.budget.reserve,
                 self.budget.token_cap - self.budget.spent,
             )
             key = action.key
-            pending.remove(key)
+            del pending[key]
             start = perf_counter()
             readings, incomplete = await reader.gather(self.readings[key], action.outputs)
             if incomplete:
@@ -465,7 +538,7 @@ class Project:
             check, decision = verify_source(
                 self.facts[key],
                 self.evidence.get(key, []),
-                self.graph.outputs(key),
+                self.graph.review_outputs(key),
                 incomplete=key in self.incomplete,
             )
             decisions[key] = decision
@@ -495,7 +568,7 @@ class Project:
             start = perf_counter()
             used = ancestry[name].copy()
             if spec.get("check"):
-                for key in expression(spec["check"])[1]:
+                for key in self.graph.upstream["identity/" + name]:
                     used.update(ancestry[key])
             frames = {labels[k] for k in used} - {""}
             if not frames:
@@ -562,7 +635,7 @@ class Project:
         proposals = {}
         for change in changes:
             key = key_name(change["key"])
-            if key in proposals or key not in self.readings or not self.graph.outputs(key):
+            if key in proposals or key not in self.readings or not self.graph.review_outputs(key):
                 raise ValueError("review a distinct, influential source input")
             q = self.facts[key]
             if change.get("frame", q.frame) != q.frame:
@@ -716,17 +789,20 @@ class Project:
 
             if any(new[k] != self.saved[k] for k in new.keys() - affected):
                 raise Regression("unaffected output changed")
-            if not accepted(new) or not affected:
+            # A check-only source can resolve a failed claim without changing
+            # any output bytes. Still re-read its files and check all versions.
+            reviewed = affected | {p for k in cause for p in self.graph.review_outputs(k)}
+            if not accepted(new) or not reviewed:
                 raise Regression("no measurable improvement")
-            changed = {p: new[p] for p in affected}
-            retained = await guard(changed) if guard else None
+            candidate = {p: new[p] for p in sorted(reviewed)}
+            retained = await guard(candidate) if guard else None
             saved = await self.tx.replace(
-                changed,
-                {p: self.saved[p] for p in affected},
+                candidate,
+                {p: self.saved[p] for p in reviewed},
                 lambda data: accepted({**self.saved, **data}),
                 dependencies=merge_versions(
                     self.source_versions,
-                    {p: sha(raw) for p, raw in self.saved.items() if p not in affected},
+                    {p: sha(raw) for p, raw in self.saved.items() if p not in reviewed},
                     retained,
                 ),
             )
