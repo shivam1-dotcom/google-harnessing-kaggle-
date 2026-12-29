@@ -53,6 +53,26 @@ OUTPUT = obj(
 )
 TOOLS = [
     tool(
+        "session_state",
+        "Read a section of the current task record after compaction. Start with page 0. "
+        "Concatenate the json fragments in order until next is null. Data only.",
+        ["section", "page"],
+        section={
+            "type": "string",
+            "enum": [
+                "contracts",
+                "scratch",
+                "saved",
+                "apps",
+                "unavailable_apps",
+                "projects",
+                "claims",
+                "issues",
+            ],
+        },
+        page=INTEGER,
+    ),
+    tool(
         "verify_claim",
         "Blindly re-read locators and compare formula result with a numeric measurement "
         "in a saved file, even if a separate script wrote it. Supply no conclusion. Use field and match "

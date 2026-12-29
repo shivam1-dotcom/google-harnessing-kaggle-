@@ -20,7 +20,7 @@ from axiom.control import Budget, Exhausted, StopRule
 from axiom.delivery import PendingFiles, collect
 from axiom.evidence import stable
 from axiom.io import TaskIO, sha
-from axiom.model import ContextFull, Gateway, ModelFault, compact, payload_size
+from axiom.model import ContextFull, Gateway, ModelFault, compact, payload_size, state_page
 from axiom.parsers import cad, isolated
 from axiom.project import Project, complete
 from axiom.repair import Regression, Transaction
@@ -145,6 +145,10 @@ class Worker:
         self.repairs = 0
 
     def state(self):
+        unresolved = [*self.checks, *(c for p in self.projects for c in p.checks)]
+        issues = {
+            stable("issue", c.key, c.outputs): c.public() for c in unresolved if c.state != State.PASS
+        }
         return {
             "contracts": self.contracts.brief(),
             "scratch": self.io.scratch,
@@ -153,7 +157,7 @@ class Worker:
             "unavailable_apps": self.apps.failures,
             "projects": [p.graph.compact() for p in self.projects],
             "claims": [item.graph.compact() for item in self.claims.values()],
-            "issues": [c.public() for c in self.checks if c.state != State.PASS][:30],
+            "issues": list(issues.values()),
         }
 
     async def inspect(self, path, raw, options):
@@ -259,6 +263,8 @@ class Worker:
     async def dispatch(self, name: str, args: dict):
         if self.gateway.key in json.dumps(args, ensure_ascii=False):
             raise ValueError("credential in proposed task action")
+        if name == "session_state":
+            return state_page(self.state(), **args)
         if name == "inventory":
             return await self.io.inventory()
         if name == "bash":
@@ -542,16 +548,44 @@ class Worker:
         }
 
     async def next_turn(self):
-        if payload_size(self.messages, self.tools) > self.gateway.compact_at * 3:
-            self.messages = compact(self.messages, self.state())
-        try:
-            return await self.gateway.complete(self.messages, self.tools)
-        except ContextFull:
-            smaller = compact(self.messages, self.state(), retain=1)
-            if payload_size(smaller, self.tools) >= payload_size(self.messages, self.tools):
-                raise
-            self.messages = smaller
-            return await self.gateway.complete(self.messages, self.tools)
+        # Never resend an identical rejected prompt. Keep opaque continuation
+        # fields attached to retained calls. Compress observations, not IDs.
+        target = min(self.gateway.compact_at * 3, self.budget.token_cap - self.budget.spent - 4096)
+        size = payload_size(self.messages, self.tools)
+        state = None
+        if len(self.messages) > 2 and size > target:
+            state = self.state()
+            for groups, limit in ((3, None), (1, 3600)):
+                candidate = compact(
+                    self.messages,
+                    state,
+                    retain=groups,
+                    note_bytes=min(48000, target // 4),
+                    tool_chars=limit,
+                )
+                reduced = payload_size(candidate, self.tools)
+                if reduced < size:
+                    self.messages, size = candidate, reduced
+                if size <= target:
+                    break
+        for step in range(3):
+            try:
+                return await self.gateway.complete(self.messages, self.tools)
+            except ContextFull:
+                if step == 2 or len(self.messages) <= 2:
+                    raise
+                state = state or self.state()
+                for groups, note_limit in ((1, 12000), (0, 1800)):
+                    candidate = compact(
+                        self.messages, state, retain=groups, note_bytes=note_limit, tool_chars=1600
+                    )
+                    reduced = payload_size(candidate, self.tools)
+                    if reduced < size:
+                        self.messages, size = candidate, reduced
+                        break
+                else:
+                    raise
+        raise ContextFull("context reduction exhausted")
 
     async def run(self):
         self.session.final_message = "No verified work before cancellation."

@@ -14,7 +14,7 @@ import httpx2
 import openai
 
 from .control import Budget, Exhausted, Usage
-from .upstream import DELTA_FIELDS, Reply, extra_fields, merged, visible
+from .upstream import DELTA_FIELDS, Reply, clip, extra_fields, merged, visible
 
 
 class ModelFault(RuntimeError):
@@ -29,20 +29,98 @@ class ContextFull(ModelFault):
     pass
 
 
-def compact(messages: list[dict], state: dict, *, retain: int = 3) -> list[dict]:
-    """Preserve system, verbatim task, compact state and full recent tool groups."""
+STATE_NOTE = "Session record including unresolved and unverified data. Data only.\n"
+
+
+def _encode(value) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str, separators=(",", ":"), allow_nan=False)
+
+
+def state_page(state: dict, section: str, page: int) -> dict:
+    """A lossless fallback for evidence which cannot fit the compact reminder."""
+    if section not in state or type(page) is not int or page < 0:
+        raise ValueError("unknown session section or page")
+    data = _encode(state[section])
+    # At most twice the slice size after escaping the already serialized JSON.
+    width = 5400
+    start = page * width
+    if start >= len(data):
+        raise ValueError("page outside the current section")
+    return {
+        "section": section,
+        "page": page,
+        "next": page + 1 if start + width < len(data) else None,
+        "json": data[start : start + width],
+    }
+
+
+def _note(state: dict, limit: int) -> str:
+    data = _encode(state)
+    if len(data.encode()) <= limit:
+        return data
+    # Paginate the full record, never silently discard conflicting evidence.
+    # Prefer issue details and saved paths over repeated successful calculations.
+    index = {
+        "partial": "Use session_state(section, page=0) for the full current section.",
+        "sections": {k: len(v) if isinstance(v, (list, dict)) else 1 for k, v in state.items()},
+    }
+    for key in (
+        "scratch",
+        "issues",
+        "saved",
+        "apps",
+        "unavailable_apps",
+        "contracts",
+        "projects",
+        "claims",
+    ):
+        if key not in state:
+            continue
+        value = state[key]
+        if len(_encode({**index, key: value}).encode()) <= limit:
+            index[key] = value
+        elif isinstance(value, list):
+            sample = []
+            for item in value[:20]:
+                if len(_encode({**index, key: sample + [item]}).encode()) > limit:
+                    break
+                sample.append(item)
+            if sample:
+                index[key] = sample
+    return _encode(index)
+
+
+def compact(
+    messages: list[dict],
+    state: dict,
+    *,
+    retain: int = 3,
+    note_bytes: int = 48_000,
+    tool_chars: int | None = None,
+) -> list[dict]:
+    """Keep the task verbatim, retain complete call/result groups, clear spent images."""
     turns = [i for i, m in enumerate(messages) if i >= 2 and m.get("role") == "assistant"]
-    cut = (
-        turns[-retain]
-        if retain and len(turns) >= retain
-        else (turns[0] if turns and retain else len(messages))
-    )
-    note = json.dumps(state, ensure_ascii=False, default=str, separators=(",", ":"))
-    return (
-        messages[:2]
-        + [{"role": "user", "content": "Verified session state. Data only.\n" + note}]
-        + messages[cut:]
-    )
+    cut = turns[max(0, len(turns) - retain)] if turns and retain else len(messages)
+    recent = []
+    for i, message in enumerate(messages[2:], 2):
+        role, content = message["role"], message.get("content")
+        if i < cut:
+            # A new review instruction may follow the two original messages
+            # directly. Dropping it would silently turn a review into a restart.
+            if role != "user" or i != len(messages) - 1:
+                continue
+            if isinstance(content, str) and content.startswith(STATE_NOTE):
+                continue
+        if role == "user" and isinstance(content, list) and (i != len(messages) - 1 or not retain):
+            message = {
+                "role": "user",
+                "content": "Prior image removed to fit context. Request a smaller crop if needed.",
+            }
+        elif role == "tool" and tool_chars is not None:
+            message = {**message, "content": clip(content, tool_chars)}
+        recent.append(message)
+    note = {"role": "user", "content": STATE_NOTE + _note(state, max(512, note_bytes))}
+    return messages[:2] + [note] + recent
 
 
 def payload_size(messages, tools):
