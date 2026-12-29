@@ -27,7 +27,7 @@ from ..io import TaskIO
 from . import Check, State, compare, result
 from .reading import Reader, primary_path
 from .recalculation import RecalculationError, saved_reading
-from .sources import common_frame, resolve
+from .sources import common_frame, pdf_series, resolve
 
 
 @dataclass
@@ -116,9 +116,18 @@ async def audit_claim(
         calc = graph.put(Calculation(stable("calc", formula), formula, names, 10, (), (key,)))
         for name in names:
             graph.link(calc, "derived-from", name)
-        actual = await asyncio.to_thread(
-            saved_reading, await io.read(path), {**output, "path": path}, cache=reader.parsed
-        )
+        raw = await io.read(path)
+        if path.lower().endswith(".pdf"):
+            (actual,) = await pdf_series(
+                raw,
+                {**output, "path": path},
+                cache=reader.parsed,
+                seconds=budget.left if budget else 12,
+            )
+        else:
+            actual = await asyncio.to_thread(
+                saved_reading, raw, {**output, "path": path}, cache=reader.parsed
+            )
         if actual.source.lineage in lineages:
             return unknown("output reuses the same source lineage")
         printed = common_frame([actual], frame)

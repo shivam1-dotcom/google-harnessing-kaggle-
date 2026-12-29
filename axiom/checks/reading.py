@@ -12,7 +12,17 @@ import taskbridge
 from ..control import Action, Budget, Exhausted, Scheduler
 from ..io import MAX_PROJECT, TaskIO
 from .registers import TABLES, discover, labelled_peer
-from .sources import ACTIVE, DRAFT, INTERMEDIATE, STALE, NoMatch, read_series, resolve, subject
+from .sources import (
+    ACTIVE,
+    DRAFT,
+    INTERMEDIATE,
+    STALE,
+    NoMatch,
+    pdf_series,
+    read_series,
+    resolve,
+    subject,
+)
 
 TEXT = frozenset({".txt", ".md", ".docx"})
 
@@ -92,6 +102,13 @@ class Reader:
     async def read(self, loc):
         path = primary_path(self.io, loc["path"], self.output)
         raw = await self.block(path)
+        if PurePosixPath(path).suffix.lower() == ".pdf":
+            return await pdf_series(
+                raw,
+                {**loc, "path": path},
+                cache=self.parsed,
+                seconds=self.budget.left if self.budget else 12,
+            )
         return await asyncio.to_thread(read_series, raw, {**loc, "path": path}, cache=self.parsed)
 
     async def gather(self, locators: list[dict], outputs: tuple[str, ...]):

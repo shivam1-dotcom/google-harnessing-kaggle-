@@ -39,6 +39,10 @@ def child():
 
         image = page_crop(raw, **request["options"])
         reply = {"png": base64.b64encode(image).decode()}
+    elif request["name"] == "visible":
+        from .checks.visible import inspect_page
+
+        reply = inspect_page(raw, **request["options"])
     elif request["name"] == "cad":
         from .checks.geometry import model_report
 

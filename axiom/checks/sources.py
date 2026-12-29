@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import hashlib
 import io
@@ -544,6 +545,43 @@ def _component(value, key):
     return value[key]
 
 
+def _match_document(row, match):
+    if not isinstance(match, dict) or any(
+        not isinstance(k, str) or not subject(k) or row.get(subject(k)) != identifier(v)
+        for k, v in match.items()
+    ):
+        raise ValueError("expected an exact printed ID for this document")
+
+
+async def pdf_series(raw: bytes, location: dict, *, cache=None, seconds=12) -> list[Reading]:
+    """Use independent text and display evidence without supplying a proposed result."""
+    from .visible import corroborate
+
+    path = location.get("path")
+    if not isinstance(path, str) or PurePosixPath(path).suffix.lower() != ".pdf":
+        raise ValueError("PDF path required")
+    _locator(location, ".pdf")
+    page = location.get("page", 1)
+    field = location.get("field", "value")
+    match = location.get("match", {})
+    i, value, label, row, bounds = await corroborate(raw, path, page, field, cache, seconds)
+    _match_document(row, match)
+    position = f"page {page} line {i} {field} visible PDF bounds {bounds}"
+    return [
+        _measurement(
+            hashlib.sha256(raw).hexdigest(),
+            path,
+            row,
+            position,
+            "labelled text",
+            value,
+            label,
+            field,
+            match,
+        )
+    ]
+
+
 def read_series(
     raw: bytes, location: dict[str, Any], *, cache: dict | None = None, saved_cell=None
 ) -> list[Reading]:
@@ -554,6 +592,12 @@ def read_series(
         raise ValueError("missing or oversized evidence")
     path = location["path"]
     ext = PurePosixPath(path).suffix.lower()
+    if ext == ".pdf":
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(pdf_series(raw, location, cache=cache))
+        raise ValueError("use the asynchronous PDF reader inside an event loop")
     _locator(location, ext)
     field = location.get("field", "value")
     match = location.get("match", {})
@@ -625,11 +669,7 @@ def read_series(
         else:
             text = document(raw, path, page)
         i, raw_value, label, row = labelled(text, field)
-        if not isinstance(match, dict) or any(
-            not isinstance(k, str) or not subject(k) or row.get(subject(k)) != identifier(v)
-            for k, v in match.items()
-        ):
-            raise ValueError("expected an exact printed ID for this document")
+        _match_document(row, match)
         position = lines[i - 1][0] if ext == ".docx" else f"page {page} line {i}"
         selector, method = f"{position} {field}", "labelled text"
     return [
