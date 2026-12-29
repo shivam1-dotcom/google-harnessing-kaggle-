@@ -218,7 +218,7 @@ async def test_app_requires_consent_and_a_clean_readback(action):
         ev = Evaluator(dict(files), BASE, model, apps=app, real_storage=True)
         await ev.run(url)
     if action not in {"missing", "existing", "full"}:
-        assert names(model.seen[1]) == {"save_measurement", "show_tools"}
+        assert names(model.seen[1]) == {"save_measurement", "write_file", "show_tools"}
         assert "1.52" in model.seen[1]["messages"][-1]["content"]
         system, task = model.seen[1]["messages"][:2]
         assert task == model.seen[0]["messages"][1]

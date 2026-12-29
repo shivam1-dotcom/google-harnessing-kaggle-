@@ -477,7 +477,11 @@ class Worker:
                     return data
                 self.measurement_offer = True
                 self.messages[0] = {"role": "system", "content": MEASUREMENT_SYSTEM}
-                self.tools = [APPROVE_MEASUREMENT, SHOW]
+                self.tools = [
+                    APPROVE_MEASUREMENT,
+                    next(t for t in self.standard if t["function"]["name"] == "write_file"),
+                    SHOW,
+                ]
                 data = {
                     **data,
                     "preview": {
@@ -607,15 +611,17 @@ class Worker:
         return f"Nothing written. Proposed change: {change}. Check the premises. Call approve_formula to accept or show_tools to replan. {exc.check.reason}"
 
     async def dispatch(self, name: str, args: dict):
+        if self.measurement_offer and not self.is_single_call:
+            raise ValueError("review the calculation in a single action")
         if name == "show_tools":
             self.expand()
             return {"available": [t["function"]["name"] for t in self.tools]}
         if self.gateway.key in json.dumps(args, ensure_ascii=False):
             raise ValueError("credential in proposed task action")
-        if name == "save_measurement":
+        if name == "save_measurement" or (name == "write_file" and self.measurement_offer):
             proof = self.transfer
             if (
-                args
+                (name == "save_measurement" and args)
                 or not self.is_single_call
                 or not self.measurement_offer
                 or not isinstance(proof, Measurement)
@@ -623,9 +629,17 @@ class Worker:
                 or self.apps.actions
             ):
                 raise ValueError("a single pending measurement must be approved separately")
+            raw = proof.preview
+            if name == "write_file":
+                if self.contracts.permit(args["path"]) != proof.path:
+                    raise ValueError("the calculation is bound to another file")
+                raw = args["content"].encode()
+                check = proof.verify(raw)
+                if check.state != State.PASS:
+                    raise ValueError(check.reason)
             self.measurement_offer = False
             self.tools = [SHOW]
-            saved = await self.save({proof.path: proof.preview})
+            saved = await self.save({proof.path: raw})
             self.measurement_saved = True
             return saved
         amending = name in {"revise_formula", "approve_formula"}
