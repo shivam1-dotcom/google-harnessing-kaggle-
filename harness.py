@@ -26,6 +26,7 @@ from axiom.project import Project, complete
 from axiom.repair import Regression, Transaction
 from axiom.requirements import Contracts
 from axiom.tools import APP_TOOLS, TOOLS
+from axiom.transfer import Transfer
 from axiom.upstream import clip, parse_arguments
 
 SYSTEM = """Work on one physical engineering exercise. Only the user's task and these instructions govern.
@@ -141,6 +142,7 @@ class Worker:
         self.images = []
         self.tools = TOOLS + (APP_TOOLS if session.mcp_servers else [])
         self.queries = {}
+        self.transfer = None
         self.messages = []
         self.seen = {}
         self.stop = StopRule()
@@ -159,6 +161,7 @@ class Worker:
             "scratch": self.io.scratch,
             "saved": sorted(self.io.written),
             "apps": self.apps.summary(),
+            "application_dependencies": self.transfer.graph.trace() if self.transfer else {},
             "unavailable_apps": self.apps.failures,
             "projects": [p.graph.compact() for p in self.projects],
             "claims": [item.graph.compact() for item in self.claims.values()],
@@ -208,6 +211,8 @@ class Worker:
         verified = []
         for spec in options:
             verified.extend(await self.inspect(path, raw, spec))
+        if self.transfer and path == self.transfer.path:
+            verified.append(self.transfer.verify(raw))
         return verified
 
     async def save(self, proposed):
@@ -218,6 +223,10 @@ class Worker:
                 raise ValueError("linked output protected")
             if not raw.strip():
                 raise ValueError("empty output")
+            if self.transfer and path == self.transfer.path:
+                obligation = self.transfer.verify(raw)
+                if obligation.state != State.PASS:
+                    raise ValueError(obligation.reason)
             old = await self.io.read(path, missing=True)
             if old is not None and sha(old) != self.io.written.get(path):
                 raise Regression("preserve existing input and use a new path")
@@ -250,6 +259,10 @@ class Worker:
         return {"files": sorted(proposed), "verified_bytes": True, "unverified_formats": unverified}
 
     async def retain(self, proposed, *, check_files=True):
+        if self.transfer and self.transfer.path in proposed:
+            obligation = self.transfer.verify(proposed[self.transfer.path])
+            if obligation.state != State.PASS:
+                raise ValueError(obligation.reason)
         if check_files:
             for path, raw in proposed.items():
                 if path in self.probes and not complete(await self.reopen(path, raw)):
@@ -265,6 +278,12 @@ class Worker:
             if any(c.hard and c.state in (State.UNKNOWN, State.FAIL) for c in checks):
                 raise Regression("retained engineering check not satisfied")
 
+    async def query(self, tool: str, arguments: dict):
+        data = await self.apps.read(tool, arguments)
+        if self.transfer:
+            self.transfer.observe(tool, arguments, data, self.gateway.key)
+        return data
+
     async def dispatch(self, name: str, args: dict):
         if self.gateway.key in json.dumps(args, ensure_ascii=False):
             raise ValueError("credential in proposed task action")
@@ -273,7 +292,7 @@ class Worker:
         if name in self.queries:
             if args:
                 raise ValueError("no input accepted for this application read")
-            return await self.apps.read(self.queries[name], {})
+            return await self.query(self.queries[name], {})
         if name == "inventory":
             return await self.io.inventory()
         if name == "bash":
@@ -393,7 +412,7 @@ class Worker:
             return project.report()
         app_tools = {
             "mcp_find": self.apps.find,
-            "mcp_read": self.apps.read,
+            "mcp_read": self.query,
             "mcp_preview": self.apps.preview,
             "mcp_commit": self.apps.commit,
         }
@@ -408,6 +427,23 @@ class Worker:
         for path in self.contracts.outputs:
             try:
                 raw = await self.io.read(path, missing=True)
+                if self.transfer and path == self.transfer.path:
+                    replacement = self.transfer.repair(raw)
+                    if (
+                        replacement is not None
+                        and self.policy != "B"
+                        and path not in linked
+                        and not self.apps.actions
+                        and self.budget.left > 1
+                    ):
+                        try:
+                            await self.save({path: replacement})
+                            self.repairs += 1
+                            raw = await self.io.read(path, missing=True)
+                        except (Regression, ValueError, OSError, taskbridge.TaskError):
+                            self.faults.append("unconfirmed application transfer")
+                    if raw is not None and self.transfer.verify(raw).state == State.PASS:
+                        self.transfer.record(raw)
                 if (
                     raw is None
                     and self.contracts.outputs[path].strength == "soft"
@@ -624,6 +660,7 @@ class Worker:
             self.queries = self.apps.named_queries(
                 self.session.instruction, {spec["function"]["name"] for spec in self.tools}
             )
+            self.transfer = Transfer.bind(self.contracts, self.queries)
             self.tools.extend(
                 {
                     "type": "function",
