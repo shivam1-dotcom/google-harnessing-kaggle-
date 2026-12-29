@@ -131,6 +131,10 @@ class Worker:
         self.gateway = Gateway(session, self.budget)
         self.projects = []
         self.probes = {}
+        # Preserve obligations inferred from explicit package contents even
+        # if the worker later asks only whether the outer ZIP opens.
+        for path, members in self.contracts.members.items():
+            self.probes[path] = {"task-members": {"required": sorted(members)}}
         self.review_specs = {}
         self.claims = {}
         self.checks = []
@@ -313,6 +317,10 @@ class Worker:
             path = self.io.path(args["path"])
             options = {k: v for k, v in args.items() if k != "path"}
             raw = await self.io.read(path, missing=True)
+            if path in self.contracts.members:
+                options["required"] = sorted(
+                    set(options.get("required", [])) | self.contracts.members[path]
+                )
             checks = await self.inspect(path, raw, options)
             accepted = path in self.contracts.outputs
             if (
@@ -331,7 +339,8 @@ class Worker:
             if accepted:
                 if sum(map(len, self.probes.values())) >= 64:
                     raise ValueError("file review limit")
-                self.contracts.declare(path, "reopen requested artifact")
+                if path not in self.contracts.outputs:
+                    self.contracts.declare(path, "reopen requested artifact")
                 self.probes.setdefault(path, {})[stable("probe", options)] = options
             if complete(checks) and self.budget.first_valid is None and path in self.contracts.outputs:
                 self.budget.first_valid = self.budget.elapsed
@@ -394,6 +403,12 @@ class Worker:
         for path in self.contracts.outputs:
             try:
                 raw = await self.io.read(path, missing=True)
+                if (
+                    raw is None
+                    and self.contracts.outputs[path].strength == "soft"
+                    and path not in self.io.written
+                ):
+                    continue
                 if path in linked:
                     project = linked[path]
                     if raw != project.saved[path]:
@@ -468,6 +483,16 @@ class Worker:
                         )
                     )
             checks.extend(c for c in p.checks if c.state != State.PASS)
+        if self.contracts.apps and not self.apps.actions and self.session.mcp_servers:
+            checks.append(
+                result(
+                    "action/missing",
+                    State.UNKNOWN,
+                    "no recorded application change",
+                    "requested application work with actual read-back",
+                    reason="inspect the requested action and reconcile the target before claiming success",
+                )
+            )
         for i, action in enumerate(self.apps.summary()):
             if action["state"] != "target seen after change":
                 checks.append(result(f"action/{i}", State.UNKNOWN, action["state"], "confirmed state"))

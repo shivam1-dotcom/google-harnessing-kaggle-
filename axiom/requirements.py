@@ -10,11 +10,11 @@ from pathlib import PurePosixPath
 from .evidence import Requirement, stable
 
 ACTION = re.compile(
-    r"(?<!\.)\b(save|write|create|deliver|export|submit|produce|return|attach|provide|update|put|output|named?|modify|generate|pack|package|archive|zip)\b",
+    r"(?<!\.)\b(save|write|create|deliver|deliverables?|export|submit|produce|return|attach|provide|update|place|put|outputs?|modify|edit|change|replace|overwrite|generate|pack|package|archive|zip|include)\b",
     re.I,
 )
 APPLICATION = re.compile(
-    r"\b(send|post|reply|schedule a meeting|close the case|open a work|record in|publish|upload)\b",
+    r"\b(send|post|reply to|schedule a meeting|close (?:the )?(?:case|ticket)|open a work|record in|publish|upload)\b",
     re.I,
 )
 HARD = re.compile(r"\b(must|shall|required|exactly|no more than|at least|never|do not|only)\b", re.I)
@@ -24,8 +24,24 @@ FILE = re.compile(
     r"\x60([^\x60\n]+\.[a-zA-Z0-9]{1,8})\x60|(?<![\w.])((?:/|\.?/)?[\w./+-]+\.[A-Za-z][\w]{0,7}))(?![\w/])"
 )
 READ_ONLY = re.compile(
-    r"\b(read|given|from|using|input|based on|refer to|supplied|source|in accordance with)\b", re.I
+    r"\b(read|given|from|use|using|inputs?|based on|refer to|supplied|provided|sources?|in accordance with)\b",
+    re.I,
 )
+LIST_ITEM = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
+NEGATED = re.compile(r"\b(?:never|do not|don['’]t|must not|shall not|avoid|without)\b", re.I)
+EXAMPLE = re.compile(r"\b(?:for example|example|such as|e\.g\.)", re.I)
+MEMBER = re.compile(
+    r"\b(?:containing|contains|that includes?|including|with (?:the following )?(?:files|members))\b",
+    re.I,
+)
+SEP = re.compile(r"(?:,|\b(?:then|but|instead|separately)\b)", re.I)
+
+
+def prohibited(prefix: str) -> bool:
+    """Is the immediately following verb in a negative clause?"""
+    return bool(NEGATED.search(SEP.split(prefix)[-1]))
+
+
 DENY = re.compile(
     r"(?:^|/)(?:\.git|\.ssh|\.env(?:\..*)?|proc|sys|dev|etc|root|verifier|grader|evaluator|\.aws|\.config|logs)(?:/|$)",
     re.I,
@@ -63,55 +79,88 @@ class Contracts:
     constraints: list[Requirement] = field(default_factory=list)
     apps: list[str] = field(default_factory=list)
     ambiguous: set[str] = field(default_factory=set)
+    denied: set[str] = field(default_factory=set)
+    members: dict[str, set[str]] = field(default_factory=dict)
 
     @classmethod
     def parse(cls, text: str, workdir: str) -> Contracts:
         result = cls(text, workdir)
         context = ""
-        for line in re.split(r"\n|(?<=[.!?])\s+", text):
-            line = line.strip()
+        package = ""
+        # Remove a list marker before splitting sentences. The dot in "2."
+        # is not a sentence boundary and must not reset the section header.
+        lines = (
+            (sentence.strip(), bool(LIST_ITEM.match(raw)))
+            for raw in text.splitlines()
+            for sentence in re.split(r"(?<=[.!?])\s+", LIST_ITEM.sub("", raw))
+        )
+        for line, listed in lines:
             if not line:
                 continue
-            if APPLICATION.search(line):
+            if not listed:
+                package = ""
+            # A name such as input.csv can otherwise turn a following output into a source.
+            words = FILE.sub(lambda m: " " * len(m[0]), line)
+            if any(
+                not prohibited(words[: m.start()]) and not SOFT.search(words[: m.start()])
+                for m in APPLICATION.finditer(words)
+            ):
                 result.apps.append(line[:400])
-            if HARD.search(line) or SOFT.search(line):
+            if HARD.search(words) or SOFT.search(words):
                 result.constraints.append(
                     Requirement(
                         stable("condition", line),
                         "",
                         "",
-                        "hard" if HARD.search(line) else "soft",
+                        "hard" if HARD.search(words) else "soft",
                         None,
                         line[:700],
                     )
                 )
+            potential_zip = ""
+            zip_start = 0
             for start, name in extract_paths(line):
                 try:
                     path = destination(name, workdir)
                 except ValueError:
                     continue
-                prefix = line[:start]
+                prefix = words[:start]
                 last_read = max((m.start() for m in READ_ONLY.finditer(prefix)), default=-1)
                 last_write = max((m.start() for m in ACTION.finditer(prefix)), default=-1)
+                if potential_zip and MEMBER.search(prefix[zip_start:]):
+                    package = potential_zip
+                if (
+                    package
+                    and not name.startswith("/")
+                    and not re.search(r"\bseparately\b", prefix, re.I)
+                ):
+                    if not SOFT.search(prefix) and not EXAMPLE.search(prefix):
+                        result.members.setdefault(package, set()).add(posixpath.normpath(name))
+                    continue
+                if EXAMPLE.search(prefix):
+                    continue
+                if last_write != -1 and last_write > last_read and prohibited(prefix[:last_write]):
+                    result.denied.add(path)
+                    continue
                 if last_read > last_write or (last_read == last_write and context == "read"):
-                    result.sources.add(path)
+                    if path not in result.outputs:
+                        result.sources.add(path)
+                    result.ambiguous.discard(path)
                 elif (
                     last_write > last_read
                     or context == "write"
                     or path.startswith(workdir + "/output/")
                 ):
                     result.declare(path, line[:500], soft=bool(SOFT.search(prefix)))
-                else:
+                    if path.lower().endswith(".zip"):
+                        potential_zip, zip_start = path, start + len(name)
+                elif path not in result.outputs and path not in result.sources:
                     result.ambiguous.add(path)
             if line.endswith(":"):
-                context = (
-                    "write"
-                    if ACTION.search(line) or re.search("deliverable|outputs?", line, re.I)
-                    else "read"
-                    if READ_ONLY.search(line)
-                    else ""
-                )
-            elif not re.match(r"^(?:[-*]|\d+\.)", line):
+                if potential_zip and MEMBER.search(words[zip_start:]):
+                    package = potential_zip
+                context = "write" if ACTION.search(words) else "read" if READ_ONLY.search(words) else ""
+            elif not listed:
                 context = ""
         return result
 
@@ -126,12 +175,16 @@ class Contracts:
             predicate,
         )
         self.ambiguous.discard(path)
+        if not soft and path in self.outputs and self.outputs[path].strength == "soft":
+            self.outputs[path] = item
         return self.outputs.setdefault(path, item)
 
     def permit(self, path: str, *, scratch: str = "", explicit_update: bool = False) -> str:
         path = destination(path, self.workdir)
         if scratch and path.startswith(scratch.rstrip("/") + "/"):
             return path
+        if path in self.denied:
+            raise ValueError("task prohibits writing this path")
         if path in self.sources and not (explicit_update and path in self.outputs):
             raise ValueError("supplied evidence protected")
         if path not in self.outputs:
@@ -152,6 +205,9 @@ class Contracts:
     def brief(self) -> dict:
         return {
             "outputs": sorted(self.outputs),
+            "optional": sorted(p for p, r in self.outputs.items() if r.strength == "soft"),
+            "protected": sorted(self.denied)[:60],
+            "archive_members": {p: sorted(names) for p, names in self.members.items()},
             "inputs": sorted(self.sources)[:60],
             "uncertain_paths": sorted(self.ambiguous)[:40],
             "actions": self.apps[:12],
