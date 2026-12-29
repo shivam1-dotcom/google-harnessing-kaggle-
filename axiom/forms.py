@@ -24,7 +24,8 @@ from .checks.relations import rectangle
 from .checks.sources import ACTIVE, TITLE_FIELDS, issue_ids, read_series, resolve
 from .evidence import Deliverable, Graph, convert, expression, key_name, stable, unit
 from .io import sha
-from .requirements import Contracts, destination, extract_paths
+from .render import display
+from .requirements import EXAMPLE, FILE, Contracts, destination, extract_paths, prohibited
 from .symbols import bind, choices, symbols
 from .upstream import tool
 
@@ -72,6 +73,33 @@ SHOW = tool(
     "show_tools",
     "Use the full set of project tools instead, including file reads, scripts, and detailed checks.",
     [],
+)
+RECEIPT = tool(
+    "finish_table",
+    "Recheck the source versions and all saved files. Finish with their computed results, formulas, and source references.",
+    [],
+)
+SAVE_NOTICE = tool(
+    "save_discrepancy",
+    "Write the requested plain disagreement report with the exact part ID, both issue IDs, any required hold status and no measurement.",
+    [],
+)
+PROSE = re.compile(
+    r"\b(?:explain|compare|justify|discuss|recommend\w*|rationale|reasoning|derivation|assumptions?|"
+    r"respond|reply|answer|demonstrate|elaborate|provide (?:a |the )?(?:summary|analysis)|"
+    r"describe|show (?:your |all )?(?:work|calculations|steps))\b",
+    re.I,
+)
+HOLD_STATUS = re.compile(
+    r"\b(?i:state|mark|label|say|write|indicate|status(?: is)?)\b\s*(?::|=)?\s*['\"]?"
+    r"(PENDING|HOLD|ON HOLD|CONFLICT|DEFER|BLOCKED|UNRESOLVED|DISPUTED|UNKNOWN)\b"
+)
+SPECIAL_REPORT = re.compile(
+    r"\b(?:template|exact (?:string|line|format|phrase|contents?|wording)|format(?:ted)? as|"
+    r"no other (?:text|words)|begin with|start with|end with|formatting|verbatim|"
+    r"justify|recommend\w*|compare|table|conditional|either|depending|instead of|"
+    r"(?:less than|at (?:least|most)|under|exactly)\s+(?:\w+\s+)?(?:words?|sentences?|lines?|characters?))\b",
+    re.I,
 )
 
 
@@ -269,6 +297,42 @@ class Form:
             }
         return {"row": self.layout.record, "symbols": data}
 
+    def receipt(self, project):
+        """Use the actual accepted project. Revalidate it at the point of use."""
+        if (
+            project.policy == "B"
+            or not project.audit_complete
+            or set(project.saved) != set(self.outputs)
+            or project.report()["unresolved"]
+            or PROSE.search(self.instructions)
+        ):
+            return ""
+        reverse = {key: name for name, key in self.symbols.items()}
+        lines = ["Calculated results"]
+        for key, (name, _) in self.layout.columns.items():
+            fact = project.facts[key]
+            method = bind(project.calcs[key]["expression"], reverse)
+            lines.append(f"{name} = {display(fact)} {fact.unit} using {method}")
+        lines.append("Governing inputs")
+        for key in sorted(project.readings):
+            q = project.facts[key]
+            if q.kind != "observed" or not q.lineage:
+                return ""
+            notes = []
+            for item in project.evidence.get(key, []):
+                s = item.source
+                if s.id in q.lineage:
+                    where = f"{s.path} {s.locator}"
+                    if s.revision:
+                        where += f" (revision {s.revision})"
+                    notes.append(where)
+            if not notes:
+                return ""
+            lines.append(f"{reverse[key]} = {display(q)} {q.unit} from " + ", ".join(sorted(notes)))
+        lines.append("Source and file checks passed. The engineering method remains subject to review.")
+        receipt = "\n".join(lines)
+        return receipt if len(receipt) <= 5000 else ""
+
     @property
     def schema(self):
         props = {}
@@ -434,22 +498,43 @@ class Notice:
     versions: dict[str, str]
     details: list[dict]
     withhold_numbers: bool
+    marker: str = ""
+    offer: bool = True
+    forbidden: tuple[str, ...] = ()
+
+    def draft(self):
+        if not self.offer:
+            raise ValueError("use a custom report for this request")
+        record, a, b = self.labels
+        prefix = (self.marker + "\n") if self.marker else ""
+        return (
+            prefix + f"Record {record}\nRevisions {a} and {b} disagree.\n"
+            "The governing measurement remains unresolved. Confirm the controlling issue before use.\n"
+        ).encode()
 
     def citations(self, raw):
         content = (raw or b"").decode("utf-8-sig", errors="replace")
         missing = []
+        if self.marker and not re.search(
+            r"(?<![\w-])" + re.escape(self.marker) + r"(?![\w-])", content
+        ):
+            missing.append(self.marker)
         for label in sorted(self.labels, key=len, reverse=True):
             content, hits = re.subn(r"(?<![\w-])" + re.escape(label) + r"(?![\w-])", " ", content)
             if not hits:
                 missing.append(label)
+        forbidden = any(
+            re.search(r"(?<![\w-])" + re.escape(label) + r"(?![\w-])", content)
+            for label in self.forbidden
+        )
         numbered = self.withhold_numbers and bool(
             re.search(r"(?<!\w)\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?", content)
         )
         return result(
             "report/citations",
-            State.FAIL if missing or numbered else State.PASS,
-            "unexpected numeric claim" if numbered else missing,
-            self.labels,
+            State.FAIL if missing or numbered or forbidden else State.PASS,
+            "prohibited status" if forbidden else "unexpected numeric claim" if numbered else missing,
+            self.labels + ((self.marker,) if self.marker else ()),
             evidence=tuple(self.versions),
             outputs=(self.path,),
             reason="Cite the requested identifiers exactly and withhold any prohibited measurement.",
@@ -491,11 +576,30 @@ def discrepancy(c, blocks):
         return None
     if not re.search(r"(?<![\w-])" + re.escape(ids[0]) + r"(?![\w-])", c.instruction):
         return None
+    text = FILE.sub(" ", c.instruction)
+    markers, denied = set(), set()
+    offer = not (EXAMPLE.search(text) or SPECIAL_REPORT.search(text))
+    for sentence in re.split(r"[.!?\n]+", text):
+        for match in HOLD_STATUS.finditer(sentence):
+            if prohibited(sentence[: match.start()]):
+                denied.add(match[1])
+                offer = False
+            elif re.match(r"[\x22']?\s+(?:or|if|unless|when)\b", sentence[match.end() :], re.I):
+                offer = False
+            else:
+                markers.add(match[1])
+    if len(markers) > 1 or markers.intersection(ids + issues):
+        offer = False
+    marker = next(iter(markers), "") if offer else ""
     (rule,) = c.outputs.values()
     graph = Graph()
     graph.put(rule)
     spec = Deliverable(
-        stable("notice", rule.destination), rule.destination, "text", ids + issues, sources
+        stable("notice", rule.destination),
+        rule.destination,
+        "text",
+        ids + issues + ((marker,) if marker else ()),
+        sources,
     )
     graph.put(spec)
     graph.link(spec.id, "satisfies", rule.id)
@@ -522,7 +626,15 @@ def discrepancy(c, blocks):
         for r in rows
     ]
     return Notice(
-        rule.destination, graph, ids + issues, {k: sha(v) for k, v in blocks.items()}, details, hold
+        rule.destination,
+        graph,
+        ids + issues,
+        {k: sha(v) for k, v in blocks.items()},
+        details,
+        hold,
+        marker,
+        offer,
+        tuple(sorted(denied)),
     )
 
 
