@@ -36,11 +36,16 @@ RISK = re.compile(
 )
 
 
-def request(c: Contracts):
+def lookup_scope(c: Contracts) -> Contracts:
     # Permission to look up a literal does not select a governing document
     # for calculations. Keep this interpretation local to a plain lookup.
     if c.ambiguous:
-        c = replace(c, sources=c.sources | c.ambiguous, ambiguous=set())
+        return replace(c, sources=c.sources | c.ambiguous, ambiguous=set())
+    return c
+
+
+def request(c: Contracts, *, subject: str | None = None):
+    c = lookup_scope(c)
     if (
         len(c.outputs) != 1
         or len(c.sources) > 3
@@ -51,7 +56,11 @@ def request(c: Contracts):
     path, req = next(iter(c.outputs.items()))
     if req.strength != "hard" or extension(path) not in {".txt", ".md"}:
         return None
-    keys = {s for s in TERM.findall(c.instruction) if any(ch.isdigit() for ch in s)}
+    keys = (
+        {subject}
+        if subject
+        else {s for s in TERM.findall(c.instruction) if any(ch.isdigit() for ch in s)}
+    )
     if len(keys) != 1:
         return None
     names = dict.fromkeys(destination(s, c.workdir) for _, s in extract_paths(c.instruction))
@@ -275,12 +284,12 @@ def build(c, query, files):
     return Locations(path, versions, graph, text, count, columns)
 
 
-async def prepare_locations(io, budget):
+async def prepare_locations(io, budget, *, subject: str | None = None):
     available = budget.left - budget.reserve
     if available < 5 or io.written:
         return None
     try:
-        query = request(io.contracts)
+        query = request(io.contracts, subject=subject)
         if query is None:
             return None
         async with asyncio.timeout(min(4, available * 0.15)):
