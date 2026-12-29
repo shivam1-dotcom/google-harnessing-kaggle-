@@ -298,7 +298,9 @@ def records_to_readings(
 
 
 TITLE_FIELDS = frozenset({"status", "revision", "supersedes", "frame", "lineage"})
-PRINTED_VALUE = re.compile(r"([+\-−]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+\-]?[0-9]+)?)\s+(\S+)")
+PRINTED_VALUE = re.compile(
+    r"([+\-−]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+\-]?[0-9]+)?)\s+(\S.{0,95})"
+)
 
 
 def labelled(text: str, field: str) -> tuple[int, str, str, dict[str, str]]:

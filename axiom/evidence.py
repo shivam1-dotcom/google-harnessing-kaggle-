@@ -225,7 +225,8 @@ _units(
     {"m": "1", "mm": ".001", "cm": ".01", "km": "1000", "ft": "0.3048", "in": "0.0254"},
 )
 _units((2, 0, 0, 0, 0), "m2", {"m2": "1", "mm2": "1e-6", "ft2": ".09290304", "ha": "10000"})
-_units((3, 0, 0, 0, 0), "m3", {"m3": "1", "L": ".001"})
+_units((3, 0, 0, 0, 0), "m3", {"m3": "1", "L": ".001", "mL": "1e-6"})
+_units((4, 0, 0, 0, 0), "m4", {"m4": "1"})
 _units((0, 1, 0, 0, 0), "kg", {"kg": "1", "g": ".001", "t": "1000"})
 _units((0, 0, 1, 0, 0), "s", {"s": "1", "min": "60", "h": "3600"})
 _units((0, 0, -1, 0, 0), "Hz", {"Hz": "1", "kHz": "1000"})
@@ -236,7 +237,7 @@ _units(
     "N",
     {"N": "1", "kN": "1000", "MN": "1e6", "lbf": "4.4482216152605", "kip": "4448.2216152605"},
 )
-_units((0, 1, -2, 0, 0), "N/m", {"N/m": "1", "kN/m": "1000", "N/mm": "1000", "lbf/ft": "14.5939029372"})
+_units((0, 1, -2, 0, 0), "N/m", {"N/m": "1", "kN/m": "1000", "N/mm": "1000"})
 _units(
     (-1, 1, -2, 0, 0),
     "Pa",
@@ -248,10 +249,14 @@ _units(
         "N/m2": "1",
         "kN/m2": "1000",
         "N/mm2": "1e6",
-        "psi": "6894.757293168",
+        "psi": str(UNITS["lbf"][0] / UNITS["in"][0] ** 2),
     },
 )
-_units((2, 1, -2, 0, 0), "J", {"J": "1", "kJ": "1000", "kWh": "3.6e6", "N*m": "1", "kN*m": "1e3"})
+_units(
+    (2, 1, -2, 0, 0),
+    "J",
+    {"J": "1", "kJ": "1000", "Wh": "3600", "kWh": "3.6e6", "MWh": "3.6e9", "N*m": "1", "kN*m": "1e3"},
+)
 _units((2, 1, -3, 0, 0), "W", {"W": "1", "kW": "1000", "MW": "1e6"})
 _units((2, 1, -3, -1, 0), "V", {"V": "1", "mV": ".001", "kV": "1000"})
 _units((2, 1, -3, -2, 0), "ohm", {"ohm": "1", "Ω": "1", "mΩ": ".001"})
@@ -265,25 +270,84 @@ _units((3, 0, -1, 0, 0), "m3/s", {"m3/s": "1", "L/s": ".001", "m3/h": str(Decima
 _units((0, 1, -1, 0, 0), "kg/s", {"kg/s": "1", "g/s": ".001"})
 _units((-3, 1, 0, 0, 0), "kg/m3", {"kg/m3": "1"})
 _units((2, 0, -2, 0, -1), "J/kg/K", {"J/kg/K": "1", "kJ/kg/K": "1000"})
+_units((1, 0, -2, 0, 0), "m/s2", {"m/s2": "1"})
+_units((-2, 1, 0, 0, 0), "kg/m2", {"kg/m2": "1"})
+_units((-2, 1, -2, 0, 0), "N/m3", {"N/m3": "1"})
+_units((-2, 0, 0, 1, 0), "A/m2", {"A/m2": "1"})
+_units((0, 1, -3, 0, 0), "W/m2", {"W/m2": "1"})
+_units((1, 1, -3, 0, -1), "W/(m*K)", {"W/(m*K)": "1"})
+_units((0, 1, -3, 0, -1), "W/(m2*K)", {"W/(m2*K)": "1"})
+CANONICAL = {dim: canonical for _, dim, canonical in UNITS.values()}
+
+
+def _compound(key: str) -> tuple[Decimal, Dimension, str]:
+    """Explicit products, powers and one ratio of known dimensional units.
+
+    A grouped denominator removes ambiguity in labels such as W/(m*K).
+    The result must have a recognized physical dimension. No case-folding,
+    unnamed conversion factors, implicit multiplication or affine scales.
+    """
+    numerator, slash, denominator = key.partition("/")
+    if slash:
+        if denominator.startswith("(") and denominator.endswith(")"):
+            denominator = denominator[1:-1]
+        elif "*" in denominator:
+            raise ValueError("group a product in the denominator")
+        if not denominator or "/" in denominator:
+            raise ValueError("invalid unit ratio")
+    scale = Decimal(1)
+    dimension = list(ZERO)
+    groups = [(numerator, 1)]
+    if slash:
+        groups.append((denominator, -1))
+    for group, sign in groups:
+        factors = group.split("*")
+        if len(factors) > 4:
+            raise ValueError("excessive unit factors")
+        for term in factors:
+            power = 1
+            if term not in UNITS:
+                raised = re.fullmatch(r"(m|cm|mm|km|ft|in|s|min|h)([234])", term)
+                if not raised:
+                    raise ValueError(f"unsupported unit {term!r}")
+                term, power = raised[1], int(raised[2])
+            factor, exponents, _ = UNITS[term]
+            if exponents == ZERO and not (sign == 1 and numerator == "1" and slash):
+                raise ValueError("unexpected dimensionless factor")
+            scale *= factor ** (power * sign)
+            for i, exponent in enumerate(exponents):
+                dimension[i] += sign * power * exponent
+    dim = tuple(dimension)
+    if dim not in CANONICAL:
+        raise ValueError("unregistered compound dimension")
+    return scale, dim, CANONICAL[dim]
 
 
 def unit(label: str) -> tuple[Decimal, Dimension, str]:
+    if not isinstance(label, str) or len(label) > 96:
+        raise ValueError("invalid unit label")
     key = (
         label.strip()
         .replace("²", "2")
         .replace("³", "3")
+        .replace("⁴", "4")
         .replace("·", "*")
         .replace("^2", "2")
         .replace("^3", "3")
+        .replace("^4", "4")
     )
-    if key not in UNITS:
-        raise ValueError(f"unsupported unit {label!r}")
-    return UNITS[key]
+    key = re.sub(r"[ \t]*([*/])[ \t]*", r"\1", key)
+    if key in UNITS:
+        return UNITS[key]
+    return _compound(key)
 
 
 def number(value: object) -> Decimal:
     try:
-        d = Decimal(str(value).strip())
+        literal = str(value).strip().replace("−", "-")
+        if "_" in literal:
+            raise ValueError("ambiguous number")
+        d = Decimal(literal)
     except (InvalidOperation, TypeError) as exc:
         raise ValueError("invalid number") from exc
     if not d.is_finite() or abs(d.adjusted()) > 90 or len(d.as_tuple().digits) > 100:

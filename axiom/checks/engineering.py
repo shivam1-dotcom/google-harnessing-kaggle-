@@ -10,7 +10,7 @@ import re
 from decimal import Decimal
 from time import perf_counter
 
-from ..evidence import convert, number
+from ..evidence import convert, number, unit
 from . import Check, State, compare, result
 from .sources import rows_from, table_records
 
@@ -68,7 +68,7 @@ def measure(row: dict, column: str, target: str) -> Decimal:
     matches = re.findall(r"\[([^\]]+)\]|\(([^()]+)\)", column)
     caption = next((a or b for a, b in reversed(matches)), None)
     printed = str(row.get(column + "_unit") or "").strip()
-    if printed and caption and printed != caption:
+    if printed and caption and unit(printed) != unit(caption):
         raise ValueError("unit labels disagree")
     if not printed and not caption and target != "1":
         raise ValueError("missing dimensional label")
