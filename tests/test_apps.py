@@ -197,3 +197,47 @@ async def test_prevent_changed_state_or_wrong_destination():
     with pytest.raises(ValueError):
         await app.commit(result["preview_id"])
     assert app.summary()[0]["state"] == "changed before commit"
+
+
+@pytest.mark.parametrize(
+    ("name", "description", "properties", "hints", "expected"),
+    [
+        ("air_temperature", "Returns the observed temperature.", {}, {}, True),
+        ("site_count", "Returns the number of sites.", {}, {"readOnlyHint": False}, False),
+        ("site_count", "Returns the number of sites.", {"id": {"type": "string"}}, {}, False),
+        ("lookupAndDelete", "Returns the item.", {}, {"readOnlyHint": True}, False),
+        ("clearInbox", "Returns the total.", {}, {}, False),
+        ("pending", "Returns the count and marks all as read.", {}, {}, False),
+        ("snapshot", "Shows current state.", {}, {"destructiveHint": True}, False),
+        ("unknown", "", {}, {}, False),
+    ],
+)
+def test_noun_queries_and_mutation_markers(name, description, properties, hints, expected):
+    app = Applications(None)
+    app.catalog["service/" + name] = dict(
+        name=name,
+        description=description,
+        annotations=hints,
+        inputSchema={"type": "object", "properties": properties},
+    )
+    assert app.is_read("service/" + name) is expected
+
+
+@pytest.mark.asyncio
+async def test_no_wrong_target_or_extra_arguments():
+    app = Applications(None)
+    app.catalog = {
+        "a/count": {"name": "count", "inputSchema": {"type": "object", "properties": {}}},
+        "a/get": {"name": "get"},
+        "a/update": {"name": "update"},
+    }
+    with pytest.raises(ValueError, match="unexpected arguments"):
+        await app.read("a/count", {"id": 1})
+
+    async def read(**kwargs):
+        return {"id": "A"}
+
+    app.read = read
+    with pytest.raises(ValueError, match="intended target"):
+        await app.preview("a/update", {"id": "B"}, {"tool": "a/get", "arguments": {"id": "A"}}, "B")
+    assert not app.actions

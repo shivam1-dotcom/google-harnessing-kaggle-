@@ -15,9 +15,10 @@ READ = re.compile(
     r"^(?:get|list|search|find|read|fetch|inspect|describe|view|query|lookup|show|count|preview)(?:[_A-Z-]|$)"
 )
 MUTATE = re.compile(
-    r"(?:^|[_-])(?:send|post|create|delete|put|remove|add|edit|update|patch|move|replace|publish|save|set|reply|close|write|commit|upload|append)(?:[_-]|$)",
+    r"(?:^|[\W_])(?:send|post|create|delete|put|remove|add|edit|update|patch|move|replace|publish|save|set|reply|close|write|commit|upload|append|mark|approve|reset|clear|run|execute|change|archive|invite|forward|cancel|apply|submit|revoke|grant|trash|register|alter|insert|open|transfer|buy|purchase|pay|start|stop|schedule|refresh|notify|copy|merge|sign|accept|toggle|modify|trigger)(?:s|es)?(?:[\W_]|$)",
     re.I,
 )
+RETRIEVAL = re.compile(r"^(?:returns?|retrieves?|lists?|fetches|shows?|reads?)\s", re.I)
 
 
 @dataclass
@@ -123,9 +124,24 @@ class Applications:
         spec = self.catalog[key]
         name = spec["name"]
         hints = spec.get("annotations") or {}
-        if hints.get("destructiveHint") or MUTATE.search(name):
+        words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name)
+        if not isinstance(hints, dict) or hints.get("destructiveHint") or MUTATE.search(words):
             return False
-        return hints.get("readOnlyHint", bool(READ.match(name))) is True
+        if "readOnlyHint" in hints:
+            return hints["readOnlyHint"] is True
+        if READ.match(name):
+            return True
+        # Some advertised scalar queries have a noun name, no annotations and
+        # an explicitly empty object schema. Do not extend this to arbitrary tools.
+        schema = spec.get("inputSchema", {})
+        description = spec.get("description", "").strip()
+        return bool(
+            schema.get("type") == "object"
+            and schema.get("properties") == {}
+            and not schema.get("required")
+            and RETRIEVAL.match(description)
+            and not MUTATE.search(description)
+        )
 
     async def _raw(self, key: str, arguments: dict) -> dict:
         if key not in self.catalog or not isinstance(arguments, dict):
@@ -145,6 +161,9 @@ class Applications:
     async def read(self, tool: str, arguments: dict) -> dict:
         if tool not in self.catalog or not self.is_read(tool):
             raise ValueError("select a read tool, mutations require preview")
+        schema = self.catalog[tool].get("inputSchema", {})
+        if schema.get("properties") == {} and arguments and not schema.get("additionalProperties"):
+            raise ValueError("unexpected arguments for advertised empty schema")
         data = await self._raw(tool, arguments)
         self.reads.add(tool)
         return data
@@ -166,6 +185,8 @@ class Applications:
         if token in self.actions and self.actions[token].state != "preview":
             raise ValueError("already attempted. Reconcile by reading")
         before = await self.read(**readback)
+        if not contains_value(readback.get("arguments"), target) and not contains_value(before, target):
+            raise ValueError("read-back does not address the intended target")
         if len(arguments) > 1 and matches_record(before, arguments):
             raise ValueError("requested record already present. Do not replay")
         self.actions[token] = Pending(

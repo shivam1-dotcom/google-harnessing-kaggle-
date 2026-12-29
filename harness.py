@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import os
+import re
 from pathlib import PurePosixPath
 
 import taskbridge
@@ -312,6 +313,20 @@ class Worker:
 
     def closing(self, text: str = ""):
         pieces = [self.gateway.clean(text)[:24000]]
+        # Respect constrained answers only after the actual outputs pass.
+        if (
+            self.checks
+            and complete(self.checks)
+            and not self.faults
+            and not self.apps.actions
+            and re.search(
+                r"\b(?:reply|answer|respond|return)\s+(?:with\s+)?(?:only\s+)?(?:the\s+)?(?:single\s+)?word\b",
+                self.session.instruction,
+                re.I,
+            )
+            and re.fullmatch(r"[\w.-]{1,80}", pieces[0].strip())
+        ):
+            return pieces[0].strip()
         saved = [p for p in self.io.written if p in self.contracts.outputs]
         if saved:
             pieces.append("Saved during this session: " + ", ".join(sorted(saved)) + ".")
@@ -478,6 +493,8 @@ class Worker:
             "rollbacks": self.tx.rollbacks + sum(p.tx.rollbacks for p in self.projects),
             "truncated": self.io.truncations,
             "timeouts": self.io.timeouts,
+            "check_failures": sum(c.state == State.FAIL for c in self.checks),
+            "unknown_checks": sum(c.state == State.UNKNOWN for c in self.checks),
             "requested_effort": self.gateway.effort,
             "observed_effort": self.gateway.observed_effort,
         }

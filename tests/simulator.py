@@ -266,6 +266,7 @@ class Evaluator:
         self.ids = set()
         self.mutations = {}
         self.logs = []
+        self.reference = None
 
     async def promote(self, command):
         # Never execute submitted commands on the host. Translate only this
@@ -390,6 +391,13 @@ class Evaluator:
                         assert isinstance(frame, str) and len(frame.encode()) <= 16 << 20
                         assert self.model.key not in frame and "PRIVATE_THOUGHT_TEST" not in frame
                         msg = json.loads(frame)
+                        if self.reference is not None:
+                            reference = self.reference
+                            assert msg == reference.parse_frame(frame)
+                            if msg["type"] in reference.REQUESTS:
+                                reference.check_request(msg)
+                            elif msg["type"] == "usage":
+                                reference.check_usage(msg)
                         self.frames.append(msg)
                         if msg["type"] in ("done", "error"):
                             if cancel:

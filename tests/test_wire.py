@@ -6,6 +6,21 @@ from tests.simulator import Evaluator, Model, call, server
 
 
 @pytest.mark.asyncio
+async def test_verbatim_short_answer_after_file_checks():
+    script = [
+        [call("write_file", {"path": "note.txt", "content": "Issued report\n"}, "add-note")],
+        "finished",
+    ]
+    async with Model(script) as model, server(model, "C") as url:
+        ev = Evaluator({}, "Create note.txt. Reply with the word finished and stop.", model)
+        assert await ev.run(url) == "finished"
+        assert ev.memory.files["/app/note.txt"] == b"Issued report\n"
+        model.script = ["finished", "finished"]
+        missing = Evaluator({}, "Create note.txt. Reply with the word finished and stop.", model)
+        assert "Unresolved" in await missing.run(url)
+
+
+@pytest.mark.asyncio
 async def test_production_entrypoint():
     files, instruction, plan = beam()
     script = [
