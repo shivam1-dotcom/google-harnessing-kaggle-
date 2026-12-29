@@ -20,6 +20,7 @@ from pathlib import PurePosixPath
 import taskbridge
 
 from .checks import State, result
+from .checks.ramps import bind_ramps
 from .checks.relations import ASSUMPTION, rectangle, simple_supports
 from .checks.sources import ACTIVE, TITLE_FIELDS, issue_ids, read_series, resolve
 from .evidence import Deliverable, Graph, convert, expression, key_name, stable, unit
@@ -284,8 +285,15 @@ class Form:
 
     @cached_property
     def relations(self):
-        return rectangle(self.instructions, self.layout, self.catalog, self.symbols) or simple_supports(
-            self.instructions, self.layout, self.catalog, self.symbols
+        args = (self.instructions, self.layout, self.catalog, self.symbols)
+        return (
+            rectangle(*args)
+            or simple_supports(*args)
+            or (
+                bind_ramps(self.instructions, self.catalog, self.symbols, self.layout.columns)
+                if self.layout.record
+                else ()
+            )
         )
 
     @property

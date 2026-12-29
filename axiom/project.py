@@ -11,6 +11,7 @@ from time import perf_counter
 from . import render
 from .archive import names_unique
 from .checks import Check, State, compare, result
+from .checks.ramps import bind_ramps
 from .checks.reading import Reader, primary_path
 from .checks.relations import PhysicalRelation
 from .checks.sources import Reading, issue_ids, verify_source
@@ -124,6 +125,14 @@ class Project:
             if not deps:
                 raise ValueError("calculation needs at least one input")
             pending[name] = (item, deps)
+        if self.policy != "B" and not self.relations:
+            primary = {item["key"]: item for item in inputs if item.get("sources")}
+            self.relations = bind_ramps(
+                self.io.contracts.instruction,
+                primary,
+                {key: key for key in primary},
+                {key: (key, spec["unit"]) for key, (spec, _) in pending.items()},
+            )
         while pending:
             ready = sorted(k for k, (_, deps) in pending.items() if set(deps) <= self.facts.keys())
             if not ready:
