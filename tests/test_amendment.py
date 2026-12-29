@@ -162,7 +162,7 @@ async def test_renamed_role_restores_ordinary_replanning():
 async def test_corrected_by_second_call_reopens_whole_program():
     ev, seen, last = await review([propose(), amend()])
     assert len(ev.memory.promoted) == 1 and ev.memory.files[PATH].strip() == b"72 m"
-    assert names(seen[1]) == {"approve_formula", "revise_formula", "show_tools"}
+    assert names(seen[1]) == {"revise_formula", "show_tools"}
     assert names(seen[0]) == names(seen[2]) and "revise_formula" not in names(seen[0])
     assert "displacement" in seen[1]["messages"][-1]["content"]
     assert last["method_rejections"] == last["method_updates"] == last["method_attempts"] == 1

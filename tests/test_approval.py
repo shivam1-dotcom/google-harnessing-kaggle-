@@ -5,7 +5,7 @@ from copy import deepcopy
 import pytest
 
 from tests.simulator import Evaluator, Model, call, server
-from tests.test_amendment import FILES, PATH, names, plan, propose, review
+from tests.test_amendment import FILES, PATH, amend, names, plan, propose, review
 from tests.test_balance import BRIEF, GOOD, MISSING
 from tests.test_balance import FILES as LOADS
 from tests.test_balance import setup as load_form
@@ -16,19 +16,18 @@ def approval(ident="confirm", **args):
 
 
 @pytest.mark.asyncio
-async def test_correct_immutable_single_change():
+async def test_general_proposal_needs_an_explicit_expression():
     ev, seen, m = await review([propose(), approval()])
-    assert ev.memory.files[PATH].strip() == b"72 m"
-    assert len(ev.memory.promoted) == 1
-    assert m["approved_methods"] == m["confirmed_relations"] == m["method_updates"] == 1
-    assert "displacement = acceleration*duration*duration/2" in seen[1]["messages"][-1]["content"]
-    assert "approve_formula" not in names(seen[-1])
+    assert PATH not in ev.memory.files and not ev.memory.promoted
+    assert m["approved_methods"] == m["confirmed_relations"] == m["method_updates"] == 0
+    assert "acceleration*duration*duration/2" in seen[1]["messages"][-1]["content"]
+    assert names(seen[1]) == {"revise_formula", "show_tools"}
 
 
 @pytest.mark.asyncio
-async def test_formula_approval_runs_independent_source_audit():
+async def test_formula_change_runs_independent_source_audit():
     files = {"/app/data.txt": FILES["/app/data.txt"].replace(b"6 s", b"7 s")}
-    ev, _, m = await review([propose(), approval()], files=files)
+    ev, _, m = await review([propose(), amend()], files=files)
     assert ev.memory.files[PATH].strip() == b"98 m"
     assert len(ev.memory.promoted) == 2 and m["repairs"] == 1 and m["method_updates"] == 1
 
@@ -59,6 +58,7 @@ async def test_existing_independent_checks_cannot_be_overridden(alternate):
     data["calculations"][0]["check"] = alternate
     ev, seen, _ = await review([[call("linked_outputs", data, "first")], approval()])
     assert "approve_formula" not in names(seen[1])
+    assert "revise_formula" not in names(seen[1])
     assert not ev.memory.promoted
 
 

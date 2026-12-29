@@ -293,7 +293,6 @@ class Worker:
         self.pending_method = None
         self.is_single_call = False
         self.method_rejections = 0
-        self.method_evidence = 0
         self.method_attempts = 0
         self.method_updates = 0
         self.approved_methods = 0
@@ -629,7 +628,9 @@ class Worker:
             choice = FormulaChoice(pending.target, expr, json.dumps(pending.amend(expr)), pending)
             other = tool(
                 "revise_formula",
-                "Provide a different corrected expression for " + pending.target + ".",
+                f"Review {pending.target}. If the stated physical model applies, "
+                f"try {expr}. Use only the governing fields. "
+                "Recheck and save the complete project. Units convert automatically.",
                 ["expression"],
                 expression={"type": "string", "description": "Proposed expression: " + expr},
             )
@@ -645,6 +646,13 @@ class Worker:
         if set(project.specs) != set(test.specs) or test.relations != project.relations:
             return None
         self.pending_method = choice
+        if choice.manual:
+            self.tools = [other, SHOW]
+            return (
+                f"Nothing written. {exc.check.reason}. "
+                f"Check the premises. For {choice.target}, consider {choice.expression}. "
+                "Call revise_formula if justified or show_tools to start over."
+            )
         change = f"{choice.target} = {choice.expression}"
         if choice.condition:
             change += ". Conditional on " + choice.condition
@@ -701,7 +709,7 @@ class Worker:
             if choice is None or not self.is_single_call:
                 raise ValueError("no rejected method pending")
             if name == "approve_formula":
-                if args or self.budget.left <= self.budget.reserve:
+                if choice.manual or args or self.budget.left <= self.budget.reserve:
                     raise ValueError("cannot confirm the displayed change")
                 args = choice.restore()
                 self.approved_methods += 1
@@ -1318,36 +1326,6 @@ class Worker:
                 {"error": type(exc).__name__, "detail": self.gateway.clean(str(exc))[:320]}
             )
             signal = stable("failed", name, args, body), False
-            # A rejected write is still an error. A newly checked alternative
-            # also gives the worker information it did not have before. Credit
-            # that observation once, independently of subsequent syntax errors.
-            cause = exc.__cause__
-            choice = self.pending_method
-            if (
-                name == "linked_outputs"
-                and not self.method_evidence
-                and isinstance(cause, RejectedMethod)
-                and choice is not None
-                and choice.manual is not None
-                and choice.manual.check is cause.check
-                and cause.check.state == State.FAIL
-            ):
-                self.method_evidence += 1
-                signal = stable("counterexample", choice.target, choice.expression), True
-                body = json.dumps(
-                    {
-                        "error": "Physical check failed. Nothing written.",
-                        "check": cause.check.key,
-                        "reason": cause.check.reason,
-                        "replacement": f"{choice.target} = {choice.expression}",
-                        "unit": cause.check.unit,
-                        "decision": (
-                            "The proposed change passed the method check. Verify the premises. "
-                            "If justified, call approve_formula with no arguments to save and check the files. "
-                            "Use revise_formula for a different expression or show_tools to replan."
-                        ),
-                    }
-                )
         remaining = round(self.budget.left, 2)
         cue = " Save a usable first version now." if self.budget.save_due else ""
         message = {
@@ -1798,7 +1776,6 @@ class Worker:
             "selection_saved": self.selection_saved,
             "existing_observed": bool(self.existing),
             "method_rejections": self.method_rejections,
-            "method_evidence": self.method_evidence,
             "method_attempts": self.method_attempts,
             "method_updates": self.method_updates,
             "approved_methods": self.approved_methods,
