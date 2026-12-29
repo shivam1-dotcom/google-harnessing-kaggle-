@@ -349,26 +349,46 @@ class Evaluator:
             "truncated": False,
         }
 
+    def backing_file(self, path):
+        local = self.root.joinpath(*PurePosixPath(path).parts[1:]).resolve()
+        assert local.is_relative_to(self.root)
+        return local
+
     async def answer(self, msg):
         kind = msg["type"]
         if kind == "read_file":
             path = msg["path"]
             if self.real_storage:
-                local = self.root.joinpath(*PurePosixPath(path).parts[1:]).resolve()
-                assert local.is_relative_to(self.root)
-                if local.is_file():
+                local = self.backing_file(path)
+                # A mirror is for test assertions only. Never return the last
+                # observation after a deletion, move, or failed disk read.
+                self.memory.files.pop(path, None)
+                try:
                     self.memory.files[path] = local.read_bytes()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    return {"ok": False, "error": "path is not a readable file"}
             return await self.memory.read_result(path)
         if kind == "write_file":
             raw = base64.b64decode(msg["content_b64"], validate=True)
             assert len(raw) <= self.write_cap
             path = msg["path"]
-            n = await self.memory.write_file(path, raw, msg.get("append", False))
+            append = msg.get("append", False)
             if self.real_storage:
-                local = self.root.joinpath(*PurePosixPath(path).parts[1:]).resolve()
-                assert local.is_relative_to(self.root)
-                local.parent.mkdir(parents=True, exist_ok=True)
-                local.write_bytes(self.memory.files[path])
+                local = self.backing_file(path)
+                self.memory.files.pop(path, None)
+                self.memory.requests.append(("write", path))
+                try:
+                    local.parent.mkdir(parents=True, exist_ok=True)
+                    with local.open("ab" if append else "wb") as stream:
+                        stream.write(raw)
+                    self.memory.files[path] = local.read_bytes()
+                    n = len(self.memory.files[path])
+                except OSError:
+                    return {"ok": False, "error": "path is not a writable file"}
+            else:
+                n = await self.memory.write_file(path, raw, append)
             return {"size": n, "ok": True}
         if kind == "http":
             assert self.apps is not None
