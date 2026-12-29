@@ -38,6 +38,7 @@ class Reader:
     blocks: dict[str, bytes] = field(default_factory=dict)
     failed: set[str] = field(default_factory=set)
     parsed: dict[tuple, list] = field(default_factory=dict)
+    required_paths: frozenset[str] = frozenset()
 
     async def block(self, path):
         if path in self.failed:
@@ -120,7 +121,9 @@ class Reader:
                     Action.risk(stale, False, 0.9, 0.5),
                     1 if outputs else 0.5,
                     0.15 if path not in self.blocks else 0.02,
-                    mandatory=stale or path in self.blocks,
+                    # Another quantity can require this same file later in
+                    # the audit. Its single read must not depend on order.
+                    mandatory=stale or path in self.blocks or path in self.required_paths,
                 )
             )
         extra = []

@@ -266,12 +266,16 @@ class Project:
             )
         return checks
 
+    def primary_reader(self, keys) -> Reader:
+        required = frozenset(loc["path"] for key in keys for loc in self.readings.get(key, ()))
+        return Reader(self.io, self.budget, self.schedule, required_paths=required)
+
     async def bind_citations(self, versions: dict[str, str]) -> None:
         """Do not let a draft invent a revision or cite a fact it contradicts."""
         keys = {name for spec in self.specs.values() for name in render.citations(spec)}
         if not keys:
             return
-        reader = Reader(self.io, self.budget, self.schedule)
+        reader = self.primary_reader(keys)
         for key in sorted(keys):
             if not self.readings.get(key):
                 raise ValueError("cite a primary input with a printed issue")
@@ -330,7 +334,7 @@ class Project:
         # A fresh read after saving. Only locators and bytes reach the primary parser.
         self.incomplete.clear()
         self.evidence.clear()
-        reader = Reader(self.io, self.budget, self.schedule)
+        reader = self.primary_reader(self.readings)
         pending = set(self.readings)
         while pending:
             actions = []
