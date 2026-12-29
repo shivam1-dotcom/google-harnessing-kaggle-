@@ -101,3 +101,25 @@ async def test_controlled_write_after_subset_query(menu, kind):
         assert OUT not in ev.memory.files and not ev.memory.promoted
         assert "AX5" in reply and kind in reply.lower()
         assert ev.logs[-1]["check_failures"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw,allowed",
+    [
+        (GOOD, True),
+        (GOOD.replace(b"AX5", b"AX6"), False),
+        (GOOD + b"AX5,duplicate\n", False),
+        (b"no,matching,heading\n", False),
+    ],
+)
+async def test_shell_must_clear_the_same_prerequisite(raw, allowed):
+    # The simulator accepts only this diagnostic command. No generated shell
+    # runs on the test host. A real shell could otherwise write the held file.
+    actions = [[call("bash", {"command": "pwd"}, "diagnostic")], "Reviewed.", "Reviewed."]
+    async with Model(actions) as model, server(model, "E", injected={"AXIOM_INTERFACE": "full"}) as url:
+        ev = Evaluator({SRC: raw}, REQUEST, model)
+        await ev.run(url)
+    reached = [f for f in ev.frames if f["type"] == "exec" and f.get("command") == "pwd"]
+    assert bool(reached) == allowed
+    assert ev.memory.files[SRC] == raw and OUT not in ev.memory.files

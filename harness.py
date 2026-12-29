@@ -528,6 +528,10 @@ class Worker:
                 raise ValueError(
                     "the unchanged-files condition requires verified, transactional file tools"
                 )
+            if self.coverage:
+                # Shell commands may publish without going through save(). A
+                # missing, duplicated or unreadable ID must stop that path too.
+                await self.coverage.require(self.io, {})
             return await self.io.command(**args)
         if name == "read_file":
             path = self.io.path(args["path"])
