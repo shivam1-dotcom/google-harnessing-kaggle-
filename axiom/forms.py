@@ -23,6 +23,7 @@ from .checks import State, result
 from .checks.ramps import bind_ramps
 from .checks.relations import ASSUMPTION, rectangle, simple_supports
 from .checks.sources import ACTIVE, TITLE_FIELDS, issue_ids, read_series, resolve
+from .checks.steady import bind_steady
 from .evidence import Deliverable, Graph, convert, expression, key_name, stable, unit
 from .io import sha
 from .render import display
@@ -291,6 +292,7 @@ class Form:
             or simple_supports(*args)
             or (
                 bind_ramps(self.instructions, self.catalog, self.symbols, self.layout.columns)
+                or bind_steady(self.instructions, self.catalog, self.symbols, self.layout.columns)
                 if self.layout.record
                 else ()
             )
@@ -381,7 +383,7 @@ class Form:
         for key, (name, label) in self.layout.columns.items():
             examples = choices(available, label)
             hint = ""
-            if key in constrained:
+            if key in constrained and constrained[key].method_hint:
                 hint = " Check " + constrained[key].reason + "."
             elif examples:
                 hint = " Same dimensions: " + ", ".join(examples) + ". Check the method and factors."

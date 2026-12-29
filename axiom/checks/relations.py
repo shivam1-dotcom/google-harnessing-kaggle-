@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from math import prod
 from time import perf_counter
+from typing import ClassVar
 
 from ..evidence import Quantity, convert, evaluate, number, unit
 from . import Check, State, compare, result
@@ -22,6 +23,8 @@ from .statics import reduce_loads
 
 @dataclass(frozen=True)
 class PhysicalRelation(ABC):
+    method_hint: ClassVar[bool] = True
+
     target: str
     caption: str
     factors: tuple[tuple[str, str], ...]
