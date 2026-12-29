@@ -159,6 +159,51 @@ def extract_paths(line: str) -> list[tuple[int, str]]:
     return [(m.start(), next(x for x in m.groups() if x is not None)) for m in FILE.finditer(line)]
 
 
+# A directory is a qualifier for named files, never a new writable subtree.
+# A bare word after "in" or "to" is usually prose. Require a slash, a
+# directory noun, or both. Avoid treating a supplied filename as a folder.
+_DIRECTORY = re.compile(
+    r"\b(?:in|into|under|inside|within|to|beneath|from)\s+(?:the\s+)?"
+    r"(?:(?P<kind>folder|directory)\s+)?"
+    r"""(?P<path>"[^"\n]+"|'[^'\n]+'|\x60[^\x60\n]+\x60|(?:\.?/)?[\w+-]+(?:/[\w+-]+)*/?)"""
+    r"(?:\s+(?P<end>directory|folder))?(?=\s*(?:[,:]|[.!?]?$))",
+    re.I,
+)
+
+
+def directory_clause(line: str, workdir: str) -> tuple[str, str]:
+    """Mask one unequivocal folder in a list heading or simple instruction."""
+    choices = []
+    for m in _DIRECTORY.finditer(line):
+        path = m["path"].strip("\"'\x60")
+        if not (m["kind"] or m["end"] or "/" in path):
+            continue
+        if not re.fullmatch(r"(?:\.?/)?[\w+ -]+(?:/[\w+ -]+)*/?", path):
+            continue
+        choices.append((m, path))
+    if len(choices) != 1:
+        return line, ""
+    m, path = choices[0]
+    tail = line[m.end() :].strip()
+    if tail not in ("", ":", ".", "!") and (m.start() or not tail.startswith(",")):
+        return line, ""
+    try:
+        root = destination(path, workdir)
+    except ValueError:
+        return line, ""
+    if not root.startswith(workdir.rstrip("/") + "/"):
+        return line, ""
+    masked = line[: m.start()] + " " * len(m[0]) + line[m.end() :]
+    prose = FILE.sub(" ", masked)
+    if (
+        EXAMPLE.search(prose)
+        or _CONDITIONAL.search(prose)
+        or (ACTION.search(prose) and READ_ONLY.search(prose))
+    ):
+        return line, ""
+    return masked, root
+
+
 # Bind a prohibition to a *named object*. A negation somewhere else in the
 # sentence, notably a no-edit clause, is not a reason to discard a primary.
 _ACCESS = (
@@ -228,7 +273,9 @@ FILE_GATES = (
 )
 
 
-def file_conditions(text: str, workdir: str) -> dict[str, set[FileCondition]]:
+def file_conditions(
+    text: str, workdir: str, *, aliases: dict[str, set[str]] | None = None
+) -> dict[str, set[FileCondition]]:
     """Bind explicit file preconditions to a named application operation.
 
     A pronoun is resolvable only with a single distinct file. Preserve an
@@ -240,7 +287,11 @@ def file_conditions(text: str, workdir: str) -> dict[str, set[FileCondition]]:
 
     def mark(m):
         try:
-            value = destination(next(x for x in m.groups() if x), workdir)
+            name = next(x for x in m.groups() if x)
+            value = destination(name, workdir)
+            if aliases and value in aliases and not name.startswith("/"):
+                matches = aliases[value]
+                value = next(iter(matches)) if len(matches) == 1 else None
         except ValueError:
             value = None
         paths.append(value)
@@ -272,6 +323,7 @@ class Contracts:
     members: dict[str, set[str]] = field(default_factory=dict)
     conditions: dict[str, set[FileCondition]] = field(default_factory=dict)
     excluded: set[str] = field(default_factory=set)
+    scoped: set[str] = field(default_factory=set)
 
     @classmethod
     def parse(cls, text: str, workdir: str) -> Contracts:
@@ -279,6 +331,8 @@ class Contracts:
         result.conditions = file_conditions(text, workdir)
         context = ""
         package = ""
+        directory = ""
+        aliases: dict[str, set[str]] = {}
         negative_list = False
         # Remove a list marker before splitting sentences. The dot in "2."
         # is not a sentence boundary and must not reset the section header.
@@ -292,12 +346,17 @@ class Contracts:
                 continue
             if not listed:
                 package = ""
+                directory = ""
                 negative_list = False
-            result.excluded.update(excluded_files(line, workdir, negative_list))
+            excluded = excluded_files(line, workdir, negative_list)
+            result.excluded.update(excluded)
             if line.endswith(":"):
                 negative_list = bool(_BAN.search(line))
+            sentence, local = directory_clause(line, workdir)
             # A name such as input.csv can otherwise turn a following output into a source.
-            words = FILE.sub(lambda m: " " * len(m[0]), line)
+            words = FILE.sub(lambda m: " " * len(m[0]), sentence)
+            folder = local or directory
+            folder_role = heading_role(words) if local else context
             marked = (
                 FILE.sub(lambda m: "\x00" + " " * (len(m[0]) - 1), line.replace("\x00", " "))
                 if _DIRECTION.search(words)
@@ -349,6 +408,9 @@ class Contracts:
                     continue
                 if EXAMPLE.search(prefix):
                     continue
+                relative = not name.startswith("/")
+                if relative and path in excluded:
+                    result.excluded.update(aliases.get(path, ()))
                 role = (
                     directed_role(
                         marked[:start],
@@ -360,10 +422,7 @@ class Contracts:
                     if marked
                     else ""
                 )
-                if role == "deny" or (context == "deny" and listed):
-                    result.denied.add(path)
-                    continue
-                if role == "unresolved":
+                if role == "unresolved" and not (context == "deny" and listed):
                     if path not in result.sources and path not in result.outputs:
                         result.ambiguous.add(path)
                     continue
@@ -371,18 +430,44 @@ class Contracts:
                     last_read = start
                 if role == "target":
                     last_write = start
-                if last_write != -1 and last_write > last_read and prohibited(prefix[:last_write]):
+                deny = (
+                    role == "deny"
+                    or (context == "deny" and listed)
+                    or (last_write > last_read and prohibited(prefix[:last_write]))
+                )
+                reading = last_read > last_write or (last_read == last_write and context == "read")
+                writing = last_write > last_read or context in {"write", "optional"}
+                if (
+                    folder
+                    and relative
+                    and (
+                        (deny and folder_role == "deny")
+                        or (reading and folder_role == "read")
+                        or (not reading and writing and folder_role in {"write", "optional"})
+                    )
+                ):
+                    original = path
+                    if not path.startswith(folder + "/"):
+                        try:
+                            path = destination(posixpath.join(folder, name), workdir)
+                        except ValueError:
+                            continue
+                    if original in excluded:
+                        result.excluded.add(path)
+                    if not deny:
+                        aliases.setdefault(original, set()).add(path)
+                    if writing and not reading:
+                        result.scoped.add(path)
+                if deny:
                     result.denied.add(path)
+                    if relative:
+                        result.denied.update(aliases.get(path, ()))
                     continue
-                if last_read > last_write or (last_read == last_write and context == "read"):
+                if reading:
                     if path not in result.outputs:
                         result.sources.add(path)
                     result.ambiguous.discard(path)
-                elif (
-                    last_write > last_read
-                    or context in {"write", "optional"}
-                    or path.startswith(workdir + "/output/")
-                ):
+                elif writing or path.startswith(workdir + "/output/"):
                     result.declare(
                         path, line[:500], soft=context == "optional" or bool(SOFT.search(prefix))
                     )
@@ -394,8 +479,21 @@ class Contracts:
                 if potential_zip and MEMBER.search(words[zip_start:]):
                     package = potential_zip
                 context = heading_role(words)
+                directory = local
+            elif listed and potential_zip:
+                # Inline member names consumed this item. A following sibling
+                # is another deliverable, unless a colon opened a member list.
+                package = ""
             elif not listed:
                 context = ""
+        if aliases and result.conditions:
+            # Reconcile a bare file reference against all declared locations.
+            # If two sections use the same name, require a fully qualified
+            # condition. An explicit absolute path always keeps its meaning.
+            for name, paths in aliases.items():
+                if name in result.outputs or name in result.sources:
+                    paths.add(name)
+            result.conditions = file_conditions(text, workdir, aliases=aliases)
         # Explicit restrictions apply even if the file was first listed as
         # an input. Retain any contradictory output obligation for review.
         result.sources.difference_update(result.excluded)
@@ -433,7 +531,8 @@ class Contracts:
                 self.outputs
                 and path not in self.ambiguous
                 and not any(
-                    posixpath.dirname(path) == posixpath.dirname(p)
+                    p not in self.scoped
+                    and posixpath.dirname(path) == posixpath.dirname(p)
                     and posixpath.dirname(p) != self.workdir
                     for p in self.outputs
                 )
