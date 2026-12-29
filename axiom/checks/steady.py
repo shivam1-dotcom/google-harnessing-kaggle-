@@ -23,6 +23,9 @@ class SteadyBalance(PhysicalRelation):
     # with or without this verifier. Reveal the specific law upon rejection.
     method_hint: ClassVar[bool] = False
 
+    def candidate(self):
+        return "*".join(key for _, key in self.factors)
+
     def expected(self, facts) -> Decimal:
         quantities = [facts[k] for _, k in self.factors]
         if len({q.frame for q in quantities if q.frame}) > 1:

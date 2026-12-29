@@ -1,10 +1,12 @@
 """Correction must be a new worker decision, never a write from a failed proposal."""
 
 from copy import deepcopy
+from dataclasses import replace
 
 import pytest
 
 from axiom.checks import State, result
+from axiom.checks.ramps import bind_ramps
 from axiom.repair import Amendment, RejectedMethod
 from tests.simulator import Evaluator, Model, call, server
 
@@ -86,6 +88,74 @@ def amend(expr=GOOD, ident="correct", **extra):
 
 def names(turn):
     return {d["function"]["name"] for d in turn["tools"]}
+
+
+def present():
+    program = plan()
+    inputs = {item["key"]: item for item in program["inputs"]}
+    (r,) = bind_ramps(TEXT, inputs, {k: k for k in inputs}, {"displacement": ("displacement", "m")})
+    check = replace(refusal().check, evidence=tuple(k for _, k in r.factors))
+    return Amendment.bind(program, RejectedMethod(check)), r
+
+
+def test_suggestion_needs_bound_roles_before_reconsideration():
+    pending, law = present()
+    actual = deepcopy(pending.proposal)
+    assert pending.suggestion((law,)) == "acceleration*duration*duration/2"
+    assert pending.proposal == actual
+    for variants in [
+        (),
+        (law, law),
+        (replace(law, assumption="assume"),),
+        (replace(law, target="velocity"),),
+    ]:
+        assert pending.suggestion(variants) is None
+    assert replace(pending, check=replace(pending.check, evidence=())).suggestion((law,)) is None
+    pending.proposal["calculations"][0]["assumptions"] = ["assume"]
+    assert pending.suggestion((law,)) is None
+
+
+@pytest.mark.parametrize(
+    "sources",
+    [
+        [],
+        None,
+        {},
+        [None],
+        [dict(path="file")],
+        [dict(field="duration")],
+        [dict(path="file", field="time")],
+        [dict(path="file", field="duration"), dict(path="file", field="offset")],
+    ],
+)
+def test_method_advice_requires_the_same_reference(sources):
+    pending, law = present()
+    pending.proposal["inputs"][0]["sources"] = sources
+    assert not pending.suggestion((law,))
+
+
+@pytest.mark.asyncio
+async def test_correction_is_optional_and_names_only_roles():
+    earlier_data = plan("duration*acceleration*calibration")
+    earlier_data["inputs"].append(
+        dict(key="calibration", value=3, unit="s", sources=[dict(path="data.txt", field="calibration")])
+    )
+    earlier = [call("linked_outputs", earlier_data, "begin")]
+    files = {"/app/data.txt": FILES["/app/data.txt"] + b"calibration: 3 s\n"}
+    ev, seen, last = await review([earlier], files=files)
+    options = {t["function"]["name"]: t["function"] for t in seen[1]["tools"]}
+    shown = options["revise_formula"]["parameters"]["properties"]["expression"]["description"]
+    assert "acceleration*duration*duration/2" in shown and "calibration" not in shown
+    assert not ev.memory.promoted and last["method_updates"] == 0
+
+
+@pytest.mark.asyncio
+async def test_renamed_role_restores_ordinary_replanning():
+    program = plan()
+    program["inputs"][0]["sources"][0]["field"] = "time"
+    ev, seen, last = await review([[call("linked_outputs", program, "begin")]])
+    assert names(seen[0]) == names(seen[1])
+    assert not ev.memory.promoted and last["method_rejections"] == 1
 
 
 @pytest.mark.asyncio

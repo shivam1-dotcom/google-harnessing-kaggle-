@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from .checks import Check, State
+from .checks.relations import PhysicalRelation
 from .control import Budget, Exhausted
 from .io import MAX_PROJECT, TaskIO, batches, sha
 
@@ -76,6 +77,43 @@ class Amendment:
     @property
     def target(self):
         return self.proposal["calculations"][self.index]["key"]
+
+    def suggestion(self, relations: tuple[PhysicalRelation, ...]) -> str | None:
+        """Mention a correction only when its exact input roles are traceable.
+
+        This is advice about an uncommitted method. The worker still decides
+        whether the premises hold. Every selection gets a fresh full plan,
+        independent source audit and output read-back.
+        """
+        matches = [r for r in relations if r.target == self.target]
+        if len(matches) != 1 or self.proposal["calculations"][self.index].get("assumptions"):
+            return None
+        relation = matches[0]
+        expected = tuple(k for _, k in relation.factors)
+        if (
+            relation.assumption
+            or set(expected) != set(self.check.evidence)
+            or len(set(expected)) != len(expected)
+        ):
+            return None
+        records = self.proposal["inputs"]
+        for role, key in relation.factors:
+            # A model-created alias, an inferred value and a bare number are
+            # insufficient. Require the primary locator to name that field.
+            found = [v for v in records if v["key"] == key]
+            if len(found) != 1 or role != key or not key.isascii() or not key.isidentifier():
+                return None
+            locators = found[0].get("sources")
+            if not isinstance(locators, list) or not locators:
+                return None
+            if any(
+                not isinstance(s, dict) or s.get("field") != key or not s.get("path") for s in locators
+            ):
+                return None
+        expression = relation.candidate()
+        if not expression or expression == self.proposal["calculations"][self.index]["expression"]:
+            return None
+        return expression
 
     def amend(self, expression):
         current = self.proposal["calculations"][self.index]["expression"]

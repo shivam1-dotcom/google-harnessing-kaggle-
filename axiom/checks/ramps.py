@@ -23,6 +23,12 @@ class AccumulatedChange(PhysicalRelation):
     slope: bool = False
     signed: bool = False
 
+    def candidate(self):
+        # A closed form using the named slope or endpoint. The independent
+        # check integrates the transformed endpoints in canonical units.
+        x, y = (key for _, key in self.factors)
+        return f"{y}*{x}*{x}/2" if self.slope else f"{y}*{x}/2"
+
     def expected(self, facts):
         x, y = (facts[k] for _, k in self.factors)
         if x.frame and y.frame and x.frame != y.frame:

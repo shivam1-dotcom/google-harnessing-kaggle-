@@ -678,21 +678,28 @@ class Worker:
                 pending = Amendment.bind(args, exc)
                 if pending is None:
                     raise
+                option = pending.suggestion(project.relations)
+                if not option:
+                    raise
                 self.pending_method = pending
                 message = (
-                    f"Replace only {pending.target} in the unsaved proposal. "
-                    "Use the named variables and arithmetic, with no manual unit scaling. "
-                    "This rechecks and saves the full project. " + exc.check.reason
+                    f"Review {pending.target}. If the stated physical model applies, "
+                    f"try {option}. Use only the governing fields. "
+                    "Recheck and save the complete project. Units convert automatically."
                 )
                 self.tools = [
-                    tool("revise_formula", message, ["expression"], expression={"type": "string"}),
+                    tool(
+                        "revise_formula",
+                        message,
+                        ["expression"],
+                        expression={"type": "string", "description": "Proposed expression: " + option},
+                    ),
                     SHOW,
                 ]
                 raise ValueError(
-                    "Nothing written. Call revise_formula with a corrected expression for "
-                    + pending.target
-                    + " or show_tools to start over. "
-                    + exc.check.reason
+                    f"Nothing written. {exc.check.reason}. "
+                    f"Check the premises. For {pending.target}, consider {option}. "
+                    "Call revise_formula if justified or show_tools to start over."
                 ) from exc
             if self.coverage and self.coverage.path in project.specs:
                 versions = dict(versions or {})

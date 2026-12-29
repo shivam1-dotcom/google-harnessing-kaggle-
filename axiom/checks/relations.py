@@ -46,6 +46,10 @@ class PhysicalRelation(ABC):
     def expected(self, facts: dict[str, Quantity]) -> Decimal:
         """Compute a separate expectation in the displayed check unit."""
 
+    def candidate(self) -> str | None:
+        """An optional symbolic alternative. It cannot approve or save a proposal."""
+        return None
+
     def observe(self, facts):
         q = facts[self.target]
         return convert(q.value, q.unit, self.unit)
