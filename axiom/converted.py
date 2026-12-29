@@ -9,10 +9,11 @@ from decimal import Decimal
 from fractions import Fraction
 from time import perf_counter
 
-from .checks import Check, State, compare
+from .checks import Check, State, compare, result
 from .checks.sources import ACTIVE
 from .evidence import Calculation, Deliverable, Quantity, Source, exact_convert, exact_unit, stable
 from .fields import FieldProjection
+from .io import sha
 from .keyed import KINDS, Conversion, symbol
 from .locations import Locations, NumericToken
 from .measurement import NUMBER, UNIT, numeric
@@ -21,6 +22,67 @@ from .requirements import Contracts
 
 class Conflict(ValueError):
     """The cited table positively contradicts the single requested reading."""
+
+
+@dataclass(frozen=True)
+class ConversionHold:
+    """Keep a reason to withhold distinct from verification of an older file."""
+
+    path: str
+    subject: str
+    issue: str
+    prior: str | None
+    observed: bool
+    evidence: tuple[str, ...]
+
+    @classmethod
+    def record(cls, locations, request, issue, previous, *, observed):
+        if not issue and (not observed or previous is None):
+            raise ValueError("no conversion conflict established")
+        return cls(
+            locations.output,
+            request.subject,
+            issue,
+            sha(previous),
+            observed,
+            tuple(k for k, node in locations.graph.nodes.items() if isinstance(node, Source)),
+        )
+
+    @property
+    def explanation(self):
+        # Only the bounded task identifier and an internal reason are reported.
+        # The source may have changed after this initial observation.
+        if self.issue:
+            return (
+                f"Conversion withheld for {self.subject}. The first source review found "
+                f"{self.issue}. No new result was verified for {self.path}."
+            )
+        return (
+            f"Conversion withheld. {self.path} already existed at first inspection. "
+            "No new result was verified."
+        )
+
+    def pending(self):
+        return result(
+            "conversion/pending/" + self.path,
+            State.UNKNOWN,
+            "withheld",
+            "verified result",
+            outputs=(self.path,),
+            evidence=self.evidence,
+            reason="The conversion remains unresolved.",
+        )
+
+    def preservation(self, raw):
+        actual = sha(raw)
+        return compare(
+            "preserved/" + self.path,
+            (self.prior == actual) if self.observed else None,
+            actual or "absent",
+            (self.prior or "absent") if self.observed else "unknown",
+            outputs=(self.path,),
+            reason="Recheck the destination against its original state.",
+        )
 
 
 def _unique(items):

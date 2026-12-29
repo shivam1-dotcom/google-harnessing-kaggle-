@@ -19,7 +19,7 @@ from axiom.checks.engineering import invariant
 from axiom.checks.files import inspect_file, select_rows, summary
 from axiom.checks.relations import ASSUMPTION
 from axiom.control import Budget, Exhausted, StopRule
-from axiom.converted import Conflict, Converted, converted_offer
+from axiom.converted import Conflict, ConversionHold, Converted, converted_offer
 from axiom.delivery import FinalReads, PendingFiles, collect
 from axiom.evidence import stable
 from axiom.fields import FieldProjection, field_offer
@@ -273,7 +273,7 @@ class Worker:
         self.notice = None
         self.locations = None
         self.field: FieldProjection | None = None
-        self.conversion_issue = ""
+        self.conversion_hold: ConversionHold | None = None
         self.field_pending = False
         self.field_saved = False
         self.form_errors = 0
@@ -322,6 +322,8 @@ class Worker:
             *self.checks,
             *(c for p in self.projects for c in p.checks),
         ]
+        if self.conversion_hold:
+            unresolved.append(self.conversion_hold.pending())
         issues = {
             stable("issue", c.key, c.outputs): c.public() for c in unresolved if c.state != State.PASS
         }
@@ -468,8 +470,8 @@ class Worker:
 
     async def retain(self, proposed, *, check_files=True) -> dict[str, str]:
         """Recheck prior obligations and return their exact promotion preconditions."""
-        if self.conversion_issue and self.locations.output in proposed:
-            raise Regression(self.conversion_issue)
+        if self.conversion_hold and self.conversion_hold.path in proposed:
+            raise Regression(self.conversion_hold.explanation)
         dependencies = merge_versions(
             self.notice.versions if self.notice and self.notice.path in proposed else None,
             self.locations.versions if self.locations and self.locations.output in proposed else None,
@@ -796,6 +798,8 @@ class Worker:
                     "calculation and its primary readings before running task commands. "
                     "Use read_file or inventory for evidence and write_file for unrelated work."
                 )
+            if self.conversion_hold:
+                raise ValueError(self.conversion_hold.explanation)
             if self.conditional_publication or self.notice or self.existing:
                 raise ValueError(
                     "the unchanged-files condition requires verified, transactional file tools"
@@ -1053,6 +1057,8 @@ class Worker:
     async def audit(self):
         checks = []
         self.register_hold = ""
+        if self.conversion_hold:
+            checks.append(self.conversion_hold.pending())
         if self.notice:
             checks.append(await self.notice.current(self.io))
         if self.conditional_publication and not self.transfer:
@@ -1072,6 +1078,9 @@ class Worker:
         for path in self.contracts.outputs:
             try:
                 raw = await self.io.read(path, missing=True)
+                if self.conversion_hold and self.conversion_hold.path == path:
+                    checks.append(self.conversion_hold.preservation(raw))
+                    continue
                 if self.existing and self.existing.path == path:
                     check = self.existing.verify(raw)
                     checks.append(check)
@@ -1248,6 +1257,8 @@ class Worker:
             pieces = ["The two application readings disagree. Publication is not justified."]
         if self.register_hold:
             pieces.append(self.register_hold)
+        if self.conversion_hold:
+            pieces = [self.conversion_hold.explanation]
         if self.method_holds.pending:
             paths = sorted(self.method_holds.pending)
             pieces.append(
@@ -1416,6 +1427,7 @@ class Worker:
     async def focus_field(self, conversion=None):
         if self.budget.left <= self.budget.reserve or self.io.written:
             return
+        issue = ""
         try:
             proof = (
                 converted_offer(self.contracts, self.locations, conversion, self.gateway.clean)
@@ -1423,16 +1435,27 @@ class Worker:
                 else field_offer(self.contracts, self.locations, self.gateway.clean)
             )
         except Conflict as exc:
-            self.conversion_issue = str(exc)
-            self.messages[1]["content"] += "\nConversion unresolved. " + self.conversion_issue
-            self.tools = [SHOW]
-            return
-        if proof is None:
+            issue = str(exc)
+            proof = None
+        if proof is None and not issue:
             return
         try:
-            if await self.io.read(proof.path, missing=True) is not None:
-                return
+            previous = await self.io.read(self.locations.output, missing=True)
+            observed = True
         except (ValueError, taskbridge.TaskError):
+            if not issue:
+                return
+            previous = None
+            observed = False
+        if issue or previous is not None:
+            if conversion:
+                self.conversion_hold = ConversionHold.record(
+                    self.locations, conversion, issue, previous, observed=observed
+                )
+                self.messages[1]["content"] += "\n" + self.gateway.clean(
+                    self.conversion_hold.explanation
+                )
+                self.tools = [SHOW]
             return
         self.field = proof
         self.field_pending = True
@@ -1813,7 +1836,8 @@ class Worker:
             "located_records": self.locations.count if self.locations else 0,
             "field_offered": bool(self.field),
             "conversion_offered": isinstance(self.field, Converted),
-            "conversion_conflict": bool(self.conversion_issue),
+            "conversion_conflict": bool(self.conversion_hold and self.conversion_hold.issue),
+            "conversion_held": bool(self.conversion_hold),
             "field_saved": self.field_saved,
             "field_verified": bool(
                 clean
