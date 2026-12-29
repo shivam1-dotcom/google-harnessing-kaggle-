@@ -41,6 +41,71 @@ def complete(checks: list[Check]) -> bool:
 
 
 @dataclass
+class MethodHolds:
+    """A failed physical check follows the affected file across menu changes."""
+
+    pending: dict[str, set[PhysicalRelation]] = field(default_factory=dict)
+
+    @staticmethod
+    def identity(law: PhysicalRelation) -> PhysicalRelation:
+        # The binder recognized the process, units and ordered roles from the
+        # brief. Local symbols are replaceable, including the name of the result.
+        slots = tuple((str(i), str(i)) for i in range(len(law.factors)))
+        return replace(law, target="", factors=slots)
+
+    def remember(self, project: Project, check: Check) -> None:
+        if check.state != State.FAIL or not check.outputs:
+            return
+        matches = [law for law in project.relations if law.key == check.key]
+        if len(matches) != 1 or matches[0].assumption:
+            return
+        law = matches[0]
+        if any(not project.readings.get(k) for _, k in law.factors):
+            return
+        identity = self.identity(law)
+        for path in set(check.outputs).intersection(project.specs):
+            self.pending.setdefault(path, set()).add(identity)
+
+    def require(self, paths, project: Project | None = None) -> None:
+        """Call only after a new plan has passed its full physical preflight."""
+        for path in paths:
+            if path not in self.pending:
+                continue
+            checked = set()
+            if project is not None:
+                for law in project.relations:
+                    if path in project.graph.outputs(law.target) and all(
+                        project.readings.get(k) for _, k in law.factors
+                    ):
+                        checked.add(self.identity(law))
+            if not self.pending[path] <= checked:
+                raise Regression(
+                    f"Physical check pending for {path}. Use linked_outputs with a corrected "
+                    "calculation, its source fields and this output linked to the result."
+                )
+
+    def committed(self, project: Project) -> None:
+        # Once accepted, ordinary linked-project ownership protects the file.
+        for path in project.saved:
+            self.pending.pop(path, None)
+
+    def outstanding(self) -> list[Check]:
+        return [
+            result(
+                "method/" + stable("method", path, law.caption, law.unit),
+                State.FAIL,
+                "method rejected",
+                "rechecked calculation linked to this file",
+                reason=law.caption,
+                outputs=(path,),
+                unit=law.unit,
+            )
+            for path, laws in sorted(self.pending.items())
+            for law in sorted(laws, key=lambda r: (r.caption, r.unit))
+        ]
+
+
+@dataclass
 class Project:
     io: TaskIO
     budget: Budget

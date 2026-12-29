@@ -29,7 +29,7 @@ from axiom.locations import prepare_locations
 from axiom.measurement import Measurement
 from axiom.model import ContextFull, Gateway, ModelFault, OutputLimit, compact, payload_size, state_page
 from axiom.parsers import cad, isolated
-from axiom.project import Project, complete
+from axiom.project import MethodHolds, Project, complete
 from axiom.projection import Coverage, Projection, Retained, SelectionOffer, prepare_selection
 from axiom.projection import focus as register_focus
 from axiom.repair import (
@@ -238,6 +238,7 @@ class Worker:
         self.tx = Transaction(self.io, self.budget)
         self.gateway = Gateway(session, self.budget)
         self.projects = []
+        self.method_holds = MethodHolds()
         self.probes = {}
         # Preserve obligations inferred from explicit package contents even
         # if the worker later asks only whether the outer ZIP opens.
@@ -298,7 +299,11 @@ class Worker:
         self.approved_methods = 0
 
     def state(self):
-        unresolved = [*self.checks, *(c for p in self.projects for c in p.checks)]
+        unresolved = [
+            *self.method_holds.outstanding(),
+            *self.checks,
+            *(c for p in self.projects for c in p.checks),
+        ]
         issues = {
             stable("issue", c.key, c.outputs): c.public() for c in unresolved if c.state != State.PASS
         }
@@ -375,6 +380,7 @@ class Worker:
         return verified
 
     async def save(self, proposed, *, projection: Projection | None = None):
+        self.method_holds.require(proposed)
         before = {}
         unverified = []
         dependencies = {}
@@ -940,10 +946,13 @@ class Worker:
                 project.plan(**args)
             except RejectedMethod as exc:
                 self.method_rejections += 1
+                if name == "linked_outputs":
+                    self.method_holds.remember(project, exc.check)
                 message = self.offer_method(project, request, exc, table=name == "fill_table")
                 if message:
                     raise ValueError(message) from exc
                 raise
+            self.method_holds.require(project.specs, project)
             if self.coverage and self.coverage.path in project.specs:
                 versions = dict(versions or {})
                 await self.coverage.require(self.io, versions)
@@ -951,6 +960,7 @@ class Worker:
                 raise ValueError("use distinct project destinations")
             await project.first_save(self.retain, dependencies=versions)
             self.projects.append(project)
+            self.method_holds.committed(project)
             completed_form = self.form if name == "fill_table" else None
             if name == "fill_table":
                 self.tools = [SHOW]
@@ -1218,11 +1228,19 @@ class Worker:
             pieces = ["The two application readings disagree. Publication is not justified."]
         if self.register_hold:
             pieces.append(self.register_hold)
+        if self.method_holds.pending:
+            paths = sorted(self.method_holds.pending)
+            pieces.append(
+                "A physical check failed. No corrected version was verified for "
+                + ", ".join(paths[:16])
+                + (" and other files." if len(paths) > 16 else ".")
+            )
         # Respect constrained answers only after the actual outputs pass.
         if (
             self.checks
             and complete(self.checks)
             and not self.faults
+            and not self.method_holds.pending
             and not self.apps.actions
             and re.search(
                 r"\b(?:reply|answer|respond|return)\s+(?:with\s+)?(?:only\s+)?(?:the\s+)?(?:single\s+)?word\b",
@@ -1776,6 +1794,7 @@ class Worker:
             "selection_saved": self.selection_saved,
             "existing_observed": bool(self.existing),
             "method_rejections": self.method_rejections,
+            "held_methods": len(self.method_holds.pending),
             "method_attempts": self.method_attempts,
             "method_updates": self.method_updates,
             "approved_methods": self.approved_methods,
