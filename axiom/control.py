@@ -160,16 +160,23 @@ class Action:
             0.45 * disagreement + 0.25 * assumption + 0.2 * (1 - quality) + 0.1 * (1 - independence),
         )
 
-    def priority(self, seconds: float, tokens: int, spend: float | None = None) -> float:
-        fractions = [self.seconds / max(seconds, 1e-9), self.tokens / max(tokens, 1), 0.01]
+    def priority(
+        self,
+        seconds: float,
+        tokens: int,
+        spend: float | None = None,
+        *,
+        forecast: tuple[float, int] | None = None,
+    ) -> float:
+        duration, usage = forecast if forecast is not None else (self.seconds, self.tokens)
+        if forecast is not None and (
+            duration < 0 or usage < 0 or not math.isfinite(duration) or not math.isfinite(usage)
+        ):
+            raise ValueError("invalid action costs")
+        cost = max(duration / max(seconds, 1e-9), usage / max(tokens, 1), 0.01)
         if spend is not None:
-            fractions.append(self.spend / max(spend, 1e-9))
-        return (
-            self.uncertainty
-            * self.impact
-            * (1 + math.log2(1 + len(set(self.outputs))))
-            / max(fractions)
-        )
+            cost = max(cost, self.spend / max(spend, 1e-9))
+        return self.uncertainty * self.impact * (1 + math.log2(1 + len(set(self.outputs)))) / cost
 
 
 @dataclass
@@ -186,45 +193,56 @@ class Scheduler:
     ) -> Action | None:
         if not pending:
             return None
-        choices = []
-        for i, a in enumerate(pending):
-            predicted = self.costs.get(a.family, (a.seconds, a.tokens))
+        selected = None
+        best = None
+        selected_priority = None
+        for a in pending:
+            # Fixed order only needs the first feasible option, unless a
+            # mandatory action follows. Neither policy drops a mandatory read.
+            if not a.mandatory and selected is not None and (not self.adaptive or selected.mandatory):
+                continue
+            predicted = self.costs.get(a.family)
+            duration, usage = predicted if predicted is not None else (a.seconds, a.tokens)
             if not a.mandatory and (
                 self.done[a.family] >= self.family_cap
                 or seconds <= 0
-                or predicted[0] > seconds
-                or predicted[1] > tokens
+                or duration > seconds
+                or usage > tokens
                 or (spend is not None and a.spend > spend)
             ):
                 continue
-            estimate = Action(
-                a.key, a.family, a.outputs, a.uncertainty, a.impact, *predicted, a.spend, a.mandatory
-            )
-            priority = estimate.priority(seconds, tokens, spend)
+            if not self.adaptive:
+                selected = a
+                if a.mandatory:
+                    break
+                continue
+            priority = a.priority(seconds, tokens, spend, forecast=predicted)
             neglected = (
-                a.impact >= 0.75 and a.uncertainty >= 0.4 and bool(set(a.outputs) - self.covered)
+                a.impact >= 0.75 and a.uncertainty >= 0.4 and not self.covered.issuperset(a.outputs)
             )
-            order = (
-                (not a.mandatory, not neglected, -priority, a.key)
-                if self.adaptive
-                else (not a.mandatory, i)
-            )
-            choices.append((order, priority, a))
-        if not choices:
+            order = (not a.mandatory, not neglected, -priority, a.key)
+            if best is None or order < best:
+                selected, best, selected_priority = a, order, priority
+        if selected is None:
             return None
-        _, p, a = min(choices, key=lambda row: row[0])
+        if selected_priority is None:
+            selected_priority = selected.priority(
+                seconds, tokens, spend, forecast=self.costs.get(selected.family)
+            )
         self.log.append(
             {
-                "action": a.key,
-                "priority": round(p, 6),
-                "mandatory": a.mandatory,
+                "action": selected.key,
+                "priority": round(selected_priority, 6),
+                "mandatory": selected.mandatory,
                 "remaining_s": round(seconds, 4),
                 "remaining_tokens": tokens,
             }
         )
-        return a
+        return selected
 
     def observe(self, a: Action, seconds: float, tokens: int = 0) -> None:
+        if seconds < 0 or not math.isfinite(seconds) or type(tokens) is not int or tokens < 0:
+            raise ValueError("invalid measured action costs")
         self.done[a.family] += 1
         self.covered.update(a.outputs)
         s, t = self.costs.get(a.family, (seconds, tokens))

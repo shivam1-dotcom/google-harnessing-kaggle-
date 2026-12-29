@@ -7,6 +7,46 @@ from axiom.control import Action, Budget, Exhausted, Scheduler, StopRule, Usage
 from axiom.repair import prefer
 
 
+@pytest.mark.parametrize("mode", [True, False])
+@pytest.mark.parametrize(
+    "elapsed,cost", [(float("nan"), 1), (float("inf"), 1), (-1, 1), (2, -1), (1, True), (2, 1.1)]
+)
+def test_invalid_measurement_does_not_change_allocation(mode, elapsed, cost):
+    scheduler = Scheduler(mode)
+    action = Action("a", "file", ("a",), 0.5, 0.75, 0.1)
+    with pytest.raises(ValueError):
+        scheduler.observe(action, elapsed, cost)
+    assert not scheduler.done and not scheduler.costs and not scheduler.covered
+
+
+@pytest.mark.parametrize("mode", [True, False])
+def test_mandatory_priority_never_depends_on_an_optional_candidate(mode):
+    scheduler = Scheduler(mode)
+    base = Action("base", "file", ("old",), 1, 1, 1)
+    first = Action("a", "file", ("new", "new"), 1, 1, 100, mandatory=True)
+    duplicate = Action("a", "file", ("new", "new"), 1, 1, 100, mandatory=True)
+    scheduler.observe(base, 2, 5)
+    assert scheduler.choose([base, first, duplicate], 10, 100) is first
+    assert scheduler.log[-1]["priority"] == 10
+    assert scheduler.log[-1]["mandatory"]
+    assert first.seconds == 100 and first.tokens == 0
+
+
+def test_fixed_policy_only_scores_the_selected_required_action(monkeypatch):
+    inspected = []
+    original = Action.priority
+
+    def track(self, *args, **kwargs):
+        inspected.append(self.key)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Action, "priority", track)
+    queue = [Action(str(i), "test", ("out",), 1, 1, 5, mandatory=i > 20) for i in range(100)]
+    s = Scheduler(False)
+    assert s.choose(queue, 10, 500) is queue[21]
+    assert inspected == ["21"] and s.log[-1]["priority"] == 4
+
+
 def test_provider_normalization_and_rates():
     inclusive = Usage.parse(
         {
