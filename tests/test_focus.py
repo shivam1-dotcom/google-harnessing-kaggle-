@@ -95,3 +95,25 @@ async def test_open_ended_or_prohibited_cases_keep_the_full_worker(instruction):
         await ev.run(url)
     assert "mcp_preview" in names(model.seen[0])
     assert not station.reads
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_app", [False, True])
+async def test_full_menu_can_be_selected_independently_of_review_policy(with_app):
+    from tests.test_forms import FILES, TEXT
+
+    text = INSTRUCTION if with_app else TEXT
+    app = Register(["99"]) if with_app else None
+    async with (
+        Model(["stop", "end"]) as model,
+        server(model, "D", injected={"AXIOM_INTERFACE": "full"}) as url,
+    ):
+        ev = Evaluator(dict(FILES), text, model, apps=app)
+        await ev.run(url)
+    first = names(model.seen[0])
+    assert {"bash", "verify_file", "linked_outputs"} <= first
+    assert ("sensor_reference" in first) == with_app
+    assert not {"fill_table", "show_tools"} & first
+    assert ev.logs[-1]["policy"] == "D" and ev.logs[-1]["interface"] == "full"
+    assert not ev.logs[-1]["form_offered"] and not ev.logs[-1]["read_focus"]
+    assert not ev.memory.promoted
