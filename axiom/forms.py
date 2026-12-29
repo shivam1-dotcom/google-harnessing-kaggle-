@@ -18,8 +18,9 @@ from pathlib import PurePosixPath
 
 import taskbridge
 
+from .checks import State, result
 from .checks.sources import ACTIVE, TITLE_FIELDS, issue_ids, read_series, resolve
-from .evidence import expression, key_name, unit
+from .evidence import Deliverable, Graph, convert, expression, key_name, stable, unit
 from .io import sha
 from .requirements import Contracts, destination, extract_paths
 from .upstream import tool
@@ -371,6 +372,155 @@ async def prepare(io, budget):
                 return None
             blocks[path] = raw
         return await asyncio.to_thread(assemble, io.contracts, layout, blocks)
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        IndexError,
+        ArithmeticError,
+        csv.Error,
+        taskbridge.TaskError,
+    ):
+        return None
+
+
+@dataclass
+class Notice:
+    """Link a requested discrepancy report to the two unresolved issues."""
+
+    path: str
+    graph: Graph
+    labels: tuple[str, ...]
+    versions: dict[str, str]
+    details: list[dict]
+    withhold_numbers: bool
+
+    def citations(self, raw):
+        content = (raw or b"").decode("utf-8-sig", errors="replace")
+        missing = []
+        for label in sorted(self.labels, key=len, reverse=True):
+            content, hits = re.subn(r"(?<![\w-])" + re.escape(label) + r"(?![\w-])", " ", content)
+            if not hits:
+                missing.append(label)
+        numbered = self.withhold_numbers and bool(
+            re.search(r"(?<!\w)\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?", content)
+        )
+        return result(
+            "report/citations",
+            State.FAIL if missing or numbered else State.PASS,
+            "unexpected numeric claim" if numbered else missing,
+            self.labels,
+            evidence=tuple(self.versions),
+            outputs=(self.path,),
+            reason="Cite the requested identifiers exactly and withhold any prohibited measurement.",
+        )
+
+    async def current(self, io):
+        try:
+            data = await io.read_set(self.versions)
+            state = State.PASS if {k: sha(v) for k, v in data.items()} == self.versions else State.FAIL
+        except (taskbridge.TaskError, ValueError, OSError):
+            state = State.UNKNOWN
+        return result(
+            "report/primary",
+            state,
+            state.value,
+            "same primary versions",
+            evidence=tuple(self.versions),
+            outputs=(self.path,),
+            reason="Recheck whether the disagreement still holds.",
+        )
+
+
+def discrepancy(c, blocks):
+    groups = index(blocks)
+    if len(groups) != 1:
+        return None
+    (((field, entity), (_, rows)),) = groups.items()
+    if len(rows) != 2 or any(r.source.status not in ACTIVE or r.source.supersedes for r in rows):
+        return None
+    if len({r.source.path for r in rows}) != 2 or len({r.source.frame for r in rows}) != 1:
+        return None
+    a, b = rows
+    if convert(a.value, a.unit, b.unit) == b.value or resolve(rows, a.unit).value is not None:
+        return None
+    ids = tuple(v for k, v in entity if k in ENTITY)
+    sources = tuple(r.source.id for r in rows)
+    issues = issue_ids(rows, sources)
+    if len(ids) != 1 or len(issues) != 2 or not RECORD.fullmatch(ids[0]) or len(set(ids + issues)) != 3:
+        return None
+    if not re.search(r"(?<![\w-])" + re.escape(ids[0]) + r"(?![\w-])", c.instruction):
+        return None
+    (rule,) = c.outputs.values()
+    graph = Graph()
+    graph.put(rule)
+    spec = Deliverable(
+        stable("notice", rule.destination), rule.destination, "text", ids + issues, sources
+    )
+    graph.put(spec)
+    graph.link(spec.id, "satisfies", rule.id)
+    for r in rows:
+        graph.put(r.source)
+        graph.link(r.source.id, "written-to", spec.id)
+    graph.link(a.source.id, "conflicts-with", b.source.id)
+    hold = bool(
+        re.search(
+            r"\b(?:do not|must not|never|without)\b[^.!?\n]{0,50}\b(?:quantit\w*|measurements?|calculations?|numbers?|numerical)\b",
+            c.instruction,
+            re.I,
+        )
+    )
+    details = [
+        dict(
+            record=dict(entity),
+            field=field,
+            revision=r.source.revision,
+            status=r.source.status,
+            source=r.source.path,
+            locator=r.source.locator,
+        )
+        for r in rows
+    ]
+    return Notice(
+        rule.destination, graph, ids + issues, {k: sha(v) for k, v in blocks.items()}, details, hold
+    )
+
+
+async def prepare_notice(io, budget):
+    c = io.contracts
+    if (
+        len(c.outputs) != 1
+        or len(c.sources) != 2
+        or extension(next(iter(c.outputs))) not in {".md", ".txt"}
+        or next(iter(c.outputs.values())).strength != "hard"
+        or budget.left - budget.reserve < 5
+        or not re.search(r"\b(?:ID|identifier)\b", c.instruction, re.I)
+        or re.search(
+            r"\b(?:prefer\w*|follow|priority|takes? precedence|overrides?|governs?|authoritative|"
+            r"later|earlier|newer|older|latest|largest|larger|smallest|smaller|conservative|"
+            r"prevails?|supersed\w*|use (?:only |the )?(?:first|second))\b",
+            c.instruction,
+            re.I,
+        )
+        or not re.search(
+            r"\b(?:both|two|all)\s+(?:\w+\s+){0,2}(?:revision|issue)(?:s|\s+(?:IDs|numbers|references|identifiers))\b",
+            c.instruction,
+            re.I,
+        )
+        or not re.search(
+            r"\b(?:conflict\w*|disagree\w*|unresolved|uncertain\w*|disputed|ambiguous)\b",
+            c.instruction,
+            re.I,
+        )
+    ):
+        return None
+    try:
+        if not positive_inputs(c) or io.written:
+            return None
+        blocks = await io.read_set(sorted(c.sources))
+        if any(not raw or len(raw) > 64000 for raw in blocks.values()):
+            return None
+        return await asyncio.to_thread(discrepancy, c, blocks)
     except (
         ValueError,
         KeyError,
