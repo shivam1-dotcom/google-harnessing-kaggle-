@@ -193,6 +193,8 @@ for item in p["files"]:
     if p["restore"] and current==item["before"]: continue
     if p["restore"] and current!=item["after"] and not p.get("damaged"):
         raise ValueError("unrelated modification")
+    if old and not p["restore"] and not old.exists():
+        copyatomic(dest,old,item["before"])
     if old and digest(old)!=item["before"]: raise ValueError("backup changed")
     if not p["restore"] and digest(new)!=item["after"]: raise ValueError("staging changed")
     entries.append((dest,new,old,item))

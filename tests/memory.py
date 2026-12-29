@@ -49,9 +49,19 @@ class Memory:
             for path, expected in p.get("dependencies", {}).items()
         ):
             return {"exit_code": 1, "output": "changed dependency"}
+        if not p["restore"]:
+            for record in p["files"]:
+                prev = record["old"]
+                original = self.files.get(record["path"])
+                if sha(original) != record["before"]:
+                    return {"exit_code": 1, "output": "concurrent change"}
+                if prev and self.files.setdefault(prev, original) != original:
+                    return {"exit_code": 1, "output": "backup changed"}
         for i, record in enumerate(p["files"]):
             k = record["path"]
             if p["restore"]:
+                if sha(self.files.get(k)) == record["before"]:
+                    continue
                 if record["old"]:
                     self.files[k] = self.files[record["old"]]
                 else:

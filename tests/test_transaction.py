@@ -82,6 +82,9 @@ def observed(src, dst):
         with open(next(iter(cfg["dependencies"])), "wb") as f:
             f.write(b"later observation")
 os.replace = observed
+if sys.argv[2]=="lost acknowledgment":
+    def print(*args):
+        raise BrokenPipeError("interrupted after promotion")
 """
 
 
@@ -135,3 +138,42 @@ def test_restore_does_not_depend_on_discarded_working_copy(tmp_path):
     for record in payload["files"]:
         path = Path(record["path"])
         assert (sha(path.read_bytes()) if path.exists() else None) == record["before"]
+
+
+@pytest.mark.parametrize("condition", ["normal", "damage", "interrupted", "lost acknowledgment"])
+def test_task_side_backup_verification_and_reuse(tmp_path, condition):
+    from pathlib import Path
+
+    payload = transaction(tmp_path)
+    originals = [Path(r["old"]) for r in payload["files"] if r["old"]]
+    for dest in originals:
+        dest.unlink()
+    if condition == "damage":
+        originals[-1].write_bytes(b"unrelated file")
+    result = execute(tmp_path, payload, "partial" if condition == "interrupted" else condition)
+    if condition in ("normal", "lost acknowledgment"):
+        assert (result.returncode == 0) == (condition == "normal")
+        for r in payload["files"]:
+            assert sha(Path(r["path"]).read_bytes()) == r["after"]
+            if r["old"]:
+                assert sha(Path(r["old"]).read_bytes()) == r["before"]
+        payload["restore"] = True
+        assert execute(tmp_path, payload, "complete").returncode == 0
+    else:
+        assert result.returncode != 0
+        if condition == "damage":
+            assert originals[-1].read_bytes() == b"unrelated file"
+    for r in payload["files"]:
+        path = Path(r["path"])
+        assert (sha(path.read_bytes()) if path.exists() else None) == r["before"]
+
+
+@pytest.mark.asyncio
+async def test_backup_created_inside_task_without_transmitting_original():
+    inputs, text, plan = beam()
+    p, mem = project(inputs, text, "E")
+    await p.run(**plan)
+    backups = [r["old"] for r in p.tx.journal[-1]["files"]]
+    assert len(backups) == 3
+    assert all(b in mem.files for b in backups)
+    assert all(k not in backups for method, k in mem.requests if method == "write")

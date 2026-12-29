@@ -103,8 +103,8 @@ class Transaction:
             newpath = f"{prefix}.{n}.next"
             oldpath = f"{prefix}.{n}.prev" if old is not None else None
             staged[path] = await self.io.stage(newpath, proposed[path])
-            if oldpath:
-                await self.io.stage(oldpath, old)
+            # The helper copies and checks every backup locally, against
+            # these snapshot digests, before touching the first destination.
             records.append(
                 dict(path=path, new=newpath, old=oldpath, before=sha(old), after=sha(proposed[path]))
             )
