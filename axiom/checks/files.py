@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import re
 from pathlib import PurePosixPath
 from time import perf_counter
 
+from ..archive import unpack
 from ..evidence import number
 from . import Check, State, compare, result
 from .sources import MAX_BYTES, document, rows_from, spreadsheet, table_records, unique_dict
 
 TABLE = {".csv", ".tsv", ".xlsx"}
-TEXT = {".txt", ".md", ".docx", ".html", ".pdf", ".tex", ".rst"}
+TEXT = {".txt", ".md", ".docx", ".html", ".pdf", ".tex", ".rst", ".py"}
 ERRORS = (ValueError, KeyError, TypeError, IndexError, OSError, ImportError)
 
 
@@ -31,6 +33,12 @@ def summary(raw: bytes, path: str, sheet: str = "", page: int = 1) -> dict:
         return {"page": page, "text": text[:18000], "omitted_chars": max(0, len(text) - 18000)}
     if ext == ".json":
         return {"json": json.loads(raw, object_pairs_hook=unique_dict)}
+    if ext == ".zip":
+        files = unpack(raw)
+        return {
+            "files": len(files),
+            "members": [[name, len(data)] for name, data in sorted(files.items())[:120]],
+        }
     return {"bytes": len(raw), "unparsed": True}
 
 
@@ -49,6 +57,8 @@ def inspect_file(
     truncated=False,
     expected_rows=None,
     expected_text=None,
+    members=None,
+    exact_members=False,
 ) -> list[Check]:
     """Distinct checks, so a format pass never masks an unknown semantic constraint."""
     start = perf_counter()
@@ -65,6 +75,17 @@ def inspect_file(
         checks.append(compare(key + part, ok, obs, exp, **base))
 
     try:
+        if (
+            (headers or ids or id_field or expected_rows is not None)
+            and ext not in TABLE
+            or (sheet or formulas)
+            and ext != ".xlsx"
+            or (members or exact_members)
+            and ext != ".zip"
+            or page != 1
+            and ext != ".pdf"
+        ):
+            check("/applicability", None, ext, "compatible requested checks")
         if ext in TABLE:
             if ext == ".xlsx":
                 actual_sheet, rows = spreadsheet(raw, sheet)
@@ -84,7 +105,7 @@ def inspect_file(
                     check("/headers", all(h in records[0] for h in headers), list(records[0]), headers)
                 if id_field or ids:
                     name = id_field or str(rows[0][0])
-                    found = [str(r.get(name) or "").strip() for r in records]
+                    found = [str(r[name]).strip() if r.get(name) is not None else "" for r in records]
                     check(
                         "/IDs",
                         bool(found)
@@ -118,6 +139,11 @@ def inspect_file(
             text = "\n".join("\t".join(str(c) for c in row) for row in rows)
         elif ext in TEXT:
             text = document(raw, path, page)
+            if ext == ".py":
+                if len(raw) > 1_000_000:
+                    raise ValueError("script exceeds syntax inspection budget")
+                tree = ast.parse(text, mode="exec")
+                check("/syntax", bool(tree.body), len(tree.body), "nonempty Python syntax tree only")
             if ext == ".pdf":
                 check("", True, "parsed page " + str(page), "parseable PDF")
                 if not text.strip():
@@ -139,6 +165,43 @@ def inspect_file(
                 check(
                     "/values", obj == json.loads(expected_text), "decoded object", "exact expected data"
                 )
+        elif ext == ".zip":
+            files = unpack(raw)
+            check("", True, len(files), "safe files with verified CRC")
+            expected_members = set(required)
+            if members is not None and not isinstance(members, dict):
+                raise ValueError("member options must map exact names to checks")
+            if members:
+                if len(members) > 64:
+                    raise ValueError("requested ZIP inspections exceed budget")
+                expected_members.update(members)
+            if exact_members or expected_members:
+                check(
+                    "/members",
+                    expected_members == files.keys()
+                    if exact_members
+                    else expected_members <= files.keys(),
+                    sorted(files),
+                    sorted(expected_members),
+                )
+            for name, opts in (members or {}).items():
+                if name not in files:
+                    continue
+                if PurePosixPath(name).suffix.lower() in {".zip", ".ifc", ".dxf"}:
+                    check("/member/" + name, None, "requires separate inspection", "supported member")
+                    continue
+                if not isinstance(opts, dict) or set(opts) - {
+                    "headers",
+                    "ids",
+                    "id_field",
+                    "required",
+                    "formulas",
+                    "sheet",
+                    "page",
+                }:
+                    raise ValueError("invalid member checks")
+                checks.extend(inspect_file(path + "!" + name, files[name], **opts))
+            return checks
         elif ext in {".png", ".jpeg", ".jpg", ".webp", ".tif", ".tiff"}:
             from PIL import Image
 

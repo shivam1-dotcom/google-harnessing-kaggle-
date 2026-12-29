@@ -6,8 +6,11 @@ import csv
 import io
 import json
 import re
+from dataclasses import replace
 from pathlib import PurePosixPath
 
+from .archive import pack, unpack
+from .checks import State, result
 from .checks.files import TABLE, inspect_file
 from .evidence import Quantity, number
 
@@ -15,6 +18,8 @@ TOKEN = re.compile(r"\{\{([A-Za-z][A-Za-z0-9_]*)(?::(unit|[0-9]))?\}\}")
 
 
 def dependencies(spec: dict) -> tuple[str, ...]:
+    if "members" in spec:
+        return tuple(sorted({key for child in spec["members"] for key in dependencies(child)}))
     tokens = TOKEN.findall(json.dumps([spec.get("rows"), spec.get("text")]))
     return tuple(sorted({m[0] for m in tokens}))
 
@@ -64,8 +69,20 @@ def material(spec: dict, facts: dict[str, Quantity]):
     return fill(spec["text"])
 
 
-def render(spec: dict, facts: dict[str, Quantity]) -> bytes:
+def render(spec: dict, facts: dict[str, Quantity], previous: bytes | None = None) -> bytes:
     ext = PurePosixPath(spec["path"]).suffix.lower()
+    if ext == ".zip" and "members" in spec:
+        prior = unpack(previous) if previous else {}
+        files = {}
+        for child in spec["members"]:
+            name = child["path"]
+            # Carry over the original bytes, including incidental Office metadata,
+            # when every dependent value still verifies against the new facts.
+            if name in prior and all(c.state == State.PASS for c in verify(child, prior[name], facts)):
+                files[name] = prior[name]
+            else:
+                files[name] = render(child, facts)
+        return pack(files)
     body = material(spec, facts)
     if ext in {".csv", ".tsv"}:
         out = io.StringIO(newline="")
@@ -104,12 +121,33 @@ def render(spec: dict, facts: dict[str, Quantity]) -> bytes:
         out = io.BytesIO()
         doc.save(out)
         return out.getvalue()
-    if ext not in {".txt", ".md", ".json", ".html", ".tex", ".rst"}:
+    if ext not in {".txt", ".md", ".json", ".html", ".tex", ".rst", ".py"}:
         raise ValueError("unsupported linked output format")
     return (body.rstrip("\n") + "\n").encode()
 
 
 def verify(spec: dict, raw: bytes | None, facts: dict[str, Quantity]):
+    if "members" in spec:
+        path = spec["path"]
+        try:
+            files = unpack(raw or b"")
+        except Exception:
+            return inspect_file(path, raw, missing=raw is None)
+        if set(files) != {m["path"] for m in spec["members"]}:
+            return [
+                result(
+                    "package/" + path,
+                    State.FAIL,
+                    sorted(files),
+                    "exact requested files",
+                    outputs=(path,),
+                )
+            ]
+        return [
+            replace(c, key="package/" + path + "/" + c.key, outputs=(path,))
+            for m in spec["members"]
+            for c in verify(m, files[m["path"]], facts)
+        ]
     value = material(spec, facts)
     kwargs = {"expected_rows": value} if isinstance(value, list) else {"expected_text": value}
     return inspect_file(

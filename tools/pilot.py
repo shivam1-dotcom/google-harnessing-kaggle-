@@ -141,7 +141,7 @@ def launch(args):
     if out.exists() or not re.fullmatch("[a-zA-Z0-9_-]{1,90}", out.name):
         raise ValueError("use a fresh private run directory outside the submission")
     if args.arm in {"B", "C", "D", "E"}:
-        if args.arm != sub.env.get("AXIOM_POLICY", "C"):
+        if args.arm != sub.env.get("AXIOM_POLICY", "E"):
             raise ValueError("requested arm differs from YAML")
         token_cap = int(sub.env.get("AXIOM_TOKEN_CAP", "2000000"))
         time_cap = int(sub.env.get("AXIOM_TIME_CAP", "21600"))

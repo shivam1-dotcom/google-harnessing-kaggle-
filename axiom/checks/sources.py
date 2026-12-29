@@ -122,7 +122,7 @@ def document(raw: bytes, path: str, page: int = 1) -> str:
     ext = PurePosixPath(path).suffix.lower()
     if not raw or len(raw) > MAX_BYTES:
         raise ValueError("empty or oversized document")
-    if ext in {".txt", ".md", ".log", ".rst", ".tex", ".html"}:
+    if ext in {".txt", ".md", ".log", ".rst", ".tex", ".html", ".py"}:
         text = raw.decode("utf-8-sig")
         if "\0" in text:
             raise ValueError("binary text")

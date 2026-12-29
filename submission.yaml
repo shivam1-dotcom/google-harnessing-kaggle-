@@ -7,7 +7,7 @@ install: >-
 serve: /opt/harness/venv/bin/python {src}/serve.py
 env:
   REASONING_EFFORT: "xhigh"
-  AXIOM_POLICY: "C"
+  AXIOM_POLICY: "E"
   AXIOM_TOKEN_CAP: "100000000"
   MAX_OUTPUT_TOKENS: "24000"
   COMPACT_AT_TOKENS: "90000"

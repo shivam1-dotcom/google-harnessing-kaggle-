@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 from time import perf_counter
 
 from . import render
+from .archive import names_unique
 from .checks import Check, State, compare, result
 from .checks.reading import Reader, primary_path
 from .checks.sources import Reading, verify_source
@@ -39,7 +40,7 @@ def complete(checks: list[Check]) -> bool:
 class Project:
     io: TaskIO
     budget: Budget
-    policy: str = "C"
+    policy: str = "E"
     graph: Graph = field(default_factory=Graph)
     facts: dict[str, Quantity] = field(default_factory=dict)
     readings: dict[str, list[dict]] = field(default_factory=dict)
@@ -62,11 +63,22 @@ class Project:
         self.schedule = Scheduler(self.policy == "D")
         self.tx = Transaction(self.io, self.budget)
 
-    def plan(self, inputs: list[dict], calculations: list[dict], outputs: list[dict]) -> None:
+    def plan(
+        self, inputs: list[dict], calculations: list[dict], outputs: list[dict], archive: str = ""
+    ) -> None:
         if not 0 < len(inputs) <= 100 or len(calculations) > 200 or not 0 < len(outputs) <= 32:
             raise ValueError("invalid project dimensions")
         if self.specs or self.facts:
             raise ValueError("new plans require a fresh project")
+        if any("members" in item for item in outputs):
+            raise ValueError("use archive to create a single package")
+        if archive:
+            if PurePosixPath(archive).suffix.lower() != ".zip":
+                raise ValueError("expected ZIP archive destination")
+            names_unique(o["path"] for o in outputs)
+            if any(not render.dependencies(child) for child in outputs):
+                raise ValueError("each linked package member must reference a quantity")
+            outputs = [{"path": archive, "members": outputs, "required": [o["path"] for o in outputs]}]
         for item in inputs:
             name = key_name(item["key"])
             if name in self.facts:
@@ -380,7 +392,7 @@ class Project:
             new = dict(self.saved)
             for path, spec in self.specs.items():
                 if path in affected or self.policy == "C":
-                    raw = await asyncio.to_thread(render.render, spec, self.facts)
+                    raw = await asyncio.to_thread(render.render, spec, self.facts, self.saved[path])
                     self.regenerated.append(path)
                     if path in affected:
                         new[path] = raw
@@ -409,8 +421,10 @@ class Project:
             self.graph, self.facts = snapshot
             raise
 
-    async def run(self, inputs: list[dict], calculations: list[dict], outputs: list[dict]) -> dict:
-        self.plan(inputs, calculations, outputs)
+    async def run(
+        self, inputs: list[dict], calculations: list[dict], outputs: list[dict], archive: str = ""
+    ) -> dict:
+        self.plan(inputs, calculations, outputs, archive)
         await self.first_save()
         await self.audit()
         return self.report()

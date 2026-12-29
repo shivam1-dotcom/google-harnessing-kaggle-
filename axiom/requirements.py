@@ -10,7 +10,7 @@ from pathlib import PurePosixPath
 from .evidence import Requirement, stable
 
 ACTION = re.compile(
-    r"\b(save|write|create|deliver|export|submit|produce|return|attach|provide|update|put|output|named?|modify|generate)\b",
+    r"(?<!\.)\b(save|write|create|deliver|export|submit|produce|return|attach|provide|update|put|output|named?|modify|generate|pack|package|archive|zip)\b",
     re.I,
 )
 APPLICATION = re.compile(

@@ -81,7 +81,7 @@ def arguments(call: dict, tools) -> dict:
 class Worker:
     def __init__(self, session: taskbridge.Session):
         self.session = session
-        self.policy = os.getenv("AXIOM_POLICY", "C")
+        self.policy = os.getenv("AXIOM_POLICY", "E")
         cap = int(os.getenv("AXIOM_TOKEN_CAP", "2000000"))
         self.budget = Budget(
             min(float(os.getenv("AXIOM_TIME_CAP", "21600")), session.time_left() or 21600), cap
@@ -170,6 +170,7 @@ class Worker:
                 ".pdf",
                 ".docx",
                 ".json",
+                ".zip",
             }:
                 return await asyncio.to_thread(
                     summary, data, path, args.get("sheet", ""), args.get("page", 1)

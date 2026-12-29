@@ -135,7 +135,8 @@ TOOLS = [
     tool(
         "verify_file",
         "Reopen a saved file, check its format, mandatory strings, columns, unique IDs and critical SUM formulas. "
-        "formulas maps cell to range and independently expected numeric value.",
+        "formulas maps cell to range and independently expected numeric value. For ZIP, required gives "
+        "exact member names, members maps each path to its own file checks. Use exact_members for an exact set.",
         ["path"],
         path=S,
         required=SS,
@@ -144,6 +145,8 @@ TOOLS = [
         id_field=S,
         ids=SS,
         formulas=OBJ,
+        members=OBJ,
+        exact_members={"type": "boolean"},
         page=INTEGER,
     ),
     tool(
@@ -154,11 +157,14 @@ TOOLS = [
         "For labelled text or document pages use the exact field before ': value unit'. No authority guesses. "
         "Use variable names, arithmetic + - * / ** and explicit units. check is an optional distinct identity for the same result. "
         "Use rows of strings for CSV/TSV/XLSX or text for MD/TXT/JSON/DOCX, with {{variable}}, {{variable:2}} or {{variable:unit}}. "
-        "Unit 1 means dimensionless. All files need at least one reference. No formulas in spreadsheet cells.",
+        "Unit 1 means dimensionless. All files need at least one reference. No formulas in spreadsheet cells. "
+        "Optionally set archive to a ZIP destination and use relative member names as output paths. "
+        "In that case only the package will be written and all its members are reopened after each revision.",
         ["inputs", "calculations", "outputs"],
         inputs=array(INPUT),
         calculations=array(CALC),
         outputs=array(OUTPUT),
+        archive=S,
     ),
 ]
 APP_TOOLS = [
