@@ -251,11 +251,12 @@ class Form:
         return symbols(self.catalog, self.layout.columns, self.layout.record, ENTITY, ATTRIBUTE)
 
     def preview(self):
+        """Lead with the variables so formulas stay linked to future readings."""
         data = {}
         for name, key in self.symbols.items():
             entry = self.catalog[key]
             data[name] = {
-                "measurement": entry["value"] + " " + entry["unit"],
+                "unit": entry["unit"],
                 "field": entry["field"],
                 "selector": entry["match"],
                 "issues": entry["issues"],

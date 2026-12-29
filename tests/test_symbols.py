@@ -135,3 +135,17 @@ async def test_visible_example_omits_other_entities_and_never_fills_in_coefficie
     )
     assert "area" in desc["mass"]["description"] and "basis_weight" in desc["mass"]["description"]
     assert "300" not in str(desc) and "0.36" not in str(desc)
+
+
+@pytest.mark.asyncio
+async def test_symbol_view_keeps_units_evidence_and_access_to_source_values():
+    p, m, f = await ready()
+    view = f.preview()
+    width = view["symbols"]["width"]
+    assert width["unit"] == "m"
+    assert width["issues"] == ["C2"] and width["sources"] == ["/app/stock.csv"]
+    assert "0.04" not in str(view) and "300" not in str(view)
+    assert f.inputs[f.symbols["width"]]["value"] == "0.04"
+    assert f.inputs[f.symbols["basis_weight"]]["value"] == "300"
+    assert m.files["/app/stock.csv"] == await p.io.read("/app/stock.csv")
+    assert not m.promoted
