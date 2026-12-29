@@ -12,7 +12,7 @@ import taskbridge
 from ..control import Action, Budget, Exhausted, Scheduler
 from ..io import MAX_PROJECT, TaskIO
 from .registers import TABLES, discover, labelled_peer
-from .sources import ACTIVE, DRAFT, INTERMEDIATE, STALE, NoMatch, read_series, subject
+from .sources import ACTIVE, DRAFT, INTERMEDIATE, STALE, NoMatch, read_series, resolve, subject
 
 TEXT = frozenset({".txt", ".md", ".docx"})
 
@@ -117,10 +117,10 @@ class Reader:
             (
                 (loc, r)
                 for loc, r in sorted(explicit, key=lambda pair: pair[1].source.id)
-                if not loc.get("cell")
-                and (
-                    (loc.get("match") and PurePosixPath(r.source.path).suffix.lower() in TABLES)
-                    or (r.source.method == "labelled text" and any(subject(k) for k, _ in r.entity))
+                if (loc.get("match") and PurePosixPath(r.source.path).suffix.lower() in TABLES)
+                or (
+                    (r.source.method == "labelled text" or loc.get("cell"))
+                    and any(subject(k) for k, _ in r.entity)
                 )
             ),
             None,
@@ -129,7 +129,7 @@ class Reader:
             return readings, False
         locator, selected = anchor
         identified = any(subject(k) for k, _ in selected.entity)
-        if selected.source.method == "labelled text":
+        if selected.source.method == "labelled text" or locator.get("cell"):
             locator = {"match": dict(selected.entity), "field": selected.field}
         formats = TABLES | TEXT if identified else TABLES
         known = {r.source.path for r in readings}
@@ -207,4 +207,10 @@ class Reader:
             readings.extend(extra)
         elif extra:
             incomplete = True
+        if len(readings) > len(explicit) and any(loc.get("cell") for loc, _ in explicit):
+            # A hidden successor can invalidate a precise cell. It cannot
+            # silently retarget that address to a different record.
+            proof = resolve(readings, selected.unit).proven
+            if proof and set(proof).isdisjoint(r.source.id for _, r in explicit):
+                incomplete = True
         return readings, incomplete

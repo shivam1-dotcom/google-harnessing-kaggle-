@@ -54,8 +54,9 @@ class Register:
 
 def _metric(caption: str) -> str:
     # Unit changes are permitted, but both printed units will be checked by
-    # records_to_readings and resolve. Names and identifiers remain exact.
-    return re.sub(r"\s*(?:\[[^\]]+\]|\([^()]+\))\s*$", "", caption.strip()).strip()
+    # records_to_readings and resolve. Match the normalized Reading.field,
+    # including its case fold. Asset identifier values remain case sensitive.
+    return re.sub(r"\s*(?:\[[^\]]+\]|\([^()]+\))\s*$", "", caption.strip()).strip().casefold()
 
 
 def _json_tables(raw: bytes):

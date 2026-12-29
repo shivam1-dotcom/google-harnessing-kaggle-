@@ -123,6 +123,12 @@ async def audit_claim(
         printed = common_frame([actual], frame)
         if printed is None or (printed and frames and printed not in frames):
             return unknown("output frame mismatch")
+        # A number may agree while its printed issue explicitly disqualifies it.
+        # Keep unmarked, unique results valid. Do not treat the output as a
+        # second independent primary source or let it set the expected value.
+        issue = resolve([actual], unit_label, frame)
+        if issue.state != State.PASS:
+            return unknown("saved observation unresolved. " + issue.reason)
         value = exact_convert(actual.value, actual.unit, unit_label)
         dest = graph.put(
             Deliverable(

@@ -555,23 +555,15 @@ def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = No
                 ):
                     cache[cache_key] = records
         elif "cell" in location and ext == ".xlsx":
-            from openpyxl.utils.cell import coordinate_to_tuple
+            from .cells import AddressedSheet
 
             cache_key = ("cells", path, digest, sheet)
-            rows = cache.get(cache_key) if cache is not None else None
-            if rows is None:
-                rows = rows_from(raw, path, sheet)
+            grid = cache.get(cache_key) if cache is not None else None
+            if grid is None:
+                grid = AddressedSheet(rows_from(raw, path, sheet))
                 if cache is not None and len(cache) < 8:
-                    cache[cache_key] = rows
-
-            def at(address):
-                r, c = coordinate_to_tuple(address)
-                if r < 1 or c < 1:
-                    raise ValueError("invalid address")
-                return rows[r - 1][c - 1]
-
-            records = [{field: at(location["cell"]), "unit": at(location["unit_cell"])}]
-            selector, method = f"{sheet}!{location['cell']}", "worksheet"
+                    cache[cache_key] = grid
+            return grid.locate(location, path, digest)
         else:
             selector = sheet
             offset = location.get("header_row", 1)
