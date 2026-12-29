@@ -140,6 +140,50 @@ async def test_no_time_for_recovery_cannot_authorize_a_write(agent):
 
 
 @pytest.mark.asyncio
+async def test_session_commands_resume_only_after_last_physical_hold(agent):
+    calls = []
+
+    async def diagnostic(**kwargs):
+        calls.append(kwargs["command"])
+        return {"exit_code": 0}
+
+    agent.io.command = diagnostic
+    await agent.dispatch("bash", dict(command="before"))
+    bad = plan()
+    bad["outputs"].append(dict(path="notes.txt", text="Travel {{displacement}} m"))
+    with pytest.raises(ValueError):
+        await agent.dispatch("linked_outputs", bad)
+    agent.expand()
+    with pytest.raises(ValueError, match="linked_outputs"):
+        await agent.dispatch("bash", dict(command="during"))
+    await agent.dispatch("linked_outputs", plan(GOOD))
+    assert set(agent.method_holds.pending) == {"/app/notes.txt"}
+    with pytest.raises(ValueError, match="notes.txt"):
+        await agent.dispatch("bash", dict(command="partial"))
+    final = plan(GOOD)
+    final["outputs"][0]["path"] = "notes.txt"
+    await agent.dispatch("linked_outputs", final)
+    await agent.dispatch("bash", dict(command="after"))
+    assert calls == ["before", "after"]
+    assert not agent.method_holds.pending
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["C", "D", "E"])
+async def test_no_general_command_relay_during_method_hold(policy):
+    # The local evaluator handles pwd as a fixed observation without a shell.
+    steps = [
+        propose(),
+        [call("show_tools", {}, "expand")],
+        [call("bash", {"command": "pwd"}, "pending")],
+    ]
+    ev, seen, log = await review(steps, policy=policy)
+    assert len(seen) >= 3 and log["held_methods"] == 1
+    assert not any(f["type"] == "exec" and f.get("command") == "pwd" for f in ev.frames)
+    assert PATH not in ev.memory.files and not ev.memory.promoted
+
+
+@pytest.mark.asyncio
 async def test_failed_promotion_does_not_drop_a_hold(agent):
     await reject(agent)
     agent.session.files[PATH] = b"preserve"

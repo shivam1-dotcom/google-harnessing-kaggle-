@@ -78,7 +78,7 @@ These checks cover supported formats, roles and statements. A missing match can 
 
 For a linked computation, give each governing input an explicit primary locator and its printed unit. When a second identity refers to downstream terms, those terms must have an independent calculation route. Suppose a draft finds a beam load and uses two reactions to check it. If both reactions merely copy parts of that same draft answer, their sum cannot independently establish the load. The graph follows the alternative expressions back to their roots and rejects an unresolved cycle.
 
-When a single recognized physical relation fails before writing, the worker holds its affected paths if all governing inputs have readings and the relation needs no added assumption. A plain text edit or a renamed result cannot remove that requirement. An independently verified replacement can clear it. Other requested files remain available. A new file that passes only a structural test still needs evidence for its engineering content.
+When a single recognized physical relation fails before writing, the worker holds its affected paths if all governing inputs have readings and the relation needs no added assumption. A plain text edit or a renamed result cannot remove that requirement. Use `linked_outputs` to check and commit the corrected calculation. General commands resume once all such holds clear. Evidence readers and transactional writes for unrelated files stay available. A new file that passes only a structural test still needs evidence for its engineering content.
 
 | Evidence type | Additional check | Remaining limit |
 | --- | --- | --- |

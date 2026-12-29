@@ -786,6 +786,16 @@ class Worker:
         if name == "inventory":
             return await self.io.inventory()
         if name == "bash":
+            # A general task command can write a held output without going
+            # through save(). A textual check cannot bound the effects of a
+            # script. Keep the file tools and independent readers available.
+            if self.method_holds.pending:
+                path = min(self.method_holds.pending)
+                raise ValueError(
+                    f"Physical check pending for {path}. Use linked_outputs with the corrected "
+                    "calculation and its primary readings before running task commands. "
+                    "Use read_file or inventory for evidence and write_file for unrelated work."
+                )
             if self.conditional_publication or self.notice or self.existing:
                 raise ValueError(
                     "the unchanged-files condition requires verified, transactional file tools"
