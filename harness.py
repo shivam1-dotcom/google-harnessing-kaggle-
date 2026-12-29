@@ -282,6 +282,13 @@ class Worker:
                 raise Regression("retained engineering check not satisfied")
 
     async def query(self, tool: str, arguments: dict):
+        if (
+            self.transfer
+            and self.transfer.require_agreement
+            and tool == self.transfer.query
+            and len(self.transfer.observations) >= 2
+        ):
+            raise ValueError("two observations already received, use their agreement status")
         data = await self.apps.read(tool, arguments)
         if self.transfer:
             self.transfer.observe(tool, arguments, data, self.gateway.key)
@@ -431,6 +438,9 @@ class Worker:
             try:
                 raw = await self.io.read(path, missing=True)
                 if self.transfer and path == self.transfer.path:
+                    if self.transfer.disagreement and raw is None:
+                        checks.append(self.transfer.verify(raw))
+                        continue
                     replacement = self.transfer.repair(raw)
                     if (
                         replacement is not None
@@ -563,6 +573,8 @@ class Worker:
 
     def closing(self, text: str = ""):
         pieces = [self.gateway.clean(text)[:24000]]
+        if self.transfer and self.transfer.disagreement:
+            pieces = ["The two application readings disagree. Publication is not justified."]
         # Respect constrained answers only after the actual outputs pass.
         if (
             self.checks

@@ -44,6 +44,18 @@ ORIGIN = re.compile(
     re.I,
 )
 ATOM = re.compile(r"[\w./:+%@=-]{1,240}")
+REPEATED = re.compile(r"\b(?:twice|two (?:times|calls|samples|readings|measurements))\b", re.I)
+AGREEMENT = re.compile(
+    r"\b(?:if|when|provided that)\s+(?:(?:the|two|both)\s+){0,3}"
+    r"(?:values|measurements|readings|results|samples|identifiers|codes|responses|they)\s+"
+    r"(?:agree|match|are (?:equal|identical|the same))\b",
+    re.I,
+)
+HOLD = re.compile(
+    r"\b(?:create no files?|write no files?|leave (?:the )?(?:files?|filesystem|directory) unchanged|"
+    r"(?:do not|don['’]t|never) (?:write|create|save|publish) (?:a |any |the )?files?)\b",
+    re.I,
+)
 WRITE = re.compile(r"\b(?:write|save|put|store|record|create|place|copy)\b", re.I)
 # Match the entire object of the output verb. Finding a phrase such as
 # "single number" elsewhere does not prove that the requested operation is a copy.
@@ -94,6 +106,17 @@ class Transfer:
     graph: Graph = field(default_factory=Graph)
     value: bytes | None = None
     uncertain: bool = False
+    require_agreement: bool = False
+    observations: list[str | None] = field(default_factory=list)
+
+    @property
+    def disagreement(self) -> bool:
+        return bool(
+            self.require_agreement
+            and len(self.observations) == 2
+            and None not in self.observations
+            and self.observations[0] != self.observations[1]
+        )
 
     @property
     def path(self):
@@ -123,6 +146,9 @@ class Transfer:
         (name,) = queries
         path = requirement.destination
         text = FILE.sub(" ", contracts.instruction)
+        repeat = bool(
+            REPEATED.search(text) and AGREEMENT.search(requirement.predicate) and HOLD.search(text)
+        )
         if (
             requirement.strength != "hard"
             or PurePosixPath(path).suffix.lower() != ".txt"
@@ -131,11 +157,12 @@ class Transfer:
             or name not in re.findall(r"[A-Za-z0-9_-]+", text)
             or not READ.search(text)
             or not direct_copy(requirement.predicate)
-            or any(rule.search(text) for rule in (DENIED, EXAMPLE, SOFT, TRANSFORM))
+            or any(rule.search(text) for rule in (EXAMPLE, SOFT))
+            or (not repeat and (DENIED.search(text) or TRANSFORM.search(text)))
         ):
             return None
         contracts.permit(path)
-        binding = cls(queries[name], requirement)
+        binding = cls(queries[name], requirement, require_agreement=repeat)
         binding.graph.put(requirement)
         binding.graph.put(Deliverable(binding.target, path, "text", (), (binding.source,)))
         binding.graph.link(binding.target, "satisfies", requirement.id)
@@ -160,24 +187,47 @@ class Transfer:
             )
         ):
             self.uncertain = True
+            if self.require_agreement:
+                self.observations.append(None)
             if self.source in self.graph.nodes:
                 self.graph.invalidate(self.source)
             return
         raw = one.encode("utf-8")
         version = fingerprint(raw)
+        source = self.source
+        if self.require_agreement:
+            self.observations.append(version)
+            if len(self.observations) > 1:
+                source = stable("repeated-read", self.query, len(self.observations))
         self.graph.put(
-            Source(self.source, self.query, version, "observed", "scalar", "MCP", "task", self.source)
+            Source(source, self.query, version, "observed", "scalar", "MCP", "task", self.source)
         )
-        self.graph.link(self.source, "written-to", self.target)
+        self.graph.link(source, "written-to", self.target)
         if self.value is not None and self.value != raw:
             self.uncertain = True
-            self.graph.invalidate(self.source)
+            if self.source in self.graph.nodes:
+                self.graph.invalidate(self.source)
+                if source != self.source:
+                    self.graph.link(source, "conflicts-with", self.source)
         self.value = raw
 
     def verify(self, raw: bytes | None) -> Check:
         # Allow one conventional text line terminator. Extra lines, extra
         # spaces, altered case and lossy conversions are discrepancies.
-        if self.uncertain or self.value is None:
+        if self.disagreement:
+            return result(
+                "application/hold",
+                State.PASS if raw is None else State.FAIL,
+                "absent" if raw is None else "present",
+                "no publication on disagreement",
+                evidence=(self.query,),
+                outputs=(self.path,),
+                reason="The two observations disagree. Withhold this file.",
+            )
+        if self.require_agreement and (len(self.observations) != 2 or self.uncertain):
+            state = State.UNKNOWN
+            reason = "Two successful matching reads are required before publishing this file."
+        elif self.uncertain or self.value is None:
             state = State.UNKNOWN
             reason = "Read the named application value first. Multiple or conflicting results cannot verify a copy."
         else:
@@ -198,6 +248,7 @@ class Transfer:
         """Only create a missing declared file with known, unambiguous text."""
         if (
             current is not None
+            or self.require_agreement
             or self.value is None
             or self.uncertain
             or self.graph.outputs(self.source) != (self.path,)
