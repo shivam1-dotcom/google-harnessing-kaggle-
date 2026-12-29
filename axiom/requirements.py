@@ -42,6 +42,95 @@ def prohibited(prefix: str) -> bool:
     return bool(NEGATED.search(SEP.split(prefix)[-1]))
 
 
+# These three words are common nouns in engineering briefs. They are verbs
+# only in a directive and the source in "copy F to G" is never a destination.
+_DIRECTION = re.compile(r"\b(?:copy|store|record)\b", re.I)
+_LEAD = re.compile(
+    r"(?:^|[,;:]|\b(?:and|then|also|please|must|shall|should|may|optionally|"
+    r"ideally|never|avoid|not|don['’]t|required to|need to))\s*$",
+    re.I,
+)
+_DEST = re.compile(
+    r"\b(?:in|into|to|as|at|under)\s+(?:(?:a|the|new|output|text|named|file|called)\s+){0,5}$",
+    re.I,
+)
+_CONDITIONAL = re.compile(r"\b(?:if|unless|when|until|provided that|subject to)\b", re.I)
+_PEERS = re.compile(r"\s*(?:,|,?\s*(?:and|or|nor))\s*$", re.I)
+
+
+def directive(prefix: str):
+    # Keep clause matching local even when a source description is long.
+    latest = None
+    for m in _DIRECTION.finditer(prefix):
+        before = prefix[max(0, m.start() - 96) : m.start()]
+        if _LEAD.search(before) or re.search(r"\x00\s*to\s*$", before, re.I):
+            latest = m
+    return latest
+
+
+def directed_role(prefix: str, suffix: str, *, gated: bool) -> str:
+    """File tokens are replaced by NUL here. Keep a preceding input distinct."""
+    if (
+        not prohibited(prefix)
+        and re.search(
+            r"\b(?:the|an?) (?:archive|output|package|zip) (?:record|store|copy) (?:in|at|from)\s*$",
+            prefix,
+            re.I,
+        )
+        and re.match(r"\s+(?:is|was|refers?|contains?|has)\b", suffix, re.I)
+    ):
+        return "source"
+    action = directive(prefix)
+    if not action:
+        return ""
+    body = prefix[action.end() :]
+    if ACTION.search(body) or EXAMPLE.search(prefix):
+        return ""
+    name = action[0].lower()
+    before = prefix[: action.start()]
+    negative = prohibited(before)
+    parts = body.split("\x00")
+    while len(parts) > 1 and _PEERS.fullmatch(parts[-1]):
+        parts.pop()
+    clause = parts[-1]
+    if name == "copy" and (
+        re.fullmatch(r"\s*(?:the )?(?:(?:source |input )?file |contents? of )?\s*", clause, re.I)
+        or re.search(r"\b(?:of|from)\s+(?:the )?(?:file )?$", clause, re.I)
+    ):
+        return "source"
+    if len(parts) > 1 and not _DEST.fullmatch(clause.lstrip()):
+        # A subsequent clause about a second object is not another copy target.
+        return ""
+    if not _DEST.search(clause):
+        return ""
+    if re.search(r"\b(?:is|are|was|were|appears?|lies|located|stored|exists?)\b", clause, re.I):
+        return ""
+    if negative:
+        return "deny"
+    if re.match(r"\s+(?:is|was|were|are|has|have|contains?|refers?|means?|denotes?)\b", suffix, re.I):
+        return "source"
+    if (_CONDITIONAL.search(prefix) or _CONDITIONAL.search(suffix)) and not gated:
+        return "unresolved"
+    # A bare "record in" can direct an application action. Do not
+    # reinterpret it as a file request when no object was supplied.
+    if len(parts) == 1 and re.fullmatch(r"\s*(?:in|into|to|as|at|under)\s*", body, re.I):
+        return ""
+    return "target"
+
+
+def heading_role(words: str) -> str:
+    action = ACTION.search(words)
+    if action is None and re.search(r"\bfiles?\s*:\s*$", words, re.I):
+        action = directive(words)
+    if action:
+        if prohibited(words[: action.start()]):
+            return "deny"
+        if SOFT.search(words) or re.search(r"\boptional\b", words, re.I):
+            return "optional"
+        return "write"
+    return "read" if READ_ONLY.search(words) else ""
+
+
 DENY = re.compile(
     r"(?:^|/)(?:\.git|\.ssh|\.env(?:\..*)?|proc|sys|dev|etc|root|verifier|grader|evaluator|\.aws|\.config|logs)(?:/|$)",
     re.I,
@@ -209,8 +298,21 @@ class Contracts:
                 negative_list = bool(_BAN.search(line))
             # A name such as input.csv can otherwise turn a following output into a source.
             words = FILE.sub(lambda m: " " * len(m[0]), line)
+            marked = (
+                FILE.sub(lambda m: "\x00" + " " * (len(m[0]) - 1), line.replace("\x00", " "))
+                if _DIRECTION.search(words)
+                else ""
+            )
+            if (
+                not listed
+                and context == "optional"
+                and (ACTION.search(words) or directive(words) or READ_ONLY.search(words))
+            ):
+                context = ""
             if any(
-                not prohibited(words[: m.start()]) and not SOFT.search(words[: m.start()])
+                not prohibited(words[: m.start()])
+                and not SOFT.search(words[: m.start()])
+                and (m[0].lower() != "record in" or _LEAD.search(words[: m.start()]))
                 for m in APPLICATION.finditer(words)
             ):
                 result.apps.append(line[:400])
@@ -247,6 +349,28 @@ class Contracts:
                     continue
                 if EXAMPLE.search(prefix):
                     continue
+                role = (
+                    directed_role(
+                        marked[:start],
+                        words[FILE.match(line, start).end() :],
+                        gated=any(
+                            cond.path == path for group in result.conditions.values() for cond in group
+                        ),
+                    )
+                    if marked
+                    else ""
+                )
+                if role == "deny" or (context == "deny" and listed):
+                    result.denied.add(path)
+                    continue
+                if role == "unresolved":
+                    if path not in result.sources and path not in result.outputs:
+                        result.ambiguous.add(path)
+                    continue
+                if role == "source":
+                    last_read = start
+                if role == "target":
+                    last_write = start
                 if last_write != -1 and last_write > last_read and prohibited(prefix[:last_write]):
                     result.denied.add(path)
                     continue
@@ -256,10 +380,12 @@ class Contracts:
                     result.ambiguous.discard(path)
                 elif (
                     last_write > last_read
-                    or context == "write"
+                    or context in {"write", "optional"}
                     or path.startswith(workdir + "/output/")
                 ):
-                    result.declare(path, line[:500], soft=bool(SOFT.search(prefix)))
+                    result.declare(
+                        path, line[:500], soft=context == "optional" or bool(SOFT.search(prefix))
+                    )
                     if path.lower().endswith(".zip"):
                         potential_zip, zip_start = path, start + len(name)
                 elif path not in result.outputs and path not in result.sources:
@@ -267,7 +393,7 @@ class Contracts:
             if line.endswith(":"):
                 if potential_zip and MEMBER.search(words[zip_start:]):
                     package = potential_zip
-                context = "write" if ACTION.search(words) else "read" if READ_ONLY.search(words) else ""
+                context = heading_role(words)
             elif not listed:
                 context = ""
         # Explicit restrictions apply even if the file was first listed as
