@@ -20,7 +20,7 @@ from typing import Any
 from ..evidence import Quantity, Source, decimal_view, describe, exact_convert, number, stable, unit
 from ..jsondata import decode
 from . import Check, State, compare
-from .sheet_view import SheetVisibility, TablePosition
+from .sheet_view import ConcealedSheet, SheetVisibility, TablePosition
 
 ACTIVE = {"approved", "governing", "issued for construction", "current", "final", "ifc"}
 STALE = {"superseded", "obsolete", "withdrawn", "void", "cancelled", "replaced"}
@@ -117,7 +117,7 @@ def measurement_sheet(raw: bytes, name: str):
     with workbook(raw) as wb:
         ws = wb[name]
         if ws.sheet_state != "visible":
-            raise ValueError("hidden worksheets need explicit review")
+            raise ConcealedSheet("hidden worksheets need explicit review")
         rows = sheet_rows(ws)
         return rows, SheetVisibility.read(raw, ws._worksheet_path)
 
@@ -380,6 +380,67 @@ class RecordIndex:
         if len(hits) <= 16:
             self.last = columns, sought, hits
         return hits
+
+
+class SheetRecords:
+    """Values shared by two locator forms. Evidence and formula checks run on every lookup."""
+
+    def __init__(self, rows, visibility):
+        self.rows = rows
+        self.visibility = visibility
+        self.grid = None
+        self.header: int | None = None
+        self.table: RecordIndex | None = None
+
+    def addresses(self):
+        from .cells import AddressedSheet
+
+        if self.grid is None:
+            self.grid = AddressedSheet(self.rows, self.visibility)
+        return self.grid
+
+    def register(self, offset):
+        if self.header == offset and self.table is not None:
+            return self.table
+        if not 1 <= offset <= len(self.rows):
+            raise ValueError("invalid header row")
+        columns = tuple(range(1, len(self.rows[offset - 1]) + 1))
+        layout = TablePosition(self.visibility, offset, offset + 1, columns)
+        records = RecordIndex(table_records(self.rows[offset - 1 :]), layout=layout)
+        # Keep one named table. Alternate header positions must not multiply storage.
+        if self.table is None:
+            self.header, self.table = offset, records
+        return records
+
+
+class WorkbookRecords:
+    """One version of one file inside the caller's bounded, task-local read set."""
+
+    def __init__(self):
+        self.sheets: dict[str, SheetRecords] = {}
+        self.hidden: dict[str, str] = {}
+        self.cells = 0
+
+    def sheet(self, raw: bytes, name: str) -> SheetRecords:
+        if name in self.hidden:
+            raise ConcealedSheet(self.hidden[name])
+        if name in self.sheets:
+            return self.sheets[name]
+        room = len(self.sheets) + len(self.hidden) < 32
+        try:
+            rows, visibility = measurement_sheet(raw, name)
+        except ConcealedSheet as exc:
+            # Only a definitive sheet-wide rule is reusable. A parse error,
+            # changed digest or failure of one record must not block other reads.
+            if room:
+                self.hidden[name] = str(exc)
+            raise
+        parsed = SheetRecords(rows, visibility)
+        cells = len(rows) * max(1, len(rows[0]) if rows else 0)
+        if room and self.cells + cells <= MAX_CELLS:
+            self.sheets[name] = parsed
+            self.cells += cells
+        return parsed
 
 
 def records_to_readings(
@@ -649,39 +710,31 @@ def read_series(
                     and sum(len(r) if isinstance(r, dict) else 1 for r in values) <= MAX_CELLS
                 ):
                     cache[cache_key] = records
-        elif "cell" in location and ext == ".xlsx":
-            from .cells import AddressedSheet
-
-            cache_key = ("cells", path, digest, sheet)
-            grid = cache.get(cache_key) if cache is not None else None
-            if grid is None:
-                grid = AddressedSheet(*measurement_sheet(raw, sheet))
+        elif ext == ".xlsx":
+            cache_key = ("workbook", path, digest)
+            book = cache.get(cache_key) if cache is not None else None
+            if book is None:
+                book = WorkbookRecords()
                 if cache is not None and len(cache) < 8:
-                    cache[cache_key] = grid
-            return grid.locate(location, path, digest, saved_cell=saved_cell)
+                    cache[cache_key] = book
+            view = book.sheet(raw, sheet)
+            if "cell" in location:
+                return view.addresses().locate(location, path, digest, saved_cell=saved_cell)
+            records = view.register(location.get("header_row", 1))
+            selector, method = sheet, "worksheet"
         else:
             selector = sheet
             offset = location.get("header_row", 1)
             cache_key = ("table", path, digest, sheet, offset)
             records = cache.get(cache_key) if cache is not None else None
             if records is None:
-                if ext == ".xlsx":
-                    rows, visibility = measurement_sheet(raw, sheet)
-                else:
-                    rows, visibility = rows_from(raw, path, sheet), None
+                rows = rows_from(raw, path, sheet)
                 if not 1 <= offset <= len(rows):
                     raise ValueError("invalid header row")
-                positions = (
-                    TablePosition(
-                        visibility, offset, offset + 1, tuple(range(1, len(rows[offset - 1]) + 1))
-                    )
-                    if visibility
-                    else None
-                )
-                records = RecordIndex(table_records(rows[offset - 1 :]), layout=positions)
+                records = RecordIndex(table_records(rows[offset - 1 :]))
                 if cache is not None and len(cache) < 8:
                     cache[cache_key] = records
-            method = "worksheet" if ext == ".xlsx" else "delimited"
+            method = "delimited"
         return records_to_readings(
             records,
             path=path,

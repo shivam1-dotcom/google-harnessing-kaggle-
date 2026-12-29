@@ -15,6 +15,10 @@ from zipfile import ZipFile
 from defusedxml.ElementTree import iterparse
 
 
+class ConcealedSheet(ValueError):
+    """The package itself rules out every reading from this sheet."""
+
+
 def _zero(value):
     if value is None:
         return False
@@ -50,7 +54,7 @@ class SheetVisibility:
                         or _zero(item.get("defaultRowHeight"))
                         or _zero(item.get("defaultColWidth"))
                     ):
-                        raise ValueError("worksheet defaults conceal cells")
+                        raise ConcealedSheet("worksheet defaults conceal cells")
                 elif tag == "row":
                     row = int(item.get("r", number + 1))
                     if row <= number or row > 1048576:
