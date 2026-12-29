@@ -7,6 +7,7 @@ import base64
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 from .checks import Check, State, result
@@ -61,40 +62,51 @@ async def isolated(name: str, path: str, raw: bytes, options: dict, seconds: flo
             "TEMP",
             "TMP",
             "TMPDIR",
-            "HOME",
             "PATH",
-            "USERPROFILE",
             "LANG",
             "LC_ALL",
         }
     }
     env.update(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-I",
-        "-B",
-        "-c",
-        PROGRAM,
-        str(ROOT),
-        cwd=str(ROOT),
-        env=env,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-    )
-    try:
-        async with asyncio.timeout(seconds):
-            data, _ = await proc.communicate(header + b"\n" + raw)
-        if proc.returncode or len(data) > 20_000_000:
-            raise ValueError("parser failed or hit limit")
-        return json.loads(data)
-    finally:
-        if proc.returncode is None:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-            await proc.wait()
+    # Libraries may call Path.home() even to read an in-memory file. The
+    # isolated worker need not have a profile. Do not read or leave behind
+    # any task- or user-specific native parser configuration.
+    with tempfile.TemporaryDirectory(prefix="axiom-parser-") as scratch:
+        env.update(
+            HOME=scratch,
+            USERPROFILE=scratch,
+            XDG_CACHE_HOME=scratch,
+            XDG_CONFIG_HOME=scratch,
+            TMPDIR=scratch,
+            TEMP=scratch,
+            TMP=scratch,
+        )
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            PROGRAM,
+            str(ROOT),
+            cwd=str(ROOT),
+            env=env,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            async with asyncio.timeout(seconds):
+                data, _ = await proc.communicate(header + b"\n" + raw)
+            if proc.returncode or len(data) > 20_000_000:
+                raise ValueError("parser failed or hit limit")
+            return json.loads(data)
+        finally:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                await proc.wait()
 
 
 async def cad(path: str, raw: bytes, **options) -> tuple[dict, list[Check]]:

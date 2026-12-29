@@ -137,7 +137,9 @@ TOOLS = [
         "Inspect saved IFC or DXF geometry, length scale, classes and placements. "
         "Bounded meshes are a sample. Bounding boxes by themselves cannot prove clashes. "
         "For IFC, optional clearances checks upright rectangular extrusions in one frame. "
-        "Give two element GUIDs and the required minimum in metres for each pair.",
+        "Give two element GUIDs and the required minimum in metres for each pair. "
+        "For DXF, setbacks checks containment and minimum edge distance for closed, straight, "
+        "coplanar LWPOLYLINE handles. Use boundary and footprint in that order.",
         ["path"],
         path=S,
         schema=S,
@@ -148,6 +150,14 @@ TOOLS = [
                 ["first", "second", "minimum_m"],
                 first=S,
                 second=S,
+                minimum_m={"type": "number"},
+            )
+        ),
+        setbacks=array(
+            obj(
+                ["boundary", "footprint", "minimum_m"],
+                boundary=S,
+                footprint=S,
                 minimum_m={"type": "number"},
             )
         ),

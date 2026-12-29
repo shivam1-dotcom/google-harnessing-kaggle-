@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 from time import perf_counter
 
 from . import Check, State, compare, result
+from . import setbacks as site
 from .solids import evaluate, extract, selection
 from .sources import MAX_BYTES
 
@@ -170,7 +171,8 @@ def _dxf(data: bytes):
     import ezdxf.bbox
     from ezdxf import units
 
-    doc = ezdxf.read(io.StringIO(data.decode("utf-8-sig")))
+    text = data.decode("utf-8-sig")
+    doc = ezdxf.read(io.StringIO(text))
     msp = doc.modelspace()
     if len(msp) > 30000:
         raise ValueError("excessive model space")
@@ -180,14 +182,27 @@ def _dxf(data: bytes):
     area = None
     if box.has_data and scale:
         area = [[v * scale for v in xyz] for xyz in (box.extmin, box.extmax)]
-    return {
-        "schema": doc.dxfversion,
-        "products": len(msp),
-        "classes": dict(Counter(e.dxftype() for e in msp)),
-        "length_scale_m": scale,
-        "extents_m": area,
-        "layers": [layer.dxf.name for layer in doc.layers][:80],
-    }
+    outlines = []
+    for e in msp:
+        if e.dxftype() == "LWPOLYLINE":
+            outlines.append(
+                dict(handle=e.dxf.handle, layer=e.dxf.layer, vertices=len(e), closed=e.closed)
+            )
+            if len(outlines) >= 32:
+                break
+    return (
+        {
+            "schema": doc.dxfversion,
+            "products": len(msp),
+            "classes": dict(Counter(e.dxftype() for e in msp)),
+            "length_scale_m": scale,
+            "extents_m": area,
+            "layers": [layer.dxf.name for layer in doc.layers][:80],
+            "outline_sample": outlines,
+        },
+        doc,
+        text,
+    )
 
 
 def model_report(
@@ -198,6 +213,7 @@ def model_report(
     classes: tuple[str, ...] = (),
     require_mesh: bool = False,
     clearances: list[dict] | None = None,
+    setbacks: list[dict] | None = None,
 ) -> tuple[dict, list[Check]]:
     start = perf_counter()
     k = "cad/" + path
@@ -207,18 +223,33 @@ def model_report(
     ext = PurePosixPath(path).suffix.lower()
     if ext not in {".ifc", ".dxf"}:
         return {}, [
-            result(k, State.NA if clearances is None else State.UNKNOWN, ext, "IFC or DXF", **meta)
+            result(
+                k,
+                State.NA
+                if clearances is None and setbacks is None and not require_mesh
+                else State.UNKNOWN,
+                ext,
+                "IFC or DXF",
+                **meta,
+            )
         ]
     try:
         pairs = selection(clearances)
     except ValueError as exc:
         return {}, [result(k + "/clearance", State.UNKNOWN, str(exc), "valid pairs", **meta)]
     try:
+        footprints = site.selection(setbacks)
+        if footprints and ext != ".dxf":
+            raise ValueError("setbacks require model-space DXF outlines")
+    except ValueError as exc:
+        return {}, [result(k + "/setback", State.UNKNOWN, str(exc), "valid DXF outlines", **meta)]
+    try:
         requested = {guid for pair in pairs for guid in (pair.first, pair.second)}
         if ext == ".ifc":
             data, solids = _ifc(raw, requested=requested)
         else:
-            data, solids = _dxf(raw), {}
+            data, drawing, text = _dxf(raw)
+            solids = {}
     except ImportError:
         return {}, [result(k, State.UNKNOWN, "parser unavailable", ext, **meta)]
     except Exception as exc:
@@ -275,10 +306,17 @@ def model_report(
                     **meta,
                 )
             )
-    elif data["extents_m"] is None:
-        checks.append(
-            result(k + "/extents", State.UNKNOWN, "no resolved extents", "world coordinates", **meta)
-        )
+    else:
+        if data["extents_m"] is None:
+            checks.append(
+                result(
+                    k + "/extents", State.UNKNOWN, "no resolved extents", "world coordinates", **meta
+                )
+            )
+        if require_mesh:
+            checks.append(result(k + "/mesh", State.UNKNOWN, "DXF extents", "confirmed mesh", **meta))
+        if footprints:
+            checks.extend(site.evaluate(path, text, drawing, footprints, start))
     if pairs:
         data["confirmed_prisms"] = sorted(solids)
         checks.extend(evaluate(path, pairs, solids, start))
