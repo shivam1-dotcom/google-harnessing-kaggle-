@@ -8,6 +8,7 @@ from time import perf_counter
 
 import taskbridge
 
+from ..control import Budget
 from ..evidence import (
     Calculation,
     Deliverable,
@@ -23,7 +24,7 @@ from ..evidence import (
 )
 from ..io import TaskIO
 from . import Check, State, compare, result
-from .reading import Reader
+from .reading import Reader, primary_path
 from .sources import read_primary, resolve
 
 
@@ -41,6 +42,8 @@ async def audit_claim(
     unit_label: str,
     tolerance: float = 0,
     frame: str = "",
+    *,
+    budget: Budget | None = None,
 ) -> ClaimAudit:
     """No draft value enters the source parser. Read the saved output last."""
     start = perf_counter()
@@ -61,10 +64,15 @@ async def audit_claim(
         facts = {}
         evidence = []
         lineages = set()
-        reader = Reader(io, output=path)
+        if any(not 1 <= len(field["sources"]) <= 12 for field in inputs):
+            return unknown("ambiguous IDs or sources")
+        required = frozenset(
+            primary_path(io, loc["path"], path) for field in inputs for loc in field["sources"]
+        )
+        reader = Reader(io, budget, output=path, required_paths=required)
         for field in inputs:
             name = key_name(field["key"])
-            if name in facts or not 1 <= len(field["sources"]) <= 12:
+            if name in facts:
                 return unknown("ambiguous IDs or sources")
             readings, incomplete = await reader.gather(field["sources"], (path,))
             for reading in readings:

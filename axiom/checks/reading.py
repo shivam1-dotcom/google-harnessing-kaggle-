@@ -40,13 +40,47 @@ class Reader:
     parsed: dict[tuple, list] = field(default_factory=dict)
     required_paths: frozenset[str] = frozenset()
 
+    async def _peers(self, paths, locator, selected, *, optional: bool):
+        """Scan one complete group. Partial evidence cannot establish precedence."""
+        found = []
+        incomplete = False
+        for path in paths:
+            if optional and self.budget and self.budget.left <= self.budget.reserve:
+                return [], True
+            try:
+                path = primary_path(self.io, path, self.output)
+                raw = await self.block(path)
+                if PurePosixPath(path).suffix.lower() in TEXT:
+                    options = await asyncio.to_thread(labelled_peer, raw, path, selected)
+                else:
+                    options = await asyncio.to_thread(discover, raw, path, locator, cache=self.parsed)
+            except (taskbridge.Cancelled, Exhausted):
+                raise
+            except NoMatch:
+                continue
+            except Exception:
+                # A duplicate, parse failure or truncated read is not proof
+                # that no competing revision exists in that file.
+                incomplete = True
+                continue
+            found.extend(r for r in options if r.source.status not in (STALE - INTERMEDIATE) | DRAFT)
+            if len(found) > 64:
+                return [], True
+        return found, incomplete
+
     async def block(self, path):
         if path in self.failed:
             raise ValueError("unreadable or oversized evidence")
         if self.budget and self.budget.left < min(1.0, self.budget.seconds * 0.1):
             raise Exhausted("primary check incomplete")
         if path not in self.blocks:
-            raw = await self.io.read(path)
+            try:
+                raw = await self.io.read(path)
+            except (taskbridge.TaskError, ValueError, OSError):
+                # Keep a consistent read set for this audit. A separate
+                # recheck starts from an empty cache and may retry.
+                self.failed.add(path)
+                raise
             if sum(map(len, self.blocks.values())) + len(raw) > MAX_PROJECT:
                 self.failed.add(path)
                 raise ValueError("source budget")
@@ -99,7 +133,7 @@ class Reader:
         known = {r.source.path for r in readings}
         candidates = sorted(
             path
-            for path in self.io.contracts.sources - known
+            for path in (self.io.contracts.sources | self.required_paths) - known
             if PurePosixPath(path).suffix.lower() in formats
             and path != self.output
             and path not in self.io.contracts.outputs
@@ -107,53 +141,44 @@ class Reader:
         )
         if not candidates:
             return readings, False
-        if len(candidates) > 8:
-            # Do not select an order-dependent subset and declare it authoritative.
-            return readings, True
-        pending = []
+        # The indivisible decision is whether this *measurement* has any
+        # competing issue in the named files. Budget the whole search, not
+        # the first few names. Already committed reads never use a slot for
+        # discretionary discovery, even when the other input comes later.
         stale = all(r.source.status in STALE for r in readings)
+        required, optional = [], []
         for path in candidates:
-            pending.append(
-                Action(
-                    path,
-                    "revision-links",
-                    outputs,
-                    Action.risk(stale, False, 0.9, 0.5),
-                    1 if outputs else 0.5,
-                    0.15 if path not in self.blocks else 0.02,
-                    # Another quantity can require this same file later in
-                    # the audit. Its single read must not depend on order.
-                    mandatory=stale or path in self.blocks or path in self.required_paths,
-                )
-            )
+            if stale or path in self.blocks or path in self.required_paths:
+                required.append(path)
+            else:
+                optional.append(path)
         extra = []
-        while pending:
+        for paths, mandatory in ((required, True), (optional, False)):
+            if not paths:
+                continue
             seconds = self.budget.left - self.budget.reserve if self.budget else 60
             remaining = self.budget.token_cap - self.budget.spent if self.budget else 1
-            check = self.schedule.choose(pending, seconds, remaining)
-            if check is None:
+            estimate = sum(0.02 if path in self.blocks else 0.15 for path in paths)
+            check = Action(
+                f"{selected.source.id}/{len(paths)}",
+                "revision-required" if mandatory else "revision-links",
+                outputs,
+                Action.risk(stale, False, 0.9, 0.5),
+                1 if outputs else 0.5,
+                estimate,
+                mandatory=mandatory,
+            )
+            if (not mandatory and estimate > seconds) or not self.schedule.choose(
+                [check], seconds, remaining
+            ):
                 return readings, True
-            pending.remove(check)
             start = perf_counter()
             try:
-                path = primary_path(self.io, check.key, self.output)
-                raw = await self.block(path)
-                if PurePosixPath(path).suffix.lower() in TEXT:
-                    options = await asyncio.to_thread(labelled_peer, raw, path, selected)
-                else:
-                    options = await asyncio.to_thread(discover, raw, path, locator, cache=self.parsed)
-            except (taskbridge.Cancelled, Exhausted):
-                raise
-            except NoMatch:
-                continue
-            except Exception:
-                # A duplicate record, parse failure or truncated read cannot
-                # be treated as proof that no conflicting successor exists.
-                incomplete = True
-                continue
+                options, partial = await self._peers(paths, locator, selected, optional=not mandatory)
             finally:
                 self.schedule.observe(check, perf_counter() - start)
-            extra.extend(r for r in options if r.source.status not in (STALE - INTERMEDIATE) | DRAFT)
+            incomplete |= partial
+            extra.extend(options)
             if len(extra) + len(readings) > 64:
                 return readings, True
         # Reach a fixed point before choosing. A later file may link via a

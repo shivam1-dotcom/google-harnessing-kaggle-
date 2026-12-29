@@ -277,7 +277,7 @@ class Worker:
         ident = stable("review", name, args)
         report = {}
         if name == "verify_claim":
-            outcome = await audit_claim(reader, **args)
+            outcome = await audit_claim(reader, budget=self.budget, **args)
             if view is None:
                 self.claims[ident] = outcome
             checks = [outcome.check]
