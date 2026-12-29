@@ -26,6 +26,8 @@ TRANSFORM = re.compile(
     r"capitaliz\w*|uppercase|lowercase|revers\w*|reformat\w*|translat\w*|convert\w*|round\w*|"
     r"extract\w*|first|last|hash\w*|prefix\w*|suffix\w*|encod\w*|decod\w*|append\w*|"
     r"calculat\w*|comput\w*|derive\w*|multipl\w*|divid\w*|minus|plus|redact\w*|truncat\w*|"
+    r"twice|half|doubl\w*|tripl\w*|scaled?|times|add\w*|subtract\w*|square\w*|reciprocal|"
+    r"absolute|average\w*|sum|product|total|difference|percent\w*|offset|normalized?|"
     r"substitut\w*|replac\w*|mask\w*|compare\w*|format\w*|concatenat\w*)\b",
     re.I,
 )
@@ -42,6 +44,43 @@ ORIGIN = re.compile(
     re.I,
 )
 ATOM = re.compile(r"[\w./:+%@=-]{1,240}")
+WRITE = re.compile(r"\b(?:write|save|put|store|record|create|place|copy)\b", re.I)
+# Match the entire object of the output verb. Finding a phrase such as
+# "single number" elsewhere does not prove that the requested operation is a copy.
+SUBJECT = re.compile(
+    r"(?:(?:just|only|exactly) )?(?:(?:the|a|one) )?"
+    r"(?:(?:single|only|entire|raw|exact) )?(?:(?:returned|retrieved|observed|tool) )?"
+    r"(?:value|identifier|code|word|text|number|token|result|response|reading|output|line)"
+    r"(?: (?:the |this )?(?:tool|app|service) returns)?"
+    r"(?: (?:verbatim|as[- ]is|unchanged|unmodified))?",
+    re.I,
+)
+CONTENT = re.compile(
+    r"(?:(?:a |the )?(?:text )?file (?:named |called )?)?@"
+    r"(?: in the (?:current )?working directory(?: \(/[\w/.-]+\))?)?"
+    r"(?: whose (?:entire )?contents? (?:is|are)| containing| with) (.+)",
+    re.I,
+)
+
+
+def direct_copy(predicate: str) -> bool:
+    """Require one complete, affirmative write clause and an exact scalar subject."""
+    if len(predicate) >= 500 or len(FILE.findall(predicate)) != 1 or "@" in predicate:
+        return False
+    text = FILE.sub("@", predicate).replace(chr(96), "")
+    verbs = list(WRITE.finditer(text))
+    if len(verbs) != 1:
+        return False
+    request = " ".join(text[verbs[0].end() :].strip().rstrip(".!").split())
+    clause = CONTENT.fullmatch(request)
+    if clause:
+        subject = clause[1]
+    else:
+        target = re.fullmatch(r"(.+) (?:to|into|in|at|as) (?:the file )?@", request, re.I)
+        if not target:
+            return False
+        subject = target[1]
+    return bool(SUBJECT.fullmatch(subject) and COPY.search(subject) and ORIGIN.search(subject))
 
 
 def fingerprint(data: bytes) -> str:
@@ -83,7 +122,6 @@ class Transfer:
         (name,) = queries
         path = requirement.destination
         text = FILE.sub(" ", contracts.instruction)
-        specific = FILE.sub(" ", requirement.predicate)
         if (
             requirement.strength != "hard"
             or PurePosixPath(path).suffix.lower() != ".txt"
@@ -91,8 +129,7 @@ class Transfer:
             or not path.startswith(contracts.workdir.rstrip("/") + "/")
             or name not in re.findall(r"[A-Za-z0-9_-]+", text)
             or not READ.search(text)
-            or not COPY.search(specific)
-            or not ORIGIN.search(specific)
+            or not direct_copy(requirement.predicate)
             or any(rule.search(text) for rule in (DENIED, EXAMPLE, SOFT, TRANSFORM))
         ):
             return None

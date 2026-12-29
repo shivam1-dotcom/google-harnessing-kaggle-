@@ -22,6 +22,18 @@ MUTATE = re.compile(
     re.I,
 )
 RETRIEVAL = re.compile(r"^(?:returns?|retrieves?|lists?|fetches|shows?|reads?)\s", re.I)
+PROHIBITED = re.compile(
+    r"\b(?:never|do not|don['’]t|must not|shall not|avoid|without)\s+"
+    r"(?:call(?:ing)?|invok(?:e|ing)|us(?:e|ing)|query(?:ing)?|read(?:ing)?|access(?:ing)?)\s+"
+    r"(?:(?:the|an?|named|tool|application|MCP|function|endpoint)\s+){0,5}"
+    r"[\x60'\"]?([\w-]+(?:/[\w-]+)?)(?![\w/-])",
+    re.I,
+)
+
+
+def forbidden_tools(text: str) -> set[str]:
+    """Honor explicit named prohibitions on every application call path."""
+    return {m[1].casefold() for m in PROHIBITED.finditer(text)}
 
 
 @dataclass
@@ -130,6 +142,10 @@ class Applications:
         self.failures = []
         self.actions: dict[str, Pending] = {}
         self.reads: set[str] = set()
+        self.denied = forbidden_tools(getattr(session, "instruction", ""))
+
+    def allowed(self, key: str) -> bool:
+        return key.casefold() not in self.denied and key.partition("/")[2].casefold() not in self.denied
 
     async def start(self):
         async def setup(spec):
@@ -167,6 +183,8 @@ class Applications:
         words = set(re.findall("[a-z0-9]+", query.lower()))
         ranked = []
         for k, t in self.catalog.items():
+            if not self.allowed(k):
+                continue
             score = sum(
                 3 if w in k.lower() else 1 if w in t["description"].lower() else 0 for w in words
             )
@@ -221,6 +239,7 @@ class Applications:
         the server. Execution still uses read(), including its schema and action
         checks. Do not put server-provided prose in the function definitions.
         """
+        self.denied.update(forbidden_tools(instruction))
         names = Counter(item["name"].casefold() for item in self.catalog.values())
         occupied = {name.casefold() for name in reserved}
         tokens = set(re.findall(r"[A-Za-z0-9_-]+", instruction))
@@ -231,6 +250,7 @@ class Applications:
             folded = name.casefold()
             if (
                 name not in tokens
+                or not self.allowed(key)
                 or names[folded] != 1
                 or folded in occupied
                 or folded.startswith("mcp_")
@@ -256,6 +276,8 @@ class Applications:
         return result
 
     async def _raw(self, key: str, arguments: dict) -> dict:
+        if not self.allowed(key):
+            raise ValueError("task prohibits this application tool")
         if key not in self.catalog or not isinstance(arguments, dict):
             raise ValueError("unknown tool or arguments")
         server, _, name = key.partition("/")
@@ -291,6 +313,8 @@ class Applications:
         return {"data": data, "text": content}
 
     async def read(self, tool: str, arguments: dict) -> dict:
+        if not self.allowed(tool):
+            raise ValueError("task prohibits this application tool")
         if tool not in self.catalog or not self.is_read(tool):
             raise ValueError("select a read tool, mutations require preview")
         schema = self.catalog[tool].get("inputSchema", {})
@@ -315,6 +339,8 @@ class Applications:
         return data
 
     async def preview(self, tool: str, arguments: dict, readback: dict, target: str) -> dict:
+        if not self.allowed(tool) or not self.allowed(readback.get("tool", "")):
+            raise ValueError("task prohibits this application tool")
         if tool not in self.catalog or self.is_read(tool) or not target.strip():
             raise ValueError("mutation and specific target required")
         server, _, name = tool.partition("/")
