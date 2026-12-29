@@ -30,22 +30,41 @@ def arguments():
         ("ingest", "Import a real generation trial into the private ledger"),
         ("compare", "Compare two predeclared sets of recorded generation trials"),
         ("report", "Regenerate aggregate development coverage, summary and table"),
+        ("figures", "Draw the gallery from official aggregates or show missing coverage"),
         ("release-check", "Audit committed blobs, provenance and recorded kit stages"),
     ]:
         p = cmds.add_parser(name, help=description)
-        if name in {"doctor", "contract", "pilot", "ingest", "report", "compare", "release-check"}:
+        if name in {
+            "doctor",
+            "contract",
+            "pilot",
+            "ingest",
+            "report",
+            "compare",
+            "release-check",
+            "figures",
+        }:
             p.add_argument("--kit", type=Path, default=audit.DEFAULT_KIT)
-        if name in {"ingest", "compare", "report", "release-check"}:
+        if name in {"ingest", "compare", "report", "release-check", "figures"}:
             p.add_argument("--ledger", type=Path, default=WORK / "experiments.jsonl")
         if name == "doctor":
             p.add_argument("--offline", action="store_true")
         if name in {"test", "synthetic"}:
             p.add_argument("--junit", type=Path)
-        if name in {"experiment", "stress", "pilot", "report", "compare", "demo", "transfer"}:
+        if name in {
+            "experiment",
+            "stress",
+            "pilot",
+            "report",
+            "compare",
+            "demo",
+            "transfer",
+            "figures",
+        }:
             p.add_argument(
                 "--output",
                 type=Path,
-                required=name in {"experiment", "stress", "demo", "transfer"},
+                required=name in {"experiment", "stress", "demo", "transfer", "figures"},
                 default=WORK / "report" if name == "report" else None,
             )
         if name == "experiment":
@@ -74,7 +93,7 @@ def arguments():
         if name == "release-check":
             p.add_argument("--source-only", action="store_true")
             p.add_argument("--check", type=Path, help="private kit check.json")
-        if name in {"report", "release-check"}:
+        if name in {"report", "release-check", "figures"}:
             p.add_argument("--runs", nargs="+", default=[])
     return top.parse_args()
 
@@ -144,8 +163,13 @@ def execute(args):
         else:
             print_json(diff)
         return 0
-    if cmd == "report":
+    if cmd in {"report", "figures"}:
         data = report.aggregates(audit.roster(args.kit), rows, args.runs)
+        if cmd == "figures":
+            from .figures import gallery
+
+            print_json(gallery(args.output, data))
+            return 0
         report.write(args.output, data)
         print(report.table(data))
         return 0

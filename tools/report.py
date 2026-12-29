@@ -204,12 +204,61 @@ def table(data):
             "",
             "Worker cost basis · " + ", ".join(run["cost_basis"]),
         ]
+        stats = run["metrics"]
+        lines += [
+            "",
+            f"Measured zeros {run['zero_scores']} · Full credit {run['full_credit']} · Partial credit {run['partial_credit']}",
+            f"Attempted without usable export {run['attempted'] - run['usable_exports']}. An export gap alone cannot diagnose its cause.",
+            f"Median time to first verified file {display(stats['first_valid_s']['median'])} s across {stats['first_valid_s']['known']} observations.",
+            "",
+            "| Observed event | Affected tasks | Known | Fraction of known |",
+            "|---|---:|---:|---:|",
+        ]
+        for key in (
+            "check_failures",
+            "unknown_checks",
+            "repair_count",
+            "rollback_count",
+            "truncations",
+            "timeouts",
+        ):
+            s = stats[key]
+            lines.append(
+                f"| {key.replace('_', ' ')} | {display(s['affected_attempts'])} | {s['known']} | {display(s['rate_observed'])} |"
+            )
     for comparison in data["control_comparisons"]:
         lines += ["", f"## {comparison['right']} minus {comparison['left']}", ""]
         for k in ("inclusive", "both_measured"):
             p = comparison[k]
+            interval = p["interval"]
+            ci = (
+                f"95% paired bootstrap [{display(interval['low'])}, {display(interval['high'])}]."
+                if interval
+                else "Exploratory, fewer than ten matched tasks."
+            )
             lines.append(
-                f"- {k.replace('_', ' ')} · n = {p['n']}, mean {display(p['mean'])}, median {display(p['median'])}, W/T/L {p['wins']}/{p['ties']}/{p['losses']}."
+                f"- {k.replace('_', ' ')} · n = {p['n']}, mean {display(p['mean'])}, median {display(p['median'])}, W/T/L {p['wins']}/{p['ties']}/{p['losses']}. {ci}"
+            )
+        lines += [
+            "",
+            f"Lost exports {comparison['lost_exports']}. Configuration differences include {', '.join(comparison['differences']) or 'none'}.",
+            "",
+            "| Paired quantity | Known pairs | Mean change |",
+            "|---|---:|---:|",
+        ]
+        for key in (
+            "estimated_worker_usd",
+            "judge_usd",
+            "tokens",
+            "requests",
+            "wall_s",
+            "first_valid_s",
+            "tool_calls",
+            "rollback_count",
+        ):
+            metric = comparison["metrics"][key]
+            lines.append(
+                f"| {key.replace('_', ' ')} | {metric['n']} | {display(metric['mean_delta'])} |"
             )
     return "\n".join(lines) + "\n"
 

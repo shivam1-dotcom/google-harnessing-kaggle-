@@ -20,6 +20,10 @@ METRICS = (
     "repair_count",
     "rollback_count",
     "check_failures",
+    "unknown_checks",
+    "truncations",
+    "timeouts",
+    "missing_usage_bound",
 )
 FAILURES = (
     "input/revision",
@@ -125,6 +129,19 @@ def summarize(population, rows):
             "median": median(known) if known else None,
             "total": math.fsum(known) if known and len(known) == len(values) else None,
         }
+        if m in {
+            "repair_count",
+            "check_failures",
+            "rollback_count",
+            "truncations",
+            "timeouts",
+            "unknown_checks",
+        }:
+            events = sum(n > 0 for n in known)
+            output["metrics"][m].update(
+                affected_attempts=events if known else None,
+                rate_observed=events / len(known) if known else None,
+            )
     output["verified_regrades"] = sum(bool(r.get("regraded")) for r in rows)
     return output
 
