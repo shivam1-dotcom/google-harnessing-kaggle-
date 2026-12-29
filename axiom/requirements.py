@@ -34,7 +34,7 @@ MEMBER = re.compile(
     r"\b(?:containing|contains|that includes?|including|with (?:the following )?(?:files|members))\b",
     re.I,
 )
-SEP = re.compile(r"(?:,|\b(?:then|but|instead|separately)\b)", re.I)
+SEP = re.compile(r"(?:[,;]|\b(?:then|but|instead|separately)\b)", re.I)
 
 
 def prohibited(prefix: str) -> bool:
@@ -68,6 +68,52 @@ def destination(path: str, workdir: str = "/app") -> str:
 
 def extract_paths(line: str) -> list[tuple[int, str]]:
     return [(m.start(), next(x for x in m.groups() if x is not None)) for m in FILE.finditer(line)]
+
+
+# Bind a prohibition to a *named object*. A negation somewhere else in the
+# sentence, notably a no-edit clause, is not a reason to discard a primary.
+_ACCESS = (
+    r"(?:read(?:ing)?|open(?:ing)?|access(?:ing)?|inspect(?:ing)?|consult(?:ing)?|"
+    r"refer(?:ring)?\s+to|us(?:e|ing)|load(?:ing)?|examin(?:e|ing)|retriev(?:e|ing))"
+)
+_OP = rf"(?:{_ACCESS}|modify|overwrite|edit|change|delete|copy)"
+_THEN = r"(?:\s*,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+)"
+_BAN = re.compile(
+    rf"(?:{NEGATED.pattern}|\bmay not\b|\bforbidden to\b)\s+(?:ever\s+)?"
+    + rf"(?:(?:{_OP}){_THEN}){{0,3}}{_ACCESS}(?:{_THEN}{_OP}){{0,3}}\b"
+    + r"(?:(?:\s+(?:any|the|these|following|original|supplied|provided|named|source|input|"
+    r"files?|documents?|data|contents?|measurements?|values?|readings?|figures?|records?|"
+    r"from|in|of|either))\b){0,8}\s*(?::\s*)?$",
+    re.I,
+)
+_PASSIVE_BAN = re.compile(
+    r"\s+(?:(?:must|shall|may|should)\s+not|must\s+never)\s+be\s+"
+    r"(?:read|opened|accessed|inspected|consulted|used|loaded|examined)\b",
+    re.I,
+)
+_CONTINUATION = re.compile(r"\s*(?:,|(?:,\s*)?(?:and|or|nor)|&)\s*(?:(?:the|file)\s+){0,2}", re.I)
+
+
+def excluded_files(line: str, workdir: str, inherited: bool) -> set[str]:
+    """Honor direct exclusions and coordinated lists, even after a positive mention."""
+    result = set()
+    previous = 0
+    blocked = False
+    for m in FILE.finditer(line):
+        prefix = line[previous : m.start()]
+        blocked = bool(
+            _BAN.search(prefix)
+            or _PASSIVE_BAN.match(line, m.end())
+            or (blocked and _CONTINUATION.fullmatch(prefix))
+            or (inherited and not previous and not prefix.strip())
+        )
+        previous = m.end()
+        if blocked:
+            try:
+                result.add(destination(next(x for x in m.groups() if x), workdir))
+            except ValueError:
+                continue
+    return result
 
 
 @dataclass(frozen=True)
@@ -136,6 +182,7 @@ class Contracts:
     denied: set[str] = field(default_factory=set)
     members: dict[str, set[str]] = field(default_factory=dict)
     conditions: dict[str, set[FileCondition]] = field(default_factory=dict)
+    excluded: set[str] = field(default_factory=set)
 
     @classmethod
     def parse(cls, text: str, workdir: str) -> Contracts:
@@ -143,6 +190,7 @@ class Contracts:
         result.conditions = file_conditions(text, workdir)
         context = ""
         package = ""
+        negative_list = False
         # Remove a list marker before splitting sentences. The dot in "2."
         # is not a sentence boundary and must not reset the section header.
         lines = (
@@ -155,6 +203,10 @@ class Contracts:
                 continue
             if not listed:
                 package = ""
+                negative_list = False
+            result.excluded.update(excluded_files(line, workdir, negative_list))
+            if line.endswith(":"):
+                negative_list = bool(_BAN.search(line))
             # A name such as input.csv can otherwise turn a following output into a source.
             words = FILE.sub(lambda m: " " * len(m[0]), line)
             if any(
@@ -218,6 +270,11 @@ class Contracts:
                 context = "write" if ACTION.search(words) else "read" if READ_ONLY.search(words) else ""
             elif not listed:
                 context = ""
+        # Explicit restrictions apply even if the file was first listed as
+        # an input. Retain any contradictory output obligation for review.
+        result.sources.difference_update(result.excluded)
+        result.ambiguous.difference_update(result.excluded)
+        result.denied.update(result.excluded)
         return result
 
     def declare(self, path: str, predicate: str, *, soft: bool = False) -> Requirement:
@@ -260,6 +317,7 @@ class Contracts:
 
     def brief(self) -> dict:
         return {
+            **({"excluded_files": sorted(self.excluded)[:60]} if self.excluded else {}),
             **(
                 {
                     "file_conditions": {

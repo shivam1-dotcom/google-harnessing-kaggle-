@@ -192,6 +192,8 @@ class Worker:
         self.checks = []
         self.images = []
         self.tools = TOOLS + (APP_TOOLS if session.mcp_servers else [])
+        if self.contracts.excluded:
+            self.tools = [t for t in self.tools if t["function"]["name"] != "bash"]
         self.standard = self.tools
         self.form = None
         self.notice = None

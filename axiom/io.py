@@ -81,6 +81,8 @@ class TaskIO:
 
     def path(self, path: str) -> str:
         normalized = destination(path, self.contracts.workdir)
+        if normalized in self.contracts.excluded:
+            raise ValueError("task excludes this file")
         if not (
             normalized.startswith(self.contracts.workdir.rstrip("/") + "/")
             or normalized.startswith(self.scratch + "/")
@@ -137,6 +139,10 @@ class TaskIO:
         return saved
 
     async def command(self, command: str, timeout_sec: int = 120) -> dict[str, Any]:
+        if self.contracts.excluded:
+            # Free-form code may read a forbidden file indirectly. Preserve
+            # all the individually checked readers and transactional tools.
+            raise ValueError("use file tools to respect the task's named file exclusions")
         reply = await self.session.exec(safe_command(command), timeout_sec)
         if reply.get("timed_out"):
             self.timeouts += 1
@@ -146,13 +152,15 @@ class TaskIO:
 
     async def inventory(self) -> dict:
         # No file contents. Hidden or oversized trees are not fully traversed.
-        script = """import os,json,importlib.util
+        script = """import os,json,importlib.util,sys
+excluded=set(json.loads(sys.argv[1]))
 rows=[]
 for root,ds,fs in os.walk('.',followlinks=False):
     ds[:]=sorted(x for x in ds if not x.startswith('.') and x not in ('node_modules','__pycache__'))[:100]
     if root.count('/')>7: ds.clear()
     for f in sorted(fs):
         p=os.path.join(root,f)
+        if os.path.abspath(p) in excluded: continue
         if f.startswith('.') or os.path.islink(p): continue
         try: rows.append([p,os.stat(p).st_size])
         except OSError: continue
@@ -160,7 +168,12 @@ for root,ds,fs in os.walk('.',followlinks=False):
     if len(rows)>200: break
 print(json.dumps(dict(files=rows[:200],limit_reached=len(rows)>200,
  available=[p for p in ['numpy','sympy','openpyxl','docx','pypdf','pymupdf','ifcopenshell','ezdxf','PIL','pytesseract'] if importlib.util.find_spec(p)])))"""
-        reply = await self.session.exec("python3 -I -c " + shlex.quote(script), 20)
+        excluded = json.dumps(sorted(self.contracts.excluded))
+        if len(excluded) > 32000:
+            raise ValueError("too many inventory exclusions")
+        reply = await self.session.exec(
+            "python3 -I -c " + shlex.quote(script) + " " + shlex.quote(excluded), 20
+        )
         return json.loads(checks_exec(reply))
 
     async def action(self, payload: dict) -> None:
