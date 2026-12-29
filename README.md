@@ -1,15 +1,90 @@
 # AxiomForge X
 
-A local engineering harness for [PLE](https://github.com/google-research/ple). This is a development checkout. There are no official task exports here yet.
+A single-worker harness for [Physical-Engineering’s Last Exam](https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3). It looks for an error that ordinary reconciliation can miss. A calculation, a consistent workbook and a convincing memo can all depend on the same superseded drawing.
 
-Python 3.12, uv, CPU. From this directory on Linux or Windows with uv installed run
+**Development source.** The default policy has been exercised on artificial projects. The model in [submission.yaml](submission.yaml) is a proposed deployment. A passing local test establishes software behavior only. No official run, usable task export, professional sign-off, prize eligibility or sponsored-model test is implied.
 
-    uv venv --python 3.12
-    uv pip sync requirements-dev.txt
-    uv run --no-project --offline python -m pytest -q
+## Start offline
 
-The tests use a scripted HTTP service on loopback, a simulated evaluator, temporary files and no credentials. The server uses PLE's injected model settings. Never supply a paid key for the offline suite.
+Use Git, uv and CPython 3.12 on a CPU. Keep the entry, the **unmodified** [kit at `40357c9`](https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3) and a private output directory as siblings named `axiomforge-x`, `ple` and `work`. The pure test suite needs no dataset, model, secrets or kit checkout. Several diagnostics require the pinned kit to read the actual configuration parser, protocol and public roster. Keep gated inputs out of CI.
 
-The controller in harness.py runs a single worker on the PLE custom-openai fallback and shared WebSocket bridge. For related quantities, linked_outputs records typed dependencies, writes an initial version, independently reopens the identified sources and applies a correction only when an applicable primary reading is established. A journal protects the multi-file promotion. Task-local application calls use advertised MCP servers. No benchmark inputs or name-based answers are part of the runtime.
+From the entry root, create an isolated operator environment. The two uv commands below require a populated local cache. On another host, provision the exact dependencies first using an authorized package source.
 
-The current declared model is a proposed configuration. A successful synthetic test is evidence about software behavior only. Official checks and exports require an authorized model, dataset and suitable Linux Docker host. See NOTICE for the pinned source and LICENSE for terms.
+```powershell
+uv venv --offline --python 3.12 ../work/operator
+uv pip sync --offline --python ../work/operator/Scripts/python.exe requirements-dev.txt
+$env:Path = (Resolve-Path ../work/operator/Scripts).Path + ";" + $env:Path
+```
+
+On Linux the corresponding commands are
+
+```bash
+uv venv --offline --python 3.12 ../work/operator
+uv pip sync --offline --python ../work/operator/bin/python requirements-dev.txt
+. ../work/operator/bin/activate
+```
+
+Run the following commands individually. Use fresh output paths for each study. Experiments record the source revision and insist on a clean Git checkout.
+
+```bash
+python -m tools test
+python -m tools synthetic
+python -m tools demo --output ../work/example-01
+python -m tools transfer --seed 610419 --output ../work/transfer-01
+python -m tools experiment --arms B C D E --output ../work/matched-01
+python -m tools stress --output ../work/scheduling-01
+python -m tools doctor --offline
+python -m tools contract
+python -m tools release-check --source-only
+```
+
+- `test` runs all unit, fault and integration tests. `synthetic` runs the end-to-end, mutation and bridge subset. Both accept `--junit ../work/results.xml`. The simulator launches the production entry on loopback, streams scripted HTTP replies, acts as an evaluator over WebSocket and checks the resulting storage. It has no API key requirement.
+- `demo` saves the original evidence, the first and corrected files and `trace.json`. Compare the workbooks and memos. Both versions balance. Only one agrees with the explicitly governing issue. Confirm that the unrelated note retained its digest.
+- `transfer` alternates two policies over the same generated inputs in memory. Inspect `design.json`, `trials.jsonl` and `summary.json`. A run fails if a protected file changes or a final reading fails the oracle. A new seed changes numbers within the same templates.
+- `experiment` compares the configured arms over loopback with identical scripted initial drafts. The scripted reviewer supplies no new evidence. It cannot measure the ability of a real reviewer. `stress` tests fixed and adaptive ordering when hints align with, fail to predict or contradict planted defects. Neither test estimates a competition score.
+- `doctor --offline` checks local dependencies. `contract` exercises the kit's real model-environment and protocol functions with a fake HTTP service, including deployment name, effort request, tool IDs and opaque continuation fields. `release-check --source-only` inspects committed blobs and runs the kit artifact reader even if there are no exports. Its success is confined to source checks.
+
+## How the three engines work
+
+`serve.py` starts the shared `taskbridge.py` WebSocket implementation. `harness.Worker` owns a fresh task session, tool catalog, application previews, budget and gateway. One injected deployment handles all generated text and tool calls. The entry has no test-mode switch, data lookup, secondary model or runtime dependency on operator tools.
+
+1. **Evidence and requirements.** `axiom/requirements.py` records possible destinations and separates inputs, constraints, application requests and uncertain paths. `axiom/evidence.py` stores task-local sources, quantities, calculations, checks and deliveries with reverse dependencies. Arithmetic uses a restricted expression tree, decimal values and dimensional conversion. The controller rejects circular calculations and incompatible units. A single primary document can feed many answers without becoming multiple independent sources.
+2. **Verification.** `linked_outputs` saves and reopens a useful first version before automatic source adjudication. `axiom/checks/` reads explicit row, field, sheet, page or document locators without receiving the draft value as an answer. It looks for linked successors and conflicting authority and exposes missing evidence as uncertainty. Approval relationships take precedence over filenames. Deterministic checks compare actual saved bytes, reopened contents, physical invariants and selected claims. Keep PASS, FAIL, UNKNOWN and NOT_APPLICABLE distinct.
+3. **Allocation and repair.** `axiom/control.py` tracks time, calls, inclusive usage and reserved unreported attempts. `axiom/project.py` finds the affected descendants and re-evaluates their calculations. `axiom/repair.py` journals staging, digest checks, replacement, final read-back and recovery. The task helper uses sibling temporary files and atomic replacement per file. Recovery across several files is best effort under interruption. An unconfirmed application change is reconciled through reads and is never automatically replayed.
+
+| `AXIOM_POLICY` | Evidence review | Regeneration during automatic repair |
+| --- | --- | --- |
+| B | Fresh generic review with file reopening | Only on a corroborated proposal |
+| C | Independent, fixed order | Full linked project |
+| D | Independent, risk ordered | Affected descendants |
+| E, default | Independent, fixed order | Affected descendants |
+
+D is experimental. Its heuristic can spend scarce reads on the wrong inputs when source hints are misleading. The default protects mandatory checks and avoids rebuilding unrelated branches. On every arm a reviewer can request `review_inputs` and propose a change with primary evidence. A proposal alone cannot authorize replacement.
+
+## Verification boundaries
+
+- The linked renderer handles rectangular CSV, TSV and XLSX outputs, text, JSON, Markdown and DOCX with explicit variable slots. It also supports ZIP packages. `verify_claim` and `check_table` can recheck independently authored outputs. A formula string or cached spreadsheet value is insufficient. Selected SUM ranges are recomputed. This is not a general Excel calculation engine.
+- Input readers support bounded table and document extraction. A repeated row needs identifiable, unambiguous provenance. Unsupported units, unresolvable revisions, a missing required observation, truncated data or an unverified frame must remain open. Coverage depends on supplied selectors and the available evidence. File existence cannot certify engineering correctness.
+- Structural force and moment balance, rectangular clearance, two-wire resistive voltage drop, sensible heat and mass balance require applicable assumptions, declared columns and units. IFC and DXF use native parsers. Sampled meshes and boxes identify candidates for further checks. They cannot prove absence of clash. PDF page crops and PNG or JPEG images reach the model as image data. No live vision performance has been measured.
+- `bash` runs in the **evaluator's isolated task environment**. Use it for specialized tools, generate files in task scratch, then use `publish_files` and explicit checks. Only writes through the transaction path receive journal protection. Command screening is a guardrail. The isolation, credential separation and outbound restrictions of the official runner are required. Never connect the bridge to a general-purpose host shell.
+- The controller uses bounded inputs and archives. A large file may need a focused task-side query. A missing parser, an unverified file or an ambiguous app state requires disclosure. This software is for an evaluation exercise. It cannot authorize construction, operation or professional certification.
+
+## Official runs and evidence
+
+Start with `python -m tools doctor` and `python -m tools pilot` for readiness diagnostics. A missing prerequisite or blocked release returns exit 2. No model call or dataset fetch is enabled by default. The official path needs a suitable Linux host with local Docker, the pinned Harbor CLI, approved dataset access and an authorized model and judge. Follow [local-model guidance](https://github.com/google-research/ple/blob/40357c967e22240509792623c54ffd4a61e044d3/docs/local-models.md) and the current host rules. Use separate clean development checkouts for each arm. Never copy baseline files into the candidate export.
+
+Use `python -m tools COMMAND --help` to inspect options. Keep `--env-file`, trial designs, ledgers, traces and private logs outside Git. Only `pilot --run-local` attempts a launch, on the explicitly configured authenticated loopback route. Use `--check-first` to capture the actual staged report and its configuration receipt. An operator must inspect the stage outcomes. A zero process exit can include skipped work.
+
+```bash
+python -m tools ingest ../work/RUN --design ../work/RUN.design.json
+python -m tools compare --control CONTROL_ID --candidate CANDIDATE_ID --output ../work/paired.json
+python -m tools report --runs CANDIDATE_ID --output ../work/report-01
+python -m tools figures --runs CANDIDATE_ID --output ../work/gallery-01
+python -m tools release-check --runs CANDIDATE_ID --check ../work/CHECK/check.json
+```
+
+Substitute actual paths and run IDs only. With no official records, omit `--runs` for an explicit unattempted report and an empty compute panel. The analysis separates measured means from missing-as-zero coverage, collapses repeats by task and compares only matched designs. A complete release review requires real kit exports with original provenance and documented live stages. Rerun the unmodified kit's `validate` and `artifacts` commands from its own root against the final clean commit. Never treat this local checker as a host eligibility decision.
+
+## Provenance
+
+The candidate uses the official custom-openai starter and shared bridge. The pinned Hermes subprocess sample is a separate control. Its observed final-only usage event and shell-based file edits did not expose the per-call controls needed here. The base change is a confound for a direct starter comparison. See [NOTICE](NOTICE), [third-party dependencies](THIRD_PARTY.md) and [the Apache 2.0 license](LICENSE).
