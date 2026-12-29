@@ -413,8 +413,11 @@ class Project:
         return checks
 
     def primary_reader(self, keys) -> Reader:
-        required = frozenset(loc["path"] for key in keys for loc in self.readings.get(key, ()))
-        return Reader(self.io, self.budget, self.schedule, required_paths=required)
+        locations = [loc for key in keys for loc in self.readings.get(key, ())]
+        required = frozenset(loc["path"] for loc in locations)
+        reader = Reader(self.io, self.budget, self.schedule, required_paths=required)
+        reader.plan_pages(locations)
+        return reader
 
     async def bind_citations(self, versions: dict[str, str]) -> None:
         """Do not let a draft invent a revision or cite a fact it contradicts."""

@@ -74,6 +74,7 @@ async def audit_claim(
         reader = Reader(
             io, budget, output=path, required_paths=required, parsed=getattr(io, "parsed", {})
         )
+        reader.plan_pages(loc for field in inputs for loc in field["sources"])
         for field in inputs:
             name = key_name(field["key"])
             if name in facts:

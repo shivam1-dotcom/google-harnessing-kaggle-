@@ -92,23 +92,31 @@ def _visible(view, textpage, text, field):
                     raise ValueError("insufficient visible evidence")
         finally:
             if not pdf.FPDFPageObj_SetIsActive(obj, 1):
-                raise ValueError("incomplete display comparison")
+                # The display list can no longer be trusted for another field.
+                raise RuntimeError("incomplete display comparison")
     return [
         round(op(z), 2) for op, z in zip((min, min, max, max), zip(*location, strict=True), strict=True)
     ]
 
 
-def inspect_page(raw: bytes, page: int, field: str) -> dict:
+def inspect_page(raw: bytes, page: int, field: str, also=()) -> dict:
     """Isolated parser entry. No candidate measurement or matching ID is supplied."""
     import pypdfium2 as pdfium
 
     from .sources import labelled, pdf_page
 
+    names = (field, *also)
+    if (
+        len(names) > 8
+        or len(set(names)) != len(names)
+        or any(not isinstance(name, str) or not 0 < len(name) <= 256 for name in names)
+    ):
+        raise ValueError("invalid field group")
+    readings = dict.fromkeys(names)
     try:
         text, count = pdf_page(raw, page)
         if len(text) > 150000:
             raise ValueError("oversized page")
-        primary = labelled(text, field)
         with pdfium.PdfDocument(raw) as document:
             if len(document) != count:
                 raise ValueError("inconsistent page tree")
@@ -121,41 +129,60 @@ def inspect_page(raw: bytes, page: int, field: str) -> dict:
                         raise ValueError("unreadable or oversized text layer")
                     other = content.get_text_range(errors="strict")
                     visible = content.get_text_bounded(errors="strict")
-                    if len(other) != n or any(
-                        labelled(s, field)[1:] != primary[1:] for s in (other, visible)
-                    ):
-                        raise ValueError("independent PDF readings disagree")
-                    bounds = _visible(view, content, other, field)
+                    if len(other) != n:
+                        raise ValueError("ambiguous indices in text layer")
+                    for name in names:
+                        try:
+                            primary = labelled(text, name)
+                            if any(labelled(s, name)[1:] != primary[1:] for s in (other, visible)):
+                                continue
+                            bounds = _visible(view, content, other, name)
+                            readings[name] = [*primary, bounds]
+                        except (ValueError, OverflowError, IndexError):
+                            # One missing or obscured field never authenticates
+                            # or invalidates another field on the same page.
+                            continue
                 finally:
                     content.close()
             finally:
                 view.close()
-        return {"reading": [*primary, bounds]}
     except (ValueError, OverflowError, IndexError):
-        return {"reading": None}
+        readings = dict.fromkeys(names)
+    return {"reading": readings.pop(field), "also": readings}
 
 
-async def corroborate(raw, path, page, field, cache, seconds):
+async def corroborate(raw, path, page, field, cache, seconds, also=()):
     """Cache only this audit's exact bytes, page and field. Recheck IDs on every use."""
     from ..parsers import isolated
 
     if not 1 <= page <= 10000 or not 0 < len(field.strip()) <= 256:
         raise ValueError("invalid PDF locator")
-    key = ("visible", hashlib.sha256(raw).digest(), page, field)
+    group = ("visible", hashlib.sha256(raw).digest(), page)
+    key = (*group, field)
     if cache is not None and key in cache:
         entry = cache[key]
     else:
         if seconds <= 0:
             raise ValueError("no time for PDF corroboration")
+        options = {"page": page, "field": field}
+        extra = []
+        if cache is not None and seconds >= 2 and len(cache) < 15:
+            extra = [name for name in also if name != field and (*group, name) not in cache][
+                : min(7, 15 - len(cache))
+            ]
+            if extra:
+                options["also"] = extra
         try:
-            reply = await isolated(
-                "visible", path, raw, {"page": page, "field": field}, seconds=min(12, seconds)
-            )
+            reply = await isolated("visible", path, raw, options, seconds=min(12, seconds))
             entry = reply["reading"]
+            if set(reply.get("also", {})) != set(extra):
+                raise ValueError("unmatched page observations")
         except (KeyError, TypeError, ValueError, OSError) as exc:
             raise ValueError("PDF visibility check unavailable") from exc
         if cache is not None and len(cache) < 16:
             cache[key] = entry
+            for name in extra:
+                cache[(*group, name)] = reply["also"][name]
     if not entry:
         raise ValueError("unable to confirm visible measurement and authority on the same PDF page")
     return entry

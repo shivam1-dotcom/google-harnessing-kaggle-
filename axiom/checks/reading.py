@@ -49,6 +49,29 @@ class Reader:
     failed: set[str] = field(default_factory=set)
     parsed: dict[tuple, list] = field(default_factory=dict)
     required_paths: frozenset[str] = frozenset()
+    page_fields: dict[tuple[str, int], list[str]] = field(default_factory=dict)
+
+    def plan_pages(self, locations):
+        """Share PDF decoding only for locators already declared in this audit."""
+        for loc in locations:
+            name, page, field_name = loc.get("path"), loc.get("page", 1), loc.get("field", "value")
+            if (
+                not isinstance(name, str)
+                or not name.lower().endswith(".pdf")
+                or type(page) is not int
+                or not 1 <= page <= 10000
+                or not isinstance(field_name, str)
+                or not 0 < len(field_name) <= 256
+            ):
+                continue
+            try:
+                path = primary_path(self.io, name, self.output)
+            except ValueError:
+                # The normal read path still reports missing or disallowed inputs.
+                continue
+            names = self.page_fields.setdefault((path, page), [])
+            if field_name not in names:
+                names.append(field_name)
 
     async def _peers(self, paths, locator, selected, *, optional: bool):
         """Scan one complete group. Partial evidence cannot establish precedence."""
@@ -108,6 +131,7 @@ class Reader:
                 {**loc, "path": path},
                 cache=self.parsed,
                 seconds=self.budget.left if self.budget else 12,
+                also=self.page_fields.get((path, loc.get("page", 1)), ()),
             )
         return await asyncio.to_thread(read_series, raw, {**loc, "path": path}, cache=self.parsed)
 

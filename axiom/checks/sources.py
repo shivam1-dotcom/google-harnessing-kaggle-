@@ -553,7 +553,7 @@ def _match_document(row, match):
         raise ValueError("expected an exact printed ID for this document")
 
 
-async def pdf_series(raw: bytes, location: dict, *, cache=None, seconds=12) -> list[Reading]:
+async def pdf_series(raw: bytes, location: dict, *, cache=None, seconds=12, also=()) -> list[Reading]:
     """Use independent text and display evidence without supplying a proposed result."""
     from .visible import corroborate
 
@@ -564,7 +564,7 @@ async def pdf_series(raw: bytes, location: dict, *, cache=None, seconds=12) -> l
     page = location.get("page", 1)
     field = location.get("field", "value")
     match = location.get("match", {})
-    i, value, label, row, bounds = await corroborate(raw, path, page, field, cache, seconds)
+    i, value, label, row, bounds = await corroborate(raw, path, page, field, cache, seconds, also)
     _match_document(row, match)
     position = f"page {page} line {i} {field} visible PDF bounds {bounds}"
     return [
