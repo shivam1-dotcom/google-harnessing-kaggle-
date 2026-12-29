@@ -67,7 +67,7 @@ FILENAME = re.compile(
 )
 DIRECT = re.compile(r"^\s*(?:please\s+)?(?:read|use|given|inputs?|sources?|refer to)\b", re.I)
 BLOCK = re.compile(
-    r"\b(?:never|avoid|without|do not|don't|must not|only if|unless)\s+(?:\w+\s+){0,3}(?:read|use|inspect|access|open|load|retrieve|consider|process|consult)\b",
+    r"\b(?:never|avoid|without|do not|don't|must not|only if|unless)\s+(?:\w+\s+){0,3}(?:read|use|inspect|access|open|load|retrieve|consider|process|consult|examine)\b",
     re.I,
 )
 SINGLE = re.compile(r"\b(?:one|a single|single|1)\s+(?:data\s+)?row\s+for\s+([\w./-]+)", re.I)
@@ -109,7 +109,7 @@ def extension(path):
     return PurePosixPath(path).suffix.lower()
 
 
-def positive_inputs(c: Contracts) -> bool:
+def positive_inputs(c: Contracts, *, extensions=EXTENSIONS, direct=DIRECT) -> bool:
     """Only prefetch from explicit, affirmative read lists. Unclear text stays manual."""
     if (
         not 1 <= len(c.sources) <= 6
@@ -121,13 +121,13 @@ def positive_inputs(c: Contracts) -> bool:
         or c.outputs.keys() & c.sources
         or BLOCK.search(c.instruction)
         or len(c.instruction) > 12000
-        or any(extension(p) not in EXTENSIONS for p in c.sources)
+        or any(extension(p) not in extensions for p in c.sources)
     ):
         return False
     confirmed = set()
     for line in re.split(r"(?:\n+|(?<=[.!?])\s+)", c.instruction):
-        if not DIRECT.match(line) or re.search(
-            r"\b(?:if|unless|after|before|until|except|ignore|only|when|exclude|without|not|avoid|instead|but|never)\b",
+        if not direct.match(line) or re.search(
+            r"\b(?:if|unless|after|before|until|except|ignore|only|when|exclude|without|not|avoid|instead|but|never|may|might|could|optional)\b",
             line,
             re.I,
         ):

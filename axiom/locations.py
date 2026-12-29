@@ -1,0 +1,218 @@
+"""Offer source locations for an explicit entity. The worker interprets the evidence."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from dataclasses import dataclass, replace
+
+import taskbridge
+
+from .checks import State, result
+from .checks.sources import MAX_CELLS, Formula, document, rows_from, sheet_rows, unique_dict, workbook
+from .evidence import Graph, Source, stable
+from .forms import EXTENSIONS, extension, positive_inputs
+from .io import sha
+from .requirements import Contracts, destination, extract_paths
+
+FORMATS = EXTENSIONS | {".json", ".docx", ".pdf", ".xlsx"}
+INSPECT = re.compile(r"^\s*(?:please\s+)?(?:read|inspect|consult|examine|use|refer to)\b", re.I)
+TERM = re.compile(
+    r"""\b(?:ID|identifier|tag|asset|member|component|circuit|serial number)\b"""
+    r"""\s*(?:[:=#]\s*)?['"]?(?=[\w./-]{0,63}\d)([\w][\w./-]{0,62}[\w])['"]?(?=[,.:;!?)\s]|$)""",
+    re.I,
+)
+PAGE = re.compile(r"\bpage\s+([1-9]\d{0,4})(?=\s*(?:[.,;]|$))", re.I)
+SHEET = re.compile(
+    r"""\bsheet\s+(?:"([^"\n]{1,31})"|'([^'\n]{1,31})'|([\w -]{1,31}))(?=\s*(?:[.,;]|$))""",
+    re.I,
+)
+RISK = re.compile(
+    r"\b(?:if|unless|before|after|until|except|exclude|excluded|ignore|skip|instead|restricted|"
+    r"confidential|forbidden|permission|first obtain|password|do not touch|must not touch|leave unopened)\b",
+    re.I,
+)
+
+
+def request(c: Contracts):
+    # Permission to look up a literal does not select a governing document
+    # for calculations. Keep this interpretation local to a plain lookup.
+    if c.ambiguous:
+        c = replace(c, sources=c.sources | c.ambiguous, ambiguous=set())
+    if (
+        len(c.outputs) != 1
+        or len(c.sources) > 3
+        or not positive_inputs(c, extensions=FORMATS, direct=INSPECT)
+        or RISK.search(c.instruction)
+    ):
+        return None
+    path, req = next(iter(c.outputs.items()))
+    if req.strength != "hard" or extension(path) not in {".txt", ".md"}:
+        return None
+    keys = {s for s in TERM.findall(c.instruction) if any(ch.isdigit() for ch in s)}
+    if len(keys) != 1:
+        return None
+    names = dict.fromkeys(destination(s, c.workdir) for _, s in extract_paths(c.instruction))
+    inputs = {p: {} for p in names if p in c.sources}
+    for suffix, pattern, label in [(".xlsx", SHEET, "sheet"), (".pdf", PAGE, "page")]:
+        targets = [p for p in inputs if extension(p) == suffix]
+        if targets:
+            choices = list(pattern.finditer(c.instruction))
+            if len(targets) != 1 or len(choices) != 1:
+                return None
+            value = next(v for v in choices[0].groups() if v)
+            inputs[targets[0]][label] = int(value) if label == "page" else value
+    return path, keys.pop(), inputs
+
+
+def json_table(raw):
+    data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_dict)
+    if not isinstance(data, list) or not data:
+        raise ValueError("require flat array")
+    header = None
+    if all(isinstance(x, dict) and x.keys() == data[0].keys() for x in data):
+        names = list(data[0])
+        header = names
+        data = [[x[k] for k in names] for x in data]
+    if (
+        not all(isinstance(x, list) for x in data)
+        or sum(map(len, data)) > MAX_CELLS
+        or any(isinstance(v, (dict, list)) for x in data for v in x)
+    ):
+        raise ValueError("require a flat table")
+    return data, header
+
+
+def locate(raw: bytes, path: str, key: str, options: dict) -> dict:
+    """Return bounded, complete hits in source order. No authority inference."""
+    if not raw or len(raw) > 2_000_000:
+        raise ValueError("document needs manual inspection")
+    ext = extension(path)
+    table = ext in {".csv", ".tsv", ".xlsx", ".json"}
+    header = None
+    if ext == ".xlsx":
+        with workbook(raw) as book:
+            ws = book[options["sheet"]]
+            if ws.sheet_state != "visible":
+                raise ValueError("sheet visibility")
+            rows = sheet_rows(ws)
+    elif ext == ".json":
+        rows, header = json_table(raw)
+    elif table:
+        rows = rows_from(raw, path)
+    else:
+        rows = document(raw, path, **options).splitlines()
+    token = re.compile(r"(?<![\w./-])" + re.escape(key) + r"(?![\w/-]|\.\w)")
+    hits = []
+    for index, row in enumerate(rows, 1):
+        match = any(str(v).strip() == key for v in row if v is not None) if table else token.search(row)
+        if not match:
+            continue
+        if table and any(isinstance(v, Formula) for v in row):
+            raise ValueError("formula needs independent evaluation")
+        hits.append([index, row])
+        if len(hits) > 16:
+            raise ValueError("too many matches for the brief")
+    if not hits:
+        raise ValueError("no complete record")
+    data = dict(path=path, **options, location="table row" if table else "text line", hits=hits)
+    if header:
+        data["fields"] = header
+    elif hits[0][0] != 1 and len(str(rows[0])) <= 300:
+        if table and any(isinstance(v, Formula) for v in rows[0]):
+            raise ValueError("calculated header")
+        data["first"] = rows[0]
+    if ext in {".csv", ".tsv"}:
+        data["location"] = "non-empty record"
+    if ext == ".json":
+        data["location"] = "array member"
+    if ext == ".pdf":
+        data["scope"] = "embedded page text only"
+    if ext == ".docx":
+        data["scope"] = "paragraphs followed by table rows, no drawings"
+    return data
+
+
+@dataclass(frozen=True)
+class Locations:
+    output: str
+    versions: dict[str, str]
+    graph: Graph
+    packet: str
+    count: int
+
+    def current(self, path, actual):
+        expected = self.versions[path]
+        state = State.UNKNOWN if actual is None else State.PASS if actual == expected else State.FAIL
+        return result(
+            "literal_source/" + path,
+            state,
+            actual or "unavailable",
+            expected,
+            outputs=(self.output,),
+            evidence=tuple(
+                k for k, n in self.graph.nodes.items() if isinstance(n, Source) and n.path == path
+            ),
+            reason="source version only" if state == State.PASS else "recheck the original evidence",
+        )
+
+
+def build(c, query, files):
+    path, key, inputs = query
+    graph = Graph()
+    requirement = graph.put(c.outputs[path])
+    versions = {}
+    packet = []
+    count = 0
+    for name, opts in inputs.items():
+        view = locate(files[name], name, key, opts)
+        versions[name] = sha(files[name])
+        for index, _ in view["hits"]:
+            locator = " ".join(f"{k} {v}" for k, v in opts.items())
+            locator = f"{locator} {view['location']} {index}".strip()
+            node = Source(
+                stable("match", name, versions[name], locator),
+                name,
+                "",
+                "unassessed",
+                locator,
+                "literal lookup",
+                "no precedence assigned",
+                versions[name],
+            )
+            graph.link(requirement, "references", graph.put(node))
+            count += 1
+        packet.append(view)
+    text = json.dumps(
+        dict(subject=key, sources=packet),
+        ensure_ascii=False,
+        default=str,
+        allow_nan=False,
+        separators=(",", ":"),
+    )
+    if len(text.encode()) > 5400:
+        raise ValueError("lookup requires detailed review")
+    return Locations(path, versions, graph, text, count)
+
+
+async def prepare_locations(io, budget):
+    available = budget.left - budget.reserve
+    if available < 5 or io.written:
+        return None
+    try:
+        query = request(io.contracts)
+        if query is None:
+            return None
+        async with asyncio.timeout(min(4, available * 0.15)):
+            files = await io.read_set(list(query[2]))
+            reading = await asyncio.to_thread(build, io.contracts, query, files)
+            io.contracts.sources.update(reading.versions)
+            io.contracts.ambiguous.difference_update(reading.versions)
+            return reading
+    except (taskbridge.Cancelled, asyncio.CancelledError):
+        raise
+    except Exception:
+        # This is an optional fast path. A malformed document, timeout or
+        # unavailable parser leaves the original worker and tools in place.
+        return None
