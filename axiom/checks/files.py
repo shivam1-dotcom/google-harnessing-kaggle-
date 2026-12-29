@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import csv
+import hashlib
 import io
 import json
 from pathlib import PurePosixPath
@@ -12,10 +14,105 @@ from ..archive import unpack
 from ..evidence import number
 from . import Check, State, compare, result
 from .formulas import check_formulas
-from .sources import MAX_BYTES, document, rows_from, spreadsheet, table_records, unique_dict
+from .sources import (
+    MAX_BYTES,
+    TITLE_FIELDS,
+    Formula,
+    document,
+    rows_from,
+    spreadsheet,
+    table_records,
+    unique_dict,
+)
 
 TABLE = {".csv", ".tsv", ".xlsx"}
 TEXT = {".txt", ".md", ".docx", ".html", ".pdf", ".tex", ".rst", ".py"}
+
+
+def select_rows(
+    raw: bytes,
+    path: str,
+    *,
+    id_field: str,
+    ids: list[str],
+    columns: list[str] | None = None,
+    sheet: str = "",
+    header_row: int = 1,
+) -> dict:
+    """Return every exact hit, in requested order. Do not adjudicate revisions here.
+
+    Ordinals refer to data records after this header, as in the primary reader.
+    Keep printed units, revision status and coordinate metadata with each result.
+    """
+    ext = PurePosixPath(path).suffix.lower()
+    if ext not in TABLE or (ext == ".xlsx") != bool(sheet):
+        raise ValueError("use a CSV, TSV or an explicitly named Excel sheet")
+    if (
+        not isinstance(ids, list)
+        or not 1 <= len(ids) <= 80
+        or any(not isinstance(v, str) or not 0 < len(v) <= 200 or v != v.strip() for v in ids)
+        or len(set(ids)) != len(ids)
+    ):
+        raise ValueError("use distinct nonempty text IDs with exact case and zeros")
+    try:
+        table = rows_from(raw, path, sheet)
+    except (csv.Error, KeyError) as exc:
+        raise ValueError("invalid sheet or delimited data") from exc
+    if type(header_row) is not int or not 1 <= header_row < len(table):
+        raise ValueError("expected a one-based header followed by data")
+    if any(isinstance(cell, Formula) for cell in table[header_row - 1]):
+        raise ValueError("header contains a formula")
+    records = table_records(table[header_row - 1 :])
+    headers = list(records[0])
+    if len({name.casefold() for name in headers}) != len(headers) or id_field not in headers:
+        raise ValueError("ambiguous header or ID field")
+    columns = headers if columns is None else columns
+    if (
+        not isinstance(columns, list)
+        or not columns
+        or any(c not in headers for c in columns)
+        or len(set(columns)) != len(columns)
+    ):
+        raise ValueError("use the exact headings of distinct selected columns")
+    retained = TITLE_FIELDS | {"unit", *(name.casefold() + "_unit" for name in columns)}
+    names = [id_field, *(x for x in columns if x != id_field)]
+    names.extend(x for x in headers if x not in names and x.casefold() in retained)
+    by_id = {key: [] for key in ids}
+    count = 0
+    for index, record in enumerate(records, 1):
+        ident = record[id_field]
+        if (
+            ident is None
+            or isinstance(ident, Formula)
+            or not str(ident)
+            or str(ident).strip() != str(ident)
+            or str(ident).startswith("=")
+        ):
+            raise ValueError("ambiguous or calculated ID in source register")
+        if str(ident) not in by_id:
+            continue
+        count += 1
+        if count > 120:
+            raise ValueError("too many matches, narrow the selection")
+        selected = [record[k] for k in names]
+        if any(isinstance(v, Formula) or str(v).startswith("=") for v in selected):
+            raise ValueError("selected cells include formulas, check the saved workbook independently")
+        by_id[str(ident)].append([index, *("" if v is None else str(v) for v in selected)])
+    result = {
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "path": path,
+        "sheet": sheet,
+        "header_row": header_row,
+        "source_records": len(records),
+        "id_field": id_field,
+        "headings": names,
+        "rows": [r for group in by_id.values() for r in group],
+        "missing": [k for k, group in by_id.items() if not group],
+        "repeated": [k for k, group in by_id.items() if len(group) > 1],
+    }
+    if len(json.dumps(result, ensure_ascii=False).encode()) > 14000:
+        raise ValueError("selection too large to return intact, use fewer IDs or columns")
+    return result
 
 
 def summary(raw: bytes, path: str, sheet: str = "", page: int = 1) -> dict:

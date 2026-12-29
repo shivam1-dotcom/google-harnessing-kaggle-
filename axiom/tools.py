@@ -140,6 +140,19 @@ TOOLS = [
         page=INTEGER,
     ),
     tool(
+        "table_rows",
+        "Look up exact text IDs in a CSV, TSV or named XLSX sheet. Supply id_field and ids. "
+        "Optional columns are exact headings. Every row starts with its 1-based record number "
+        "followed by the returned headings. Check missing and repeated IDs before selecting any issue.",
+        ["path", "id_field", "ids"],
+        path=S,
+        id_field=S,
+        ids=SS,
+        columns=SS,
+        sheet=S,
+        header_row=INTEGER,
+    ),
+    tool(
         "view_image",
         "Inspect an existing small PNG or JPEG as an actual image. For drawing crops create a scratch PNG first.",
         ["path"],

@@ -15,7 +15,7 @@ from axiom.apps import Applications
 from axiom.checks import State, result
 from axiom.checks.claims import audit_claim
 from axiom.checks.engineering import invariant
-from axiom.checks.files import inspect_file, summary
+from axiom.checks.files import inspect_file, select_rows, summary
 from axiom.control import Budget, Exhausted, StopRule
 from axiom.delivery import PendingFiles, collect
 from axiom.evidence import stable
@@ -427,6 +427,10 @@ class Worker:
                     summary, data, path, args.get("sheet", ""), args.get("page", 1)
                 )
             return {"text": clip(data.decode("utf-8-sig")), "bytes": len(data)}
+        if name == "table_rows":
+            path = self.io.path(args["path"])
+            options = {key: value for key, value in args.items() if key != "path"}
+            return await asyncio.to_thread(select_rows, await self.io.read(path), path, **options)
         if name == "view_image":
             self.images.append(await asyncio.to_thread(image_payload, await self.io.read(args["path"])))
             return {"attached": "image follows tool responses"}
