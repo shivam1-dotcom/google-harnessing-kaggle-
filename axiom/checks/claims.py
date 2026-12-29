@@ -21,8 +21,9 @@ from ..evidence import (
     stable,
     unit,
 )
-from ..io import MAX_PROJECT, TaskIO
+from ..io import TaskIO
 from . import Check, State, compare, result
+from .reading import Reader
 from .sources import read_primary, resolve
 
 
@@ -60,32 +61,19 @@ async def audit_claim(
         facts = {}
         evidence = []
         lineages = set()
-        blocks = {}
+        reader = Reader(io, output=path)
         for field in inputs:
             name = key_name(field["key"])
             if name in facts or not 1 <= len(field["sources"]) <= 12:
                 return unknown("ambiguous IDs or sources")
-            readings = []
-            for loc in field["sources"]:
-                source_path = io.path(loc["path"])
-                if (
-                    source_path == path
-                    or source_path in io.written
-                    or source_path in io.contracts.outputs
-                ):
-                    return unknown("output cannot be primary evidence")
-                if source_path not in blocks:
-                    blocks[source_path] = await io.read(source_path)
-                    if sum(map(len, blocks.values())) > MAX_PROJECT:
-                        return unknown("source budget")
-                reading = await asyncio.to_thread(
-                    read_primary, blocks[source_path], {**loc, "path": source_path}
-                )
-                readings.append(reading)
+            readings, incomplete = await reader.gather(field["sources"], (path,))
+            for reading in readings:
                 graph.put(reading.source)
                 lineages.add(reading.source.lineage)
-                io.contracts.sources.add(source_path)
-            expected = resolve(readings, field["unit"], field.get("frame", frame))
+                io.contracts.sources.add(reading.source.path)
+            expected = resolve(
+                readings, field["unit"], field.get("frame", frame), incomplete=incomplete
+            )
             if expected.state != State.PASS:
                 return unknown(expected.reason)
             q = Quantity(

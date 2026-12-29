@@ -10,8 +10,9 @@ from time import perf_counter
 
 from . import render
 from .checks import Check, State, compare, result
-from .checks.sources import Reading, read_primary, verify_source
-from .control import Action, Budget, Exhausted, Scheduler, StopRule
+from .checks.reading import Reader, primary_path
+from .checks.sources import Reading, verify_source
+from .control import Action, Budget, Scheduler, StopRule
 from .evidence import (
     Calculation,
     Deliverable,
@@ -75,7 +76,7 @@ class Project:
             if not isinstance(locs, list) or len(locs) > 16:
                 raise ValueError("too many locators")
             for loc in locs:
-                loc["path"] = self.io.path(loc["path"])
+                loc["path"] = primary_path(self.io, loc["path"])
                 self.io.contracts.sources.add(loc["path"])
             self.readings[name] = locs
             q = Quantity(
@@ -222,7 +223,7 @@ class Project:
         # A fresh read after saving. Only locators and bytes reach read_primary.
         self.incomplete.clear()
         self.evidence.clear()
-        cache = {}
+        reader = Reader(self.io, self.budget, self.schedule)
         pending = set(self.readings)
         while pending:
             actions = []
@@ -251,25 +252,11 @@ class Project:
             key = action.key
             pending.remove(key)
             start = perf_counter()
+            readings, incomplete = await reader.gather(self.readings[key], action.outputs)
+            if incomplete:
+                self.incomplete.add(key)
             observed = []
-            for loc in self.readings[key]:
-                path = loc["path"]
-                if self.budget.left < min(1.0, self.budget.seconds * 0.1):
-                    raise Exhausted("primary check incomplete")
-                try:
-                    if path not in cache:
-                        raw = await self.io.read(path)
-                        if sum(map(len, cache.values())) + len(raw) > MAX_PROJECT:
-                            raise ValueError("source budget")
-                        cache[path] = raw
-                    reading = await asyncio.to_thread(read_primary, cache[path], loc)
-                except Exception as exc:
-                    from taskbridge import Cancelled
-
-                    if isinstance(exc, Cancelled):
-                        raise
-                    self.incomplete.add(key)
-                    continue
+            for reading in readings:
                 source = reading.source
                 self.graph.put(source)
                 self.graph.link(key, "derived-from", source.id)

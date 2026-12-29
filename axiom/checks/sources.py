@@ -24,6 +24,10 @@ MAX_BYTES = 10_000_000
 MAX_CELLS = 100_000
 
 
+class NoMatch(ValueError):
+    """The table does not contain this entity. Distinct from corrupt or conflicting data."""
+
+
 @dataclass(frozen=True)
 class Reading:
     source: Source
@@ -158,7 +162,7 @@ def _metadata(row: dict, key: str) -> str:
     return matches[0] if matches else ""
 
 
-def read_primary(raw: bytes, location: dict[str, Any]) -> Reading:
+def read_primary(raw: bytes, location: dict[str, Any], *, cache: dict | None = None) -> Reading:
     """The caller supplies select-by-ID/path fields. Reject assertions about authority."""
     if not isinstance(location, dict) or set(location) - {
         "path",
@@ -191,7 +195,12 @@ def read_primary(raw: bytes, location: dict[str, Any]) -> Reading:
             sheet = location.get("sheet", "")
             if ext == ".xlsx" and not sheet:
                 raise ValueError("sheet name required")
-            rows = rows_from(raw, path, sheet)
+            cache_key = (path, sheet, hashlib.sha256(raw).digest())
+            rows = cache.get(cache_key) if cache is not None else None
+            if rows is None:
+                rows = rows_from(raw, path, sheet)
+                if cache is not None and len(cache) < 8:
+                    cache[cache_key] = rows
             if "cell" in location and ext == ".xlsx":
                 from openpyxl.utils.cell import coordinate_to_tuple
 
@@ -210,8 +219,19 @@ def read_primary(raw: bytes, location: dict[str, Any]) -> Reading:
                 records = table_records(rows[offset - 1 :])
                 selector = sheet
             method = "worksheet" if ext == ".xlsx" else "delimited"
+        protected = {
+            field.strip().casefold(),
+            location.get("unit_field", "unit").strip().casefold(),
+            "value",
+            "unit",
+            "status",
+            "revision",
+            "supersedes",
+            "frame",
+            "lineage",
+        }
         if not isinstance(match, dict) or any(
-            k in {field, "value", "unit", "status", "revision", "supersedes"} for k in match
+            not isinstance(k, str) or k.strip().casefold() in protected for k in match
         ):
             raise ValueError("selector must identify the entity independently")
         hits = [
@@ -220,6 +240,8 @@ def read_primary(raw: bytes, location: dict[str, Any]) -> Reading:
             if isinstance(r, dict)
             and all(k in r and str(r[k]).strip() == str(v).strip() for k, v in match.items())
         ]
+        if not hits:
+            raise NoMatch("missing primary record")
         if len(hits) != 1:
             raise ValueError("ambiguous or missing primary record")
         index, row = hits[0]
