@@ -148,7 +148,7 @@ class Layout:
     sheet: str
 
 
-def describe(c: Contracts) -> Layout | None:
+def describe(c: Contracts, *, schedule=False) -> Layout | None:
     kinds = [extension(p) for p in c.outputs]
     counts = re.sub(
         r"\b(?:two|2)\s+rows(?:\s+total)?[\s,(]+(?:including|with)\s+"
@@ -158,14 +158,17 @@ def describe(c: Contracts) -> Layout | None:
         flags=re.I,
     )
     if (
-        not positive_inputs(c)
+        not positive_inputs(
+            c, extensions={".csv", ".tsv", ".json", ".xlsx"} if schedule else EXTENSIONS
+        )
         or not 1 <= len(kinds) <= 3
         or any(r.strength != "hard" for r in c.outputs.values())
         or not set(kinds) <= EXTENSIONS | {".xlsx"}
         or sum(k in {".csv", ".tsv"} for k in kinds) != 1
         or sum(k in {".txt", ".md"} for k in kinds) > 1
         or kinds.count(".xlsx") > 1
-        or re.search(
+        or not schedule
+        and re.search(
             r"\b(?:several|multiple|each|many|two|three|four|five|six|seven|eight|nine|ten|[2-9]|\d{2,})"
             r"\s+(?:data\s+)?rows?\b|\b(?:per|each)\s+(?:item|element|id|member)\b|\b(?:email|publish|upload)\b",
             counts,
@@ -185,7 +188,9 @@ def describe(c: Contracts) -> Layout | None:
         if delimiter not in line or len(line) > 900:
             continue
         row = next(csv.reader([line.strip()], delimiter=delimiter, strict=True))
-        if not 2 <= len(row) <= 13 or row[0].strip().casefold() not in ENTITY:
+        if not 2 <= len(row) <= 13 or (
+            row[0].strip().casefold() not in ENTITY and not (schedule and subject(row[0]))
+        ):
             continue
         columns = {}
         for heading in row[1:]:
@@ -204,6 +209,8 @@ def describe(c: Contracts) -> Layout | None:
         choices.append((row, columns))
     if len(choices) != 1:
         return None
+    if schedule:
+        return Layout(*choices[0], "", sheet)
     rows = {match.rstrip(".") for match in SINGLE.findall(c.instruction)}
     if len(rows) > 1 or any(not RECORD.fullmatch(x) for x in rows):
         return None
@@ -437,31 +444,12 @@ class Form:
             r"(?<![\w-])" + re.escape(row_id) + r"(?![\w-])", self.instructions
         ):
             raise ValueError("use an exact ID stated by the task")
-        used = set()
-        calculations = []
+        calculations, used = self.program(args)
         cells = [row_id]
         lines = [self.layout.headings[0].strip() + " = " + row_id]
         for key, (name, label) in self.layout.columns.items():
-            formula = bind(args[key].strip(), self.symbols)
-            tree, deps = expression(formula)
-            if not deps or set(deps) - self.inputs.keys() - self.layout.columns.keys():
-                raise ValueError("use only the listed source variables and calculated columns")
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Constant) and (
-                    type(node.value) not in (float, int) or not 0 < node.value < 100
-                ):
-                    raise ValueError(
-                        "use named inputs and small dimensionless factors only. Units convert automatically"
-                    )
-            used.update(self.inputs.keys() & set(deps))
-            assumptions = [r.assumption for r in self.relations if r.target == key and r.assumption]
-            calculations.append(dict(key=key, unit=label, expression=formula, assumptions=assumptions))
             cells.append("{{" + key + "}}")
             lines.append(name + " = " + cells[-1] + " " + label)
-        if not used:
-            raise ValueError("include a primary source variable")
-        for relation in self.relations:
-            used.update(k for _, k in relation.factors)
         for k in sorted(used):
             item = self.catalog[k]
             ids = {v for col, v in item["match"].items() if col.casefold() in ENTITY}
@@ -485,11 +473,36 @@ class Form:
             relations=self.relations,
         )
 
+    def program(self, args):
+        """Resolve expressions only within the current row's symbol table."""
+        used = set()
+        calculations = []
+        for key, (_, label) in self.layout.columns.items():
+            formula = bind(args[key].strip(), self.symbols)
+            tree, deps = expression(formula)
+            if not deps or set(deps) - self.inputs.keys() - self.layout.columns.keys():
+                raise ValueError("use only the listed source variables and calculated columns")
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and (
+                    type(node.value) not in (float, int) or not 0 < node.value < 100
+                ):
+                    raise ValueError(
+                        "use named inputs and small dimensionless factors only. Units convert automatically"
+                    )
+            used.update(self.inputs.keys() & set(deps))
+            assumptions = [r.assumption for r in self.relations if r.target == key and r.assumption]
+            calculations.append(dict(key=key, unit=label, expression=formula, assumptions=assumptions))
+        if not used:
+            raise ValueError("include a primary source variable")
+        for relation in self.relations:
+            used.update(k for _, k in relation.factors)
+        return calculations, used
 
-def assemble(c, layout, blocks):
+
+def catalogued(c, groups):
     catalog = {}
     inputs = {}
-    for i, ((field, entity), (locs, rows)) in enumerate(sorted(index(blocks).items()), 1):
+    for i, ((field, entity), (locs, rows)) in enumerate(sorted(groups.items()), 1):
         if not re.fullmatch(r"[\w][\w. /()-]{0,63}", field):
             return None
         label = unit(rows[0].unit)[2]
@@ -516,6 +529,14 @@ def assemble(c, layout, blocks):
             issues=issues,
             files=sorted({s.path for s in live}),
         )
+    return catalog, inputs
+
+
+def assemble(c, layout, blocks):
+    prepared = catalogued(c, index(blocks))
+    if not prepared:
+        return None
+    catalog, inputs = prepared
     if not inputs or len(json.dumps(catalog)) > 5400:
         return None
     form = Form(
@@ -532,6 +553,10 @@ def assemble(c, layout, blocks):
 async def prepare(io, budget):
     if budget.left - budget.reserve < 5:
         return None
+    from .schedules import repeated, schedule
+
+    if repeated(io.contracts.instruction):
+        return await schedule(io, budget)
     try:
         layout = describe(io.contracts)
         if not layout:

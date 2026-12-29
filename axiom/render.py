@@ -21,14 +21,16 @@ def citations(spec: dict) -> set[str]:
     if "members" in spec:
         return {key for child in spec["members"] for key in citations(child)}
     fields = TOKEN.findall(json.dumps([spec.get("rows"), spec.get("text")]))
-    return {key for key, fmt in fields if fmt == "revision"}
+    return {key for key, fmt in fields if fmt == "revision"} | {
+        key for group in spec.get("common_issues", ()) for key in group
+    }
 
 
 def dependencies(spec: dict) -> tuple[str, ...]:
     if "members" in spec:
         return tuple(sorted({key for child in spec["members"] for key in dependencies(child)}))
     tokens = TOKEN.findall(json.dumps([spec.get("rows"), spec.get("text")]))
-    return tuple(sorted({m[0] for m in tokens}))
+    return tuple(sorted({m[0] for m in tokens} | citations(spec)))
 
 
 def display(q: Quantity, places: int | None = None, *, fixed: bool = False) -> str:
@@ -46,6 +48,12 @@ def display(q: Quantity, places: int | None = None, *, fixed: bool = False) -> s
 
 def material(spec: dict, facts: dict[str, Quantity]):
     ext = PurePosixPath(spec["path"]).suffix.lower()
+    # A single issue number printed for a record must hold for every
+    # operand, including one corrected independently during a later audit.
+    for keys in spec.get("common_issues", ()):
+        groups = {facts[k].revisions for k in keys}
+        if len(groups) != 1 or len(next(iter(groups))) != 1:
+            raise ValueError("record does not have a single governing issue")
 
     def fill(value):
         if type(value) in (int, float):

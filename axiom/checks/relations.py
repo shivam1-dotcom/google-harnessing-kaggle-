@@ -155,7 +155,9 @@ ENTIRE = re.compile(
 COMPLEX = re.compile(
     r"\b(?:point|moment|overhang\w*|offset\w*|self[- ]?weight|additional|incline\w*|slope\w*|"
     r"oblique|horizontal|axial|fixed|twist\w*|cantilever\w*|intermediate|continuous|couple|"
-    r"partial\w*|segments?|zones?|portions?|starts?|ends? at|between|quarter|central|middle|third|half|"
+    r"partial\w*|segments?|zones?|portions?|"
+    r"starts?(?!\s+(?:(?:each|every|the)\s+)?(?:note|row|record|paragraph|report|section|table)\s+with\b)|"
+    r"ends? at|between|quarter|central|middle|third|half|"
     r"first (?!read|verify|write|open)|last|line load (?:only|restricted)|restricted|west edge|east edge|"
     r"imposed displacement|separate spans|multi[- ]?span|not loaded|from x|second (?:uniform|load)|"
     r"concentrated|triangular|trapezoid\w*|vary\w*|vari\w*|non[- ]?uniform|patch|"

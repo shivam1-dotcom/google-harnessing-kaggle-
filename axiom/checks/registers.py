@@ -41,6 +41,7 @@ class Register:
     method: str
     rows: list[dict]
     _aligned_view: dict[tuple, RecordIndex] = field(default_factory=dict, compare=False, repr=False)
+    json_path: tuple[str, ...] = ()
 
     def view(self, match):
         labels = tuple((subject(k), k) for k in match if subject(k))
@@ -74,7 +75,7 @@ def _json_tables(raw: bytes):
             simple = {k: v for k, v in obj.items() if not isinstance(v, (dict, list))}
             checks.extend((keys + (k,), v) for k, v in obj.items() if isinstance(v, (dict, list)))
             if simple:
-                records.append(Register(str(list(keys)), "json", [simple]))
+                records.append(Register(str(list(keys)), "json", [simple], json_path=keys))
         elif isinstance(obj, list):
             inspected += len(obj)
             if any(isinstance(r, (list, dict)) for r in obj):
@@ -83,7 +84,7 @@ def _json_tables(raw: bytes):
                 ):
                     raise ValueError("mixed or nested JSON records")
                 inspected += sum(len(r) for r in obj)
-                records.append(Register(str(list(keys)), "json", obj))
+                records.append(Register(str(list(keys)), "json", obj, json_path=keys))
         else:
             raise ValueError("expected a JSON register")
         if len(checks) > MAX_TABLES or inspected > MAX_CELLS:
@@ -91,7 +92,7 @@ def _json_tables(raw: bytes):
     return records
 
 
-def _tables(raw: bytes, path: str):
+def read_tables(raw: bytes, path: str) -> list[Register]:
     ext = PurePosixPath(path).suffix.lower()
     if not raw or len(raw) > MAX_BYTES or ext not in TABLES:
         raise ValueError("unreadable register")
@@ -170,7 +171,7 @@ def discover(raw: bytes, path: str, anchor: dict, *, cache: dict) -> list[Readin
     cache_key = ("registers", path, digest)
     tables = cache.get(cache_key)
     if tables is None:
-        tables = _tables(raw, path)
+        tables = read_tables(raw, path)
         if len(cache) < 8 and sum(len(r) for t in tables for r in t.rows) <= MAX_CELLS:
             cache[cache_key] = tables
     expected = _metric(anchor.get("field", "value"))
