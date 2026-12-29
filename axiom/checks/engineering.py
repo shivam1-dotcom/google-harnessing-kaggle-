@@ -13,7 +13,7 @@ from functools import lru_cache
 from time import perf_counter
 
 from ..evidence import exact_unit, number, unit
-from . import Check, State, compare, result
+from . import Check, State, compare, feeder, result
 from .accumulation import SIGNALS, segment
 from .recalculation import RecalculationError, recalculate
 from .sources import Formula, rows_from, table_records
@@ -56,6 +56,7 @@ METHODS = {
         "ampacity": "A",
         "factor": "1",
     },
+    "balanced_three_phase": feeder.FIELDS,
     "steady_sensible_heat": {
         "time": "s",
         "sample_time": "s",
@@ -78,6 +79,7 @@ EXPLANATIONS = {
     "vertical_equilibrium": "signed vertical forces at x positions, including support reactions. Use resultants at centroids for distributed loads. No other applied moments.",
     "rectangular_clearance": "axis-aligned rectangular site and object in the same project frame, uniform setback.",
     "two_wire_dc": "resistive equal outgoing and return conductors. One-way length, single-conductor resistance per length at operating temperature, project-supplied derating and percent limit.",
+    "balanced_three_phase": "Sinusoidal lagging load. Total active power, line current, line-to-line nominal and projected drop, one-way length, series r and x. Project limits only.",
     "steady_sensible_heat": "single-phase, constant specific heat, same-time signed temperature difference in K, no other heat terms.",
     "mass_balance": "same-time rates on a common control volume, signed rate of storage.",
 }
@@ -166,6 +168,10 @@ def invariant(
         ):
             return unknown("missing or aliased columns")
         records = table_records(rows_from(raw, path, sheet))
+        if method == "balanced_three_phase" and any(
+            label(row, columns["phases"], scalar=True) != "1" for row in records
+        ):
+            return unknown("phase count must be unscaled")
         if any(
             isinstance(r.get(id_column), Formula) or str(r.get(id_column, "")).lstrip().startswith("=")
             for r in records
@@ -380,6 +386,8 @@ def _evaluate(data, method, required, ids, prefix, base, tol):
                 row["north"] - row["y_max"],
             )
             test(key + "/containment", valid and clear >= row["setback"], clear, row["setback"], "m")
+        elif method == "balanced_three_phase":
+            feeder.verify(row, key, tol, test)
         elif method == "two_wire_dc":
             amps, length = row["current"], row["length"]
             if (
