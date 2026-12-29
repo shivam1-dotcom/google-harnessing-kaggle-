@@ -131,7 +131,10 @@ def positive_inputs(c: Contracts) -> bool:
         ):
             continue
         for _, path in extract_paths(line):
-            confirmed.add(destination(path, c.workdir))
+            try:
+                confirmed.add(destination(path, c.workdir))
+            except ValueError:
+                return False
     return c.sources <= confirmed
 
 

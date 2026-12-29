@@ -38,6 +38,7 @@ def select_rows(
     columns: list[str] | None = None,
     sheet: str = "",
     header_row: int = 1,
+    literal: bool = False,
 ) -> dict:
     """Return every exact hit, in requested order. Do not adjudicate revisions here.
 
@@ -66,6 +67,8 @@ def select_rows(
     headers = list(records[0])
     if len({name.casefold() for name in headers}) != len(headers) or id_field not in headers:
         raise ValueError("ambiguous header or ID field")
+    if literal and table[header_row - 1] != headers:
+        raise ValueError("cannot preserve nontext or padded headings literally")
     columns = headers if columns is None else columns
     if (
         not isinstance(columns, list)
@@ -97,6 +100,8 @@ def select_rows(
         selected = [record[k] for k in names]
         if any(isinstance(v, Formula) or str(v).startswith("=") for v in selected):
             raise ValueError("selected cells include formulas, check the saved workbook independently")
+        if literal and any(not isinstance(record[k], str) for k in [id_field, *columns]):
+            raise ValueError("literal export requires text cells, check printed formatting explicitly")
         by_id[str(ident)].append([index, *("" if v is None else str(v) for v in selected)])
     result = {
         "sha256": hashlib.sha256(raw).hexdigest(),

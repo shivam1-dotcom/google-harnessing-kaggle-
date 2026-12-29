@@ -64,8 +64,11 @@ TOOLS = [
                 "scratch",
                 "saved",
                 "apps",
+                "application_dependencies",
+                "conflict",
                 "unavailable_apps",
                 "projects",
+                "projections",
                 "claims",
                 "issues",
             ],
@@ -143,7 +146,9 @@ TOOLS = [
         "table_rows",
         "Look up exact text IDs in a CSV, TSV or named XLSX sheet. Supply id_field and ids. "
         "Optional columns are exact headings. Every row starts with its 1-based record number "
-        "followed by the returned headings. Check missing and repeated IDs before selecting any issue.",
+        "followed by the returned headings. Check gaps and duplicates. Only for an explicit request "
+        "to copy literal text fields, set save_to to a new CSV or TSV and list all columns in order "
+        "including the ID. Omitting save_to always reads without writing.",
         ["path", "id_field", "ids"],
         path=S,
         id_field=S,
@@ -151,6 +156,7 @@ TOOLS = [
         columns=SS,
         sheet=S,
         header_row=INTEGER,
+        save_to=S,
     ),
     tool(
         "view_image",

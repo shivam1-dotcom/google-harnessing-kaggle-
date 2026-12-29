@@ -73,9 +73,12 @@ def _note(state: dict, limit: int) -> str:
         "issues",
         "saved",
         "apps",
+        "application_dependencies",
+        "conflict",
         "unavailable_apps",
         "contracts",
         "projects",
+        "projections",
         "claims",
     ):
         if key not in state:
