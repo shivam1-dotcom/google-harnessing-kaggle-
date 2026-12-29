@@ -8,6 +8,7 @@ import io
 import json
 import re
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import PurePosixPath
@@ -67,19 +68,26 @@ class Formula(str):
     """Only cells with a real worksheet formula element receive this type."""
 
 
-def spreadsheet(raw: bytes, name: str = "", *, first: bool = True) -> tuple[str, list[list]]:
-    """Read formulas, never trust the cache. Bound sparse sheet expansion."""
+@contextmanager
+def workbook(raw: bytes):
+    """Keep a single, read-only view while resolving internal sheet references."""
     import openpyxl
 
     guard_zip(raw)
     wb = openpyxl.load_workbook(io.BytesIO(raw), data_only=False, read_only=True, keep_links=False)
     try:
+        yield wb
+    finally:
+        wb.close()
+
+
+def spreadsheet(raw: bytes, name: str = "", *, first: bool = True) -> tuple[str, list[list]]:
+    """Read formulas, never trust the cache. Bound sparse sheet expansion."""
+    with workbook(raw) as wb:
         if not name and not first:
             raise ValueError("specify a sheet")
         ws = wb[name] if name else wb.worksheets[0]
         return ws.title, sheet_rows(ws)
-    finally:
-        wb.close()
 
 
 def sheet_rows(ws) -> list[list]:

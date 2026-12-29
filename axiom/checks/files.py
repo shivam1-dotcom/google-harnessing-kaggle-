@@ -20,9 +20,10 @@ from .sources import (
     Formula,
     document,
     rows_from,
-    spreadsheet,
+    sheet_rows,
     table_records,
     unique_dict,
+    workbook,
 )
 
 TABLE = {".csv", ".tsv", ".xlsx"}
@@ -179,7 +180,7 @@ def inspect_file(
         if (
             (headers or ids or id_field or expected_rows is not None)
             and ext not in TABLE
-            or (sheet or formulas)
+            or (sheet or formulas is not None)
             and ext != ".xlsx"
             or (members or exact_members)
             and ext != ".zip"
@@ -188,8 +189,15 @@ def inspect_file(
         ):
             check("/applicability", None, ext, "compatible requested checks")
         if ext in TABLE:
+            checked_formulas = []
             if ext == ".xlsx":
-                actual_sheet, rows = spreadsheet(raw, sheet)
+                with workbook(raw) as wb:
+                    ws = wb[sheet] if sheet else wb.worksheets[0]
+                    actual_sheet, rows = ws.title, sheet_rows(ws)
+                    if formulas is not None:
+                        checked_formulas = check_formulas(
+                            path, rows, formulas, title=actual_sheet, workbook=wb
+                        )
                 if sheet:
                     check("/sheet", actual_sheet == sheet, actual_sheet, sheet)
             else:
@@ -235,8 +243,7 @@ def inspect_file(
                     if len(a) != len(b) or not all(equal(x, y) for x, y in zip(a, b, strict=True)):
                         mismatches.append(i + 1)
                 check("/values", not mismatches, mismatches, "no changed rows")
-            if formulas:
-                checks.extend(check_formulas(path, rows, formulas))
+            checks.extend(checked_formulas)
             text = "\n".join("\t".join(str(c) for c in row) for row in rows)
         elif ext in TEXT:
             text = document(raw, path, page)

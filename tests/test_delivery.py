@@ -12,6 +12,7 @@ from harness import Worker
 from tests.memory import Memory
 from tests.mutations import workbook
 from tests.simulator import Evaluator, Model, call, server
+from tests.test_multisheet import EXPECTED, INPUT, book
 
 
 @pytest_asyncio.fixture
@@ -106,6 +107,24 @@ async def test_scratch_binary_and_archive_are_transactional(worker):
     with pytest.raises(Regression):
         await worker.dispatch("publish_files", dict(files={"book.xlsx": path}))
     assert worker.session.files["/app/book.xlsx"] == old
+
+
+@pytest.mark.asyncio
+async def test_cross_tab_check_survives_a_weaker_probe_and_rejects_a_cached_replacement(worker):
+    temp = worker.io.scratch + "/bill.xlsx"
+    publish = dict(files={"book.xlsx": temp})
+    old = book()
+    worker.session.files[temp] = old
+    await worker.dispatch("publish_files", publish)
+    await worker.dispatch("verify_file", dict(path="book.xlsx", sheet="Bill", formulas=EXPECTED))
+    await worker.dispatch("verify_file", dict(path="book.xlsx"))
+    worker.session.files[temp] = book(changes={(INPUT, "B3"): 200}, cached=True)
+    with pytest.raises(Regression):
+        await worker.dispatch("publish_files", publish)
+    assert worker.session.files["/app/book.xlsx"] == old
+    worker.session.files[temp] = book(extra=True)
+    await worker.dispatch("publish_files", publish)
+    assert worker.session.files["/app/book.xlsx"] == worker.session.files[temp]
 
 
 @pytest.mark.asyncio

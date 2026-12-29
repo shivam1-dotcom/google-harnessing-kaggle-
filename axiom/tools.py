@@ -183,8 +183,9 @@ TOOLS = [
     tool(
         "verify_file",
         "Reopen a saved file, check its format, mandatory strings, columns, unique IDs and critical SUM formulas. "
-        "formulas maps cell to {range, value} for a SUM, or {expression, value} for exact same-sheet "
-        "A1 arithmetic using =, +, -, *, /, parentheses and SUM(first:last). Optional absolute tolerance. "
+        "formulas maps cell on sheet to {range, value} for a SUM, or {expression, value} for exact "
+        "internal A1 arithmetic using =, +, -, *, /, parentheses, SUM(first:last), and Tab!A1. "
+        "Optional absolute tolerance. "
         "Supply independently expected numeric values. For ZIP, required gives "
         "exact member names, members maps each path to its own file checks. Use exact_members for an exact set.",
         ["path"],
