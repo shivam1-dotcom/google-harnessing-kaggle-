@@ -122,6 +122,20 @@ class Transfer:
     def path(self):
         return self.contract.destination
 
+    def progress(self) -> str:
+        """Return only the state of an explicitly requested repeated reading."""
+        if not self.require_agreement:
+            return ""
+        if self.disagreement:
+            return "The two observations disagree. Withhold the file and report the discrepancy."
+        if self.uncertain:
+            return "A reading is ambiguous. Withhold this file."
+        if len(self.observations) == 1:
+            return "One valid observation. Make one more read of the same tool before any write."
+        if len(self.observations) == 2:
+            return "Both readings agree. Use the observed value and preserve its exact spelling."
+        return "The task requires two matching observations."
+
     @property
     def source(self):
         return stable("application-read", self.query)
