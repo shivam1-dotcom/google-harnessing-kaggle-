@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import json
 import re
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
@@ -479,6 +480,14 @@ class SelectionOffer:
             destination=self.request.target,
             unique_records=len(self.proposal.table) - 1,
         )
+
+    def display(self, clean) -> str | None:
+        """The worker may approve only a complete and unchanged preview."""
+        try:
+            data = json.dumps({**self.preview, "table": self.proposal.table}, ensure_ascii=False)
+            return data if len(data.encode()) <= 5400 and clean(data) == data else None
+        except (ValueError, TypeError):
+            return None
 
 
 async def prepare_selection(io: TaskIO, budget) -> SelectionOffer | Retained | None:
