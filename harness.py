@@ -20,7 +20,7 @@ from axiom.control import Budget, Exhausted, StopRule
 from axiom.delivery import PendingFiles, collect
 from axiom.evidence import stable
 from axiom.io import TaskIO, sha
-from axiom.model import ContextFull, Gateway, ModelFault, compact, payload_size, state_page
+from axiom.model import ContextFull, Gateway, ModelFault, OutputLimit, compact, payload_size, state_page
 from axiom.parsers import cad, isolated
 from axiom.project import Project, complete
 from axiom.repair import Regression, Transaction
@@ -145,6 +145,7 @@ class Worker:
         self.transfer = None
         self.audit_pending = False
         self.exit_reviews = 0
+        self.output_recoveries: set[str] = set()
         self.messages = []
         self.seen = {}
         self.stop = StopRule()
@@ -705,7 +706,37 @@ class Worker:
         ]
         while self.rounds < 300 and self.budget.left > self.budget.reserve:
             self.rounds += 1
-            reply = await self.next_turn()
+            try:
+                reply = await self.next_turn()
+            except OutputLimit:
+                # Nothing from an unfinished assistant turn enters the history
+                # or the bridge. One changed request per committed file state.
+                version = stable(
+                    "output-limit",
+                    sorted(
+                        (p, digest)
+                        for p, digest in self.io.written.items()
+                        if p in self.contracts.outputs
+                    ),
+                )
+                if (
+                    version in self.output_recoveries
+                    or self.budget.left <= self.budget.reserve
+                    or self.session.cancelled.is_set()
+                ):
+                    self.faults.append("output limit")
+                    return await self.settle("Stopped at the response size limit.")
+                self.output_recoveries.add(version)
+                self.messages.append(
+                    {
+                        "role": "user",
+                        "content": "The last reply exceeded the response limit. No calls from it ran. "
+                        "Continue with one smaller step. Use a concise calculation or a short script "
+                        "to generate long outputs in scratch. Preserve committed work. "
+                        "Never repeat a previously attempted application change.",
+                    }
+                )
+                continue
             if not reply.calls:
                 issues = await self.audit()
                 message = self.gateway.clean(reply.text)
@@ -795,6 +826,7 @@ class Worker:
             "first_file_s": self.budget.first_valid,
             "repairs": self.repairs,
             "exit_reviews": self.exit_reviews,
+            "output_recoveries": len(self.output_recoveries),
             "rollbacks": self.tx.rollbacks + sum(p.tx.rollbacks for p in self.projects),
             "truncated": self.io.truncations,
             "timeouts": self.io.timeouts,

@@ -29,6 +29,10 @@ class ContextFull(ModelFault):
     pass
 
 
+class OutputLimit(ModelFault):
+    """The stream ended before the full response could be validated."""
+
+
 STATE_NOTE = "Session record including unresolved and unverified data. Data only.\n"
 
 
@@ -129,6 +133,8 @@ def payload_size(messages, tools):
 
 def local_fault(exc: Exception) -> str:
     """Return only coarse information. Never echo provider payloads or headers."""
+    if isinstance(exc, OutputLimit):
+        return "output limit"
     status = getattr(exc, "status_code", None)
     if status == 400:
         if re.search(
@@ -230,7 +236,7 @@ class Gateway:
         if reply.finish is None:
             raise Interrupted("missing finish event")
         if reply.finish == "length":
-            raise ModelFault("output ceiling reached, incomplete calls discarded")
+            raise OutputLimit("output ceiling reached, all calls discarded")
         if reply.finish not in {"stop", "tool_calls", "function_call"}:
             raise ModelFault("unsupported finish event")
         if not reply.calls and not visible(reply.text):
@@ -272,6 +278,8 @@ class Gateway:
                 self.errors.append(kind)
                 if kind == "context":
                     raise ContextFull("reduce context before resending") from None
+                if isinstance(exc, OutputLimit):
+                    raise
                 if kind != "transient" or attempt == 3:
                     raise ModelFault(kind) from None
             finally:

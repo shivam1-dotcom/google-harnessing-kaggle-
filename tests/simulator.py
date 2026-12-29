@@ -27,6 +27,10 @@ def call(name, args, ident):
     return {"name": name, "args": args, "id": ident}
 
 
+class CutOff(list):
+    """Tool deltas may look complete even though generation stopped at the output limit."""
+
+
 class Model:
     def __init__(self, script):
         self.script = list(script)
@@ -169,7 +173,7 @@ class Model:
                     )
                 for i, _, data, pivot in reversed(payloads):
                     chunk({"tool_calls": [{"index": i, "function": {"arguments": data[pivot:]}}]})
-                chunk({}, "tool_calls")
+                chunk({}, "length" if isinstance(step, CutOff) else "tool_calls")
             else:
                 chunk({"content": str(step)})
                 chunk({}, "stop")
