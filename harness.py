@@ -193,6 +193,8 @@ class Worker:
         self.register_focus = False
         self.lookups = 0
         self.recent_reads = []
+        self.literal_queries = 0
+        self.pinned_continuations = 0
         self.projections: dict[str, Projection] = {}
         self.standard_messages = []
         self.queries = {}
@@ -549,6 +551,8 @@ class Worker:
                 },
             )
             del self.recent_reads[24:]
+            self.literal_queries += int("find" in view)
+            self.pinned_continuations += int(bool(opts.get("sha256")) and opts.get("start", 1) > 1)
             return view
         if name == "table_rows":
             path = self.io.path(args["path"])
@@ -1292,6 +1296,8 @@ class Worker:
             and not self.register_focus,
             "register_focus": self.register_focus,
             "register_lookups": self.lookups,
+            "literal_queries": self.literal_queries,
+            "pinned_continuations": self.pinned_continuations,
             "register_exports": len(self.projections),
             "register_withheld": bool(self.register_hold),
             "method_rejections": self.method_rejections,

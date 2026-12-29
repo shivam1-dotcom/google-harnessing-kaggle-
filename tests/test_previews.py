@@ -159,6 +159,8 @@ async def test_worker_reports_locations_after_compaction_and_rejects_version_cha
     (reading,) = json.loads(body(3)["json"])
     assert reading["find"] == "Q-17" and reading["sha256"] == hashlib.sha256(raw).hexdigest()
     assert "240" not in reading.values()
+    assert task.logs[-1]["literal_queries"] == 1
+    assert task.logs[-1]["pinned_continuations"] == 0
     assert not task.memory.promoted
     files = [frame for frame in task.frames if frame["type"] == "read_file"]
     assert len(files) == 2 and all("offset" not in frame for frame in files)
