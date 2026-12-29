@@ -142,7 +142,7 @@ class Session:
     try:
       async for frame in self.ws:
         try:
-          msg = json.loads(frame)
+          msg = json.loads(frame) if isinstance(frame, str) else None
         except ValueError:
           msg = None
         if not isinstance(msg, dict):
@@ -400,7 +400,7 @@ class Session:
     return {
         "status": result["status"],
         "headers": result.get("headers") or {},
-        "body": base64.b64decode(result.get("body_b64") or ""),
+        "body": base64.b64decode(result.get("body_b64") or "", validate=True),
         "truncated": bool(result.get("truncated")),
     }
 

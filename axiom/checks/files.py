@@ -149,10 +149,10 @@ def inspect_file(
                 )
                 check("", image.format == mime, image.format, mime)
             text = ""
-        elif ext == ".ifc":
-            from .geometry import inspect_ifc
+        elif ext in {".ifc", ".dxf"}:
+            from .geometry import inspect_model
 
-            checks.extend(inspect_ifc(path, raw))
+            checks.extend(inspect_model(path, raw))
             text = ""
         else:
             return [result(key, State.UNKNOWN, ext, "supported parser", **base)]

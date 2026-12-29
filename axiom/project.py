@@ -332,6 +332,29 @@ class Project:
             return
         await self.scan()
         sources, decisions = self.source_checks()
+        for c in sources:
+            name = c.key.split("/", 1)[1]
+            choice = decisions[name]
+            readings = sorted(self.evidence[name], key=lambda r: r.source.id)
+            # Keep both masked alternatives and primary locators through compaction.
+            q = replace(
+                self.facts[name],
+                lineage=choice.proven
+                if c.state == State.PASS
+                else tuple(r.source.id for r in readings),
+                alternatives=tuple(
+                    f"{r.value} {r.unit} @ {r.source.id}"
+                    for r in readings
+                    if c.state != State.PASS or r.source.id not in choice.proven
+                ),
+                kind="observed"
+                if c.state == State.PASS
+                else "unknown"
+                if c.state == State.UNKNOWN
+                else "inferred",
+            )
+            self.facts[name] = q
+            self.graph.put(q)
         self.initial = self.checks = saved_checks + sources
         self.findings(self.checks)
         if not complete(saved_checks):

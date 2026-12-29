@@ -118,7 +118,14 @@ class Graph:
         if old is not None and old != node:
             if type(old) is not type(node):
                 raise ValueError("node type changed")
-            self.invalidate(node.id)
+            # Annotating an unchanged reading does not change any numeric dependency.
+            if not (
+                isinstance(node, Quantity)
+                and isinstance(old, Quantity)
+                and (node.value, node.unit, node.frame, node.uncertainty)
+                == (old.value, old.unit, old.frame, old.uncertainty)
+            ):
+                self.invalidate(node.id)
         self.nodes[node.id] = node
         return node.id
 
@@ -181,7 +188,16 @@ class Graph:
                 case Source():
                     keep[key] = [node.path, node.locator, node.revision, node.status, node.frame]
                 case Quantity():
-                    keep[key] = [str(node.value), node.unit, node.kind, node.frame, node.alternatives]
+                    keep[key] = [
+                        str(node.value),
+                        node.unit,
+                        node.kind,
+                        node.frame,
+                        node.alternatives,
+                        node.lineage,
+                    ]
+                case Calculation():
+                    keep[key] = [node.expression, node.inputs, node.assumptions, node.checks]
                 case Requirement():
                     keep[key] = [node.destination, node.predicate, node.status]
                 case Deliverable():
@@ -239,6 +255,11 @@ _units((2, 1, -2, 0, 0), "J", {"J": "1", "kJ": "1000", "kWh": "3.6e6", "N*m": "1
 _units((2, 1, -3, 0, 0), "W", {"W": "1", "kW": "1000", "MW": "1e6"})
 _units((2, 1, -3, -1, 0), "V", {"V": "1", "mV": ".001", "kV": "1000"})
 _units((2, 1, -3, -2, 0), "ohm", {"ohm": "1", "Ω": "1", "mΩ": ".001"})
+_units(
+    (1, 1, -3, -2, 0),
+    "ohm/m",
+    {"ohm/m": "1", "Ω/m": "1", "ohm/km": ".001", "Ω/km": ".001", "mΩ/m": ".001"},
+)
 _units((1, 0, -1, 0, 0), "m/s", {"m/s": "1", "mm/s": ".001"})
 _units((3, 0, -1, 0, 0), "m3/s", {"m3/s": "1", "L/s": ".001", "m3/h": str(Decimal(1) / 3600)})
 _units((0, 1, -1, 0, 0), "kg/s", {"kg/s": "1", "g/s": ".001"})

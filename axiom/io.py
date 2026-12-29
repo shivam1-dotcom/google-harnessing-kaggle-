@@ -91,13 +91,15 @@ class TaskIO:
             raise taskbridge.TaskError("incorrect or excessive file size")
         return raw
 
-    async def stage(self, path: str, raw: bytes) -> None:
+    async def stage(self, path: str, raw: bytes) -> bytes:
         if self.path(path) != path or not path.startswith(self.scratch + "/") or len(raw) > MAX_READ:
             raise ValueError("invalid staging request")
         if await self.session.write_file(path, raw) != len(raw):
             raise taskbridge.TaskError("short write")
-        if await self.read(path) != raw:
+        saved = await self.read(path)
+        if saved != raw:
             raise taskbridge.TaskError("staging read-back differs")
+        return saved
 
     async def command(self, command: str, timeout_sec: int = 120) -> dict[str, Any]:
         reply = await self.session.exec(safe_command(command), timeout_sec)

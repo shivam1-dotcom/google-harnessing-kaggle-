@@ -12,11 +12,14 @@ from pathlib import PurePosixPath
 import taskbridge
 from axiom.apps import Applications
 from axiom.checks import State, result
+from axiom.checks.claims import audit_claim
+from axiom.checks.engineering import invariant
 from axiom.checks.files import inspect_file, summary
 from axiom.control import Budget, Exhausted, StopRule
 from axiom.evidence import stable
 from axiom.io import TaskIO, sha
 from axiom.model import ContextFull, Gateway, ModelFault, compact, payload_size
+from axiom.parsers import cad, isolated
 from axiom.project import Project, complete
 from axiom.repair import Regression, Transaction
 from axiom.requirements import Contracts
@@ -36,6 +39,8 @@ For complex drawings, reports, models and files use the available task-side soft
 scratch before replacing destinations. Preserve originals and unrelated content. Save useful files by
 about 30% of the available time. Never install packages at runtime. Read back each actual delivery and
 test a plausible source or unit error. A formula string or agreement between copies is insufficient.
+Use verify_claim for important numeric claims in independently written files, check_table for applicable
+invariants and inspect_cad for geometry. If an image cannot be sent, try embedded text and vector data.
 For an app, find the tool, read the destination, preview the intended change, commit once, reconcile the
 actual state. Never repeat an uncertain action. If evidence conflicts, state conditional conclusions.
 Return the requested answer plus a concise list of files or actions, governing results, evidence locators,
@@ -87,6 +92,8 @@ class Worker:
         self.gateway = Gateway(session, self.budget)
         self.projects = []
         self.probes = {}
+        self.review_specs = {}
+        self.claims = {}
         self.checks = []
         self.images = []
         self.tools = TOOLS + (APP_TOOLS if session.mcp_servers else [])
@@ -106,8 +113,44 @@ class Worker:
             "apps": self.apps.summary(),
             "unavailable_apps": self.apps.failures,
             "projects": [p.graph.compact() for p in self.projects],
+            "claims": [item.graph.compact() for item in self.claims.values()],
             "issues": [c.public() for c in self.checks if c.state != State.PASS][:30],
         }
+
+    async def inspect(self, path, raw, options):
+        if raw and PurePosixPath(path).suffix.lower() in {".ifc", ".dxf"}:
+            _, checks = await cad(path, raw)
+            if options:
+                checks.append(
+                    result(
+                        "cad/unsupported",
+                        State.UNKNOWN,
+                        "table or text options",
+                        "use inspect_cad",
+                        outputs=(path,),
+                    )
+                )
+            return checks
+        return await asyncio.to_thread(inspect_file, path, raw, missing=raw is None, **options)
+
+    async def review(self, name, args):
+        path = self.io.path(args["output"]["path"] if name == "verify_claim" else args["path"])
+        ident = stable("review", name, args)
+        report = {}
+        if name == "verify_claim":
+            outcome = await audit_claim(self.io, **args)
+            self.claims[ident] = outcome
+            checks = [outcome.check]
+        else:
+            raw = await self.io.read(path, missing=True)
+            opts = {k: v for k, v in args.items() if k != "path"}
+            if raw is None:
+                checks = [result("file/" + path, State.FAIL, "missing", "present", outputs=(path,))]
+            elif name == "inspect_cad":
+                report, checks = await cad(path, raw, **opts)
+            else:
+                checks = await asyncio.to_thread(invariant, raw, path, **opts)
+        return report, checks
 
     async def dispatch(self, name: str, args: dict):
         if self.gateway.key in json.dumps(args, ensure_ascii=False):
@@ -134,6 +177,21 @@ class Worker:
         if name == "view_image":
             self.images.append(await asyncio.to_thread(image_payload, await self.io.read(args["path"])))
             return {"attached": "image follows tool responses"}
+        if name == "view_page":
+            path = self.io.path(args["path"])
+            data = await isolated(
+                "crop", path, await self.io.read(path), {k: v for k, v in args.items() if k != "path"}
+            )
+            self.images.append(
+                await asyncio.to_thread(image_payload, base64.b64decode(data["png"], validate=True))
+            )
+            return {"attached": "page crop follows tool responses"}
+        if name in {"verify_claim", "check_table", "inspect_cad"}:
+            if len(self.review_specs) >= 40:
+                raise ValueError("review limit")
+            report, checks = await self.review(name, args)
+            self.review_specs[stable("review", name, args)] = (name, args)
+            return {"report": report, "checks": [c.public() for c in checks]}
         if name == "write_file":
             path = self.contracts.permit(args["path"], scratch=self.io.scratch)
             if any(path in p.specs for p in self.projects):
@@ -161,7 +219,7 @@ class Worker:
             path = self.io.path(args["path"])
             options = {k: v for k, v in args.items() if k != "path"}
             raw = await self.io.read(path, missing=True)
-            checks = await asyncio.to_thread(inspect_file, path, raw, missing=raw is None, **options)
+            checks = await self.inspect(path, raw, options)
             if path not in self.contracts.sources:
                 self.contracts.declare(path, "reopen requested artifact")
                 self.probes[path] = options
@@ -226,9 +284,7 @@ class Worker:
                                 outputs=(path,),
                             )
                         )
-                verified = await asyncio.to_thread(
-                    inspect_file, path, raw, missing=raw is None, **self.probes.get(path, {})
-                )
+                verified = await self.inspect(path, raw, self.probes.get(path, {}))
                 checks.extend(verified)
             except taskbridge.TaskError:
                 checks.append(
@@ -240,6 +296,12 @@ class Worker:
                         outputs=(path,),
                     )
                 )
+        for name, args in self.review_specs.values():
+            try:
+                _, rerun = await self.review(name, args)
+                checks.extend(rerun)
+            except (taskbridge.TaskError, ValueError, OSError):
+                checks.append(result("read/" + name, State.UNKNOWN, "unavailable", "complete evidence"))
         for p in self.projects:
             checks.extend(c for c in p.checks if c.state != State.PASS)
         for i, action in enumerate(self.apps.summary()):
@@ -391,7 +453,11 @@ class Worker:
                 [m["content"].rsplit("\nRemaining", 1)[0] for m in results],
             )
             progress = prior != (dict(self.io.written), len(self.apps.actions), self.repairs)
-            if self.stop.update(signature, progress, new_evidence=progress) and self.stop.stalled >= 2:
+            # Distinct, successful reads are progress before any outputs exist.
+            learned = signature not in self.stop.seen and any(
+                not row["content"].startswith('{"error":') for row in results
+            )
+            if self.stop.update(signature, progress or learned, new_evidence=progress):
                 self.faults.append("repeated unchanged action")
                 self.session.final_message = self.closing(
                     "Stopped after repeated actions without progress."

@@ -293,6 +293,14 @@ def resolve(
         return unknown("coordinate frame conflict")
     if frame and any(not r.source.frame for r in rows):
         return unknown("source frame not established")
+    if any(r.source.status and r.source.status not in ACTIVE | STALE | DRAFT for r in rows):
+        return unknown("unrecognized issue status")
+    revisions = {}
+    for r in rows:
+        s = r.source
+        metadata = (s.status, s.supersedes)
+        if s.revision and revisions.setdefault(s.revision, metadata) != metadata:
+            return unknown("conflicting metadata for same revision")
     candidates = [r for r in rows if r.source.status not in STALE | DRAFT]
     superseded = {
         r.source.supersedes for r in candidates if r.source.supersedes and r.source.status in ACTIVE
@@ -314,6 +322,8 @@ def resolve(
     current = [r for r in candidates if r.source.revision not in superseded]
     if not current:
         return unknown("no applicable issue")
+    if any(r.source.supersedes and not r.source.revision for r in current):
+        return unknown("superseding revision not identified")
     if len(current) < len(rows) and not all(r.source.status in ACTIVE for r in current):
         return unknown("no explicit governing issue")
     try:

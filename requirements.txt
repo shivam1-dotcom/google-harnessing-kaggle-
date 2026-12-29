@@ -8,6 +8,10 @@ defusedxml==0.7.1
     # via -r requirements.in
 et-xmlfile==2.0.0
     # via openpyxl
+ezdxf==1.4.5
+    # via -r requirements.in
+fonttools==4.69.1
+    # via ezdxf
 h11==0.16.0 ; sys_platform != 'emscripten'
     # via httpcore2
 httpcore2==2.18.4 ; sys_platform != 'emscripten'
@@ -20,10 +24,21 @@ idna==3.22
     # via
     #   anyio
     #   httpx2
+ifcopenshell==0.8.5
+    # via -r requirements.in
+isodate==0.7.2
+    # via ifcopenshell
 jiter==0.21.0
     # via openai
+lark==1.3.1
+    # via ifcopenshell
 lxml==6.2.1
     # via python-docx
+numpy==2.6.0
+    # via
+    #   ezdxf
+    #   ifcopenshell
+    #   shapely
 openai==3.26.1
     # via -r requirements.in
 openpyxl==3.1.5
@@ -34,10 +49,18 @@ pydantic==2.14.4
     # via openai
 pydantic-core==2.50.5
     # via pydantic
+pyparsing==3.3.4
+    # via ezdxf
 pypdf==6.8.0
     # via -r requirements.in
+pypdfium2==5.16.1
+    # via -r requirements.in
+python-dateutil==4.0.0
+    # via ifcopenshell
 python-docx==1.2.0
     # via -r requirements.in
+shapely==2.2.0
+    # via ifcopenshell
 sniffio==1.3.1
     # via openai
 truststore==0.10.5 ; sys_platform != 'emscripten'
@@ -47,7 +70,9 @@ truststore==0.10.5 ; sys_platform != 'emscripten'
 typing-extensions==4.16.0
     # via
     #   anyio
+    #   ezdxf
     #   httpx2
+    #   ifcopenshell
     #   openai
     #   pydantic
     #   pydantic-core
@@ -55,5 +80,7 @@ typing-extensions==4.16.0
     #   typing-inspection
 typing-inspection==0.4.5
     # via pydantic
+tzdata==2026.6
+    # via python-dateutil
 websockets==15.0.1
     # via -r requirements.in

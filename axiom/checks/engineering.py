@@ -1,0 +1,211 @@
+"""Independent invariants on saved table rows, with explicit method applicability.
+
+Each mapping supplies column names, not worker-computed totals. Optional limits
+are taken from the rows. Nothing here certifies a standard or a safe design.
+"""
+
+from __future__ import annotations
+
+import re
+from decimal import Decimal
+from time import perf_counter
+
+from ..evidence import convert, number
+from . import Check, State, compare, result
+from .sources import rows_from, table_records
+
+METHODS = {
+    "vertical_equilibrium": {"x": "m", "force": "N"},
+    "rectangular_clearance": {
+        "west": "m",
+        "east": "m",
+        "south": "m",
+        "north": "m",
+        "x_min": "m",
+        "x_max": "m",
+        "y_min": "m",
+        "y_max": "m",
+        "setback": "m",
+    },
+    "two_wire_dc": {
+        "current": "A",
+        "length": "m",
+        "resistance_per_m": "ohm/m",
+        "nominal": "V",
+        "drop": "V",
+        "limit": "%",
+        "ampacity": "A",
+        "factor": "1",
+    },
+    "steady_sensible_heat": {
+        "time": "s",
+        "sample_time": "s",
+        "mass_flow": "kg/s",
+        "specific_heat": "J/kg/K",
+        "temperature_rise": "K",
+        "heat": "W",
+    },
+    "mass_balance": {
+        "time": "s",
+        "sample_time": "s",
+        "inflow": "kg/s",
+        "outflow": "kg/s",
+        "storage_rate": "kg/s",
+    },
+}
+EXPLANATIONS = {
+    "vertical_equilibrium": "signed vertical forces at x positions, including support reactions. Use resultants at centroids for distributed loads. No other applied moments.",
+    "rectangular_clearance": "axis-aligned rectangular site and object in the same project frame, uniform setback.",
+    "two_wire_dc": "resistive equal outgoing and return conductors. One-way length, single-conductor resistance per length at operating temperature, project-supplied derating and percent limit.",
+    "steady_sensible_heat": "single-phase, constant specific heat, same-time signed temperature difference in K, no other heat terms.",
+    "mass_balance": "same-time rates on a common control volume, signed rate of storage.",
+}
+
+
+def measure(row: dict, column: str, target: str) -> Decimal:
+    """Require printed units in the header (or an adjacent explicit unit column)."""
+    value = row[column]
+    matches = re.findall(r"\[([^\]]+)\]|\(([^()]+)\)", column)
+    caption = next((a or b for a, b in reversed(matches)), None)
+    printed = str(row.get(column + "_unit") or "").strip()
+    if printed and caption and printed != caption:
+        raise ValueError("unit labels disagree")
+    if not printed and not caption and target != "1":
+        raise ValueError("missing dimensional label")
+    return convert(value, printed or caption or "1", target)
+
+
+def invariant(
+    raw: bytes,
+    path: str,
+    method: str,
+    columns: dict[str, str],
+    *,
+    applicable: bool | None,
+    id_column: str,
+    expected_ids: list[str] | None = None,
+    sheet: str = "",
+    frame: str = "",
+    frame_column: str = "",
+    tolerance: float | str = 1e-6,
+    evidence: tuple[str, ...] = (),
+    truncated: bool = False,
+) -> list[Check]:
+    start = perf_counter()
+    base = {"outputs": (path,), "evidence": tuple(evidence), "start": start}
+    prefix = "engineering/" + path + "/" + method
+
+    def unknown(why):
+        return [result(prefix, State.UNKNOWN, why, "sufficient applicable data", **base)]
+
+    if applicable is False:
+        return [result(prefix, State.NA, "inapplicable", "", **base)]
+    if applicable is not True or method not in METHODS or truncated or not raw:
+        return unknown("method not established or incomplete file")
+    outcomes = []
+    try:
+        tol = number(tolerance)
+        if not 0 <= tol <= Decimal(".01"):
+            raise ValueError("tolerance must be a fraction <= 0.01")
+        required = METHODS[method]
+        if set(required) - columns.keys() or len({columns[k] for k in required}) != len(required):
+            return unknown("missing or aliased columns")
+        records = table_records(rows_from(raw, path, sheet))
+        ids = [str(r.get(id_column) if r.get(id_column) is not None else "").strip() for r in records]
+        if not records or len(records) > 10000:
+            return unknown("empty or excessive rows")
+        if (
+            not all(ids)
+            or len(ids) != len(set(ids))
+            or (expected_ids is not None and set(ids) != set(map(str, expected_ids)))
+        ):
+            return [result(prefix + "/coverage", State.FAIL, ids, expected_ids or "unique IDs", **base)]
+        outcomes.append(
+            result(
+                prefix + "/coverage",
+                State.PASS if expected_ids is not None else State.UNKNOWN,
+                len(ids),
+                len(expected_ids) if expected_ids is not None else "required ID list missing",
+                **base,
+            )
+        )
+        if method == "rectangular_clearance" and (not frame or not frame_column):
+            return unknown("assert a common project frame")
+        if frame and (not frame_column or any(r.get(frame_column) != frame for r in records)):
+            return unknown("mixed or unidentified frames")
+        data = [{k: measure(r, columns[k], u) for k, u in required.items()} for r in records]
+
+        def test(name, ok, obs, exp, unit="", allowed=0):
+            outcomes.append(
+                compare(prefix + "/" + name, ok, obs, exp, unit=unit, tolerance=str(allowed), **base)
+            )
+
+        def near(name, a, b, unit, scale=None):
+            bound = tol * (max(abs(a), abs(b), Decimal("1e-9")) if scale is None else scale)
+            test(name, abs(a - b) <= bound, a, b, unit, bound)
+
+        if method == "vertical_equilibrium":
+            if len(data) < 2 or len({p["x"] for p in data}) < 2:
+                return unknown("insufficient force locations")
+            forces = [p["force"] for p in data]
+            if not any(forces):
+                return unknown("all-zero free body")
+            origin = min(p["x"] for p in data)
+            moments = [p["force"] * (p["x"] - origin) for p in data]
+            near("vertical", sum(forces), 0, "N", sum(map(abs, forces)))
+            near("moment", sum(moments), 0, "N*m", sum(map(abs, moments)))
+            return outcomes
+        for key, row in zip(ids, data, strict=True):
+            if method == "rectangular_clearance":
+                valid = (
+                    row["west"] < row["east"]
+                    and row["south"] < row["north"]
+                    and row["x_min"] < row["x_max"]
+                    and row["y_min"] < row["y_max"]
+                    and row["setback"] >= 0
+                )
+                clear = min(
+                    row["x_min"] - row["west"],
+                    row["east"] - row["x_max"],
+                    row["y_min"] - row["south"],
+                    row["north"] - row["y_max"],
+                )
+                test(
+                    key + "/containment", valid and clear >= row["setback"], clear, row["setback"], "m"
+                )
+            elif method == "two_wire_dc":
+                amps, length = row["current"], row["length"]
+                if (
+                    min(amps, length, row["resistance_per_m"], row["ampacity"]) < 0
+                    or row["nominal"] <= 0
+                    or not 0 < row["factor"] <= 1
+                    or not 0 <= row["limit"] <= 100
+                ):
+                    test(key + "/range", False, "invalid inputs", "valid conductor conditions")
+                    continue
+                drop = 2 * amps * row["resistance_per_m"] * length
+                near(key + "/drop", row["drop"], drop, "V")
+                percent = 100 * drop / row["nominal"]
+                test(key + "/limit", percent <= row["limit"], percent, row["limit"], "%")
+                capacity = row["ampacity"] * row["factor"]
+                test(key + "/derated", amps <= capacity, amps, capacity, "A")
+            else:
+                aligned = row["time"] == row["sample_time"]
+                test(key + "/synchronous", aligned, row["sample_time"], row["time"], "s")
+                if not aligned:
+                    continue
+                if method == "steady_sensible_heat":
+                    if row["specific_heat"] <= 0 or row["mass_flow"] < 0:
+                        test(key + "/range", False, "invalid flow or heat capacity", "physical inputs")
+                        continue
+                    near(
+                        key + "/energy",
+                        row["heat"],
+                        row["mass_flow"] * row["specific_heat"] * row["temperature_rise"],
+                        "W",
+                    )
+                elif method == "mass_balance":
+                    near(key + "/mass", row["inflow"] - row["outflow"], row["storage_rate"], "kg/s")
+    except (ValueError, KeyError, TypeError, ArithmeticError, ImportError, OSError) as exc:
+        return unknown(type(exc).__name__ + " while reading units or quantities")
+    return outcomes

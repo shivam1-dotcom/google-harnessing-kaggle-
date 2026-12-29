@@ -31,6 +31,25 @@ class Pending:
     state: str = "preview"
 
 
+def contains_value(obj, value: str) -> bool:
+    """Match a field value exactly, never a key or a partial ID."""
+    if isinstance(obj, dict):
+        return any(contains_value(v, value) for v in obj.values())
+    if isinstance(obj, list):
+        return any(contains_value(v, value) for v in obj)
+    return isinstance(obj, (str, int)) and str(obj) == value
+
+
+def matches_record(obj, args: dict) -> bool:
+    if isinstance(obj, list):
+        return any(matches_record(v, args) for v in obj)
+    if isinstance(obj, dict):
+        return (bool(args) and all(k in obj and obj[k] == v for k, v in args.items())) or any(
+            matches_record(v, args) for v in obj.values()
+        )
+    return False
+
+
 class Applications:
     def __init__(self, session):
         self.session = session
@@ -52,12 +71,14 @@ class Applications:
                 try:
                     await client.initialize()
                     tools = await client.list_tools()
-                    self.clients[server] = client
+                    additions = {}
                     for tool in tools:
                         key = server + "/" + tool["name"]
-                        if key in self.catalog:
+                        if key in self.catalog or key in additions:
                             raise taskbridge.MCPError("duplicate tool name")
-                        self.catalog[key] = tool
+                        additions[key] = tool
+                    self.clients[server] = client
+                    self.catalog.update(additions)
                     return
                 except (taskbridge.MCPError, taskbridge.TaskError, TimeoutError, ValueError):
                     if i == 2:
@@ -134,12 +155,19 @@ class Applications:
         server, _, name = tool.partition("/")
         if readback.get("tool", "").partition("/")[0] != server:
             raise ValueError("read-back must use the same server")
-        if not isinstance(arguments, dict) or target not in json.dumps(arguments, ensure_ascii=False):
+        if not isinstance(arguments, dict) or not contains_value(arguments, target):
             raise ValueError("target must appear in the action arguments")
+        if any(
+            p.server == server and p.name == name and p.target == target and p.state == "uncertain"
+            for p in self.actions.values()
+        ):
+            raise ValueError("ambiguous earlier write. Reconcile by reading, do not retry")
         token = stable("action", tool, arguments)
         if token in self.actions and self.actions[token].state != "preview":
             raise ValueError("already attempted. Reconcile by reading")
         before = await self.read(**readback)
+        if len(arguments) > 1 and matches_record(before, arguments):
+            raise ValueError("requested record already present. Do not replay")
         self.actions[token] = Pending(
             server, name, arguments, readback, stable("state", before), target
         )
@@ -168,8 +196,11 @@ class Applications:
             after = await self.read(**item.readback)
         except (taskbridge.TaskError, taskbridge.MCPError, TimeoutError):
             return {"state": item.state, "advice": "Read separately, do not replay"}
-        if stable("state", after) != item.before and item.target in json.dumps(
-            after, ensure_ascii=False
+        if (
+            stable("state", after) != item.before
+            and contains_value(after, item.target)
+            and len(item.args) > 1
+            and matches_record(after, item.args)
         ):
             item.state = "target seen after change"
         return {

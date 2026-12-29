@@ -1,5 +1,6 @@
 """Small function catalog. Schemas are shared by local and sponsored deployments."""
 
+from .checks.engineering import EXPLANATIONS, METHODS
 from .upstream import tool
 
 S = {"type": "string"}
@@ -51,6 +52,56 @@ OUTPUT = obj(
     ["path"], path=S, sheet=S, headers=SS, id_field=S, ids=SS, required=SS, text=S, rows=array(array(S))
 )
 TOOLS = [
+    tool(
+        "verify_claim",
+        "Blindly re-read locators and compare formula result with a numeric measurement "
+        "in a saved file, even if a separate script wrote it. Supply no conclusion. Use field and match "
+        "or labelled text and explicit units as in linked_outputs. tolerance is absolute in unit_label.",
+        ["inputs", "formula", "output", "unit_label"],
+        inputs=array(obj(["key", "sources", "unit"], key=S, sources=array(LOC), unit=S, frame=S)),
+        formula=S,
+        output=LOC,
+        unit_label=S,
+        tolerance={"type": "number"},
+        frame=S,
+    ),
+    tool(
+        "check_table",
+        "Reopen a CSV, TSV or XLSX. Only apply a justified method. Map the following keys to "
+        "exact column names with units in brackets, or use a companion column with suffix _unit. "
+        "Specifying expected_ids enables coverage checks. Supply frame and frame_column for coordinates. "
+        + " ".join(k + " " + str(v) + " " + EXPLANATIONS[k] for k, v in METHODS.items()),
+        ["path", "method", "columns", "applicable", "id_column"],
+        path=S,
+        method={"type": "string", "enum": list(METHODS)},
+        columns=OBJ,
+        applicable={"type": "boolean"},
+        id_column=S,
+        expected_ids=SS,
+        sheet=S,
+        frame=S,
+        frame_column=S,
+        tolerance={"type": "number"},
+    ),
+    tool(
+        "inspect_cad",
+        "Inspect saved IFC or DXF geometry, length scale, classes and placements. "
+        "Bounded meshes are a sample. Bounding boxes by themselves cannot prove clashes.",
+        ["path"],
+        path=S,
+        schema=S,
+        classes=SS,
+        require_mesh={"type": "boolean"},
+    ),
+    tool(
+        "view_page",
+        "Render one numbered PDF page or a crop to an actual image. "
+        "box is fractional [left,top,right,bottom] measured from top left. Check title block and scale.",
+        ["path", "page"],
+        path=S,
+        page=INTEGER,
+        box=array({"type": "number"}),
+    ),
     tool("inventory", "List bounded task files and available task-side parsers. No network.", []),
     tool(
         "bash",

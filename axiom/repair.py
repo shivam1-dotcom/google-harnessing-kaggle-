@@ -70,6 +70,9 @@ class Transaction:
             raise Regression("candidate rejected before staging")
         changed = [k for k in sorted(proposed) if proposed[k] != previous[k]]
         if not changed:
+            for path, raw in proposed.items():
+                if await self.io.read(path, missing=True) != raw:
+                    raise Regression("stale snapshot on unchanged output")
             return proposed
         if self.budget.left < min(2, self.budget.seconds * 0.1):
             raise Exhausted("insufficient commit margin")
@@ -87,10 +90,9 @@ class Transaction:
                 raise Regression("stale snapshot or conflicting writer")
             newpath = f"{prefix}.{n}.next"
             oldpath = f"{prefix}.{n}.prev" if old is not None else None
-            await self.io.stage(newpath, proposed[path])
+            staged[path] = await self.io.stage(newpath, proposed[path])
             if oldpath:
                 await self.io.stage(oldpath, old)
-            staged[path] = await self.io.read(newpath)
             records.append(
                 dict(path=path, new=newpath, old=oldpath, before=sha(old), after=sha(proposed[path]))
             )
