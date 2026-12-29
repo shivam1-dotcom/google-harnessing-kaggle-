@@ -20,6 +20,7 @@ from typing import Any
 from ..evidence import Quantity, Source, decimal_view, describe, exact_convert, number, stable, unit
 from ..jsondata import decode
 from . import Check, State, compare
+from .sheet_view import SheetVisibility, TablePosition
 
 ACTIVE = {"approved", "governing", "issued for construction", "current", "final", "ifc"}
 STALE = {"superseded", "obsolete", "withdrawn", "void", "cancelled", "replaced"}
@@ -109,6 +110,16 @@ def spreadsheet(raw: bytes, name: str = "", *, first: bool = True) -> tuple[str,
         if ws.sheet_state != "visible":
             raise ValueError("hidden worksheets need explicit review")
         return ws.title, sheet_rows(ws)
+
+
+def measurement_sheet(raw: bytes, name: str):
+    """Bind values and dimension metadata to the same package and relationship."""
+    with workbook(raw) as wb:
+        ws = wb[name]
+        if ws.sheet_state != "visible":
+            raise ValueError("hidden worksheets need explicit review")
+        rows = sheet_rows(ws)
+        return rows, SheetVisibility.read(raw, ws._worksheet_path)
 
 
 def sheet_rows(ws) -> list[list]:
@@ -335,8 +346,9 @@ class RecordIndex:
     memory unboundedly or silently select the first of several matches.
     """
 
-    def __init__(self, rows: list):
+    def __init__(self, rows: list, *, layout: TablePosition | None = None):
         self.rows = rows
+        self.layout = layout
         self.columns: tuple[str, ...] | None = None
         self.positions: dict[tuple, list[int]] | None = None
         self.last = None
@@ -422,8 +434,20 @@ def records_to_readings(
             raise ValueError("repeated record without distinct revision IDs")
         if any(not _metadata(item, "status") for _, item in hits):
             raise ValueError("revision status missing")
+    material_labels = TITLE_FIELDS | {"unit", (unit_field or "unit").strip().casefold()}
     series = []
     for position, row in hits:
+        if index.layout is not None:
+            index.layout.check(
+                position,
+                row,
+                lambda name: (
+                    name in match
+                    or name == field
+                    or subject(name)
+                    or name.strip().casefold() in material_labels
+                ),
+            )
         raw_value = row[field]
         if isinstance(raw_value, Formula):
             if saved_cell is None:
@@ -631,7 +655,7 @@ def read_series(
             cache_key = ("cells", path, digest, sheet)
             grid = cache.get(cache_key) if cache is not None else None
             if grid is None:
-                grid = AddressedSheet(rows_from(raw, path, sheet))
+                grid = AddressedSheet(*measurement_sheet(raw, sheet))
                 if cache is not None and len(cache) < 8:
                     cache[cache_key] = grid
             return grid.locate(location, path, digest, saved_cell=saved_cell)
@@ -641,10 +665,20 @@ def read_series(
             cache_key = ("table", path, digest, sheet, offset)
             records = cache.get(cache_key) if cache is not None else None
             if records is None:
-                rows = rows_from(raw, path, sheet)
+                if ext == ".xlsx":
+                    rows, visibility = measurement_sheet(raw, sheet)
+                else:
+                    rows, visibility = rows_from(raw, path, sheet), None
                 if not 1 <= offset <= len(rows):
                     raise ValueError("invalid header row")
-                records = RecordIndex(table_records(rows[offset - 1 :]))
+                positions = (
+                    TablePosition(
+                        visibility, offset, offset + 1, tuple(range(1, len(rows[offset - 1]) + 1))
+                    )
+                    if visibility
+                    else None
+                )
+                records = RecordIndex(table_records(rows[offset - 1 :]), layout=positions)
                 if cache is not None and len(cache) < 8:
                     cache[cache_key] = records
             method = "worksheet" if ext == ".xlsx" else "delimited"

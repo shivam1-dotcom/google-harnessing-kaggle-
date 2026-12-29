@@ -6,6 +6,7 @@ import re
 from bisect import bisect_right
 
 from . import State
+from .sheet_view import SheetVisibility, TablePosition
 from .sources import (
     TITLE_FIELDS,
     RecordIndex,
@@ -38,8 +39,9 @@ def headings(row):
 class AddressedSheet:
     """Index a single bounded, versioned worksheet. Never advance an exact address to a newer row."""
 
-    def __init__(self, rows):
+    def __init__(self, rows, visibility: SheetVisibility):
         self.rows = rows
+        self.visibility = visibility
         self.headers = {
             i: labels for i, row in enumerate(rows) if (labels := headings(row)) is not None
         }
@@ -57,6 +59,7 @@ class AddressedSheet:
 
         r, c = address("cell")
         u, j = address("unit_cell")
+        self.visibility.require((r + 1, u + 1), (c + 1, j + 1))
         field = location.get("field", "value")
         selector = (
             f"{location['sheet']}!{location['cell'].upper()} unit {location['unit_cell'].upper()}"
@@ -96,7 +99,10 @@ class AddressedSheet:
                 if h not in self.tables:
                     end = self.starts[pos] if pos < len(self.starts) else len(self.rows)
                     self.tables[h] = RecordIndex(
-                        [{key: row[i] for i, key in header.items()} for row in self.rows[h + 1 : end]]
+                        [{key: row[i] for i, key in header.items()} for row in self.rows[h + 1 : end]],
+                        layout=TablePosition(
+                            self.visibility, h + 1, h + 2, tuple(i + 1 for i in header)
+                        ),
                     )
                 records = self.tables[h]
                 k = r - h - 1
@@ -110,7 +116,12 @@ class AddressedSheet:
                         and sum(any(record.values()) for record in records.rows) > 1
                     ):
                         raise ValueError("identify the entity for a multi-issue table")
-                    records = RecordIndex([item])
+                    records = RecordIndex(
+                        [item],
+                        layout=TablePosition(
+                            self.visibility, h + 1, r + 1, tuple(i + 1 for i in header)
+                        ),
+                    )
                     k = 0
                 group = records_to_readings(
                     records, field=header[c], match=match, unit_field=header[j], **context

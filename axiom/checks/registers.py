@@ -14,6 +14,7 @@ from decimal import Decimal
 from pathlib import PurePosixPath
 
 from ..jsondata import decode
+from .sheet_view import SheetVisibility, TablePosition
 from .sources import (
     MAX_BYTES,
     MAX_CELLS,
@@ -41,12 +42,13 @@ class Register:
     rows: list[dict]
     _aligned_view: dict[tuple, RecordIndex] = field(default_factory=dict, compare=False, repr=False)
     json_path: tuple[str, ...] = ()
+    layout: TablePosition | None = None
 
     def view(self, match):
         labels = tuple((subject(k), k) for k in match if subject(k))
         if labels in self._aligned_view:
             return self._aligned_view[labels]
-        view = RecordIndex(_aligned(self.rows, match))
+        view = RecordIndex(_aligned(self.rows, match), layout=self.layout)
         if not self._aligned_view:
             self._aligned_view[labels] = view
         return view
@@ -117,7 +119,13 @@ def read_tables(raw: bytes, path: str) -> list[Register]:
             if cells > MAX_CELLS:
                 raise ValueError("workbook inspection budget")
             if rows and any(any(c is not None for c in r) for r in rows):
-                result.append(Register(sheet.title, "worksheet", table_records(rows)))
+                layout = TablePosition(
+                    SheetVisibility.read(raw, sheet._worksheet_path),
+                    1,
+                    2,
+                    tuple(range(1, len(rows[0]) + 1)),
+                )
+                result.append(Register(sheet.title, "worksheet", table_records(rows), layout=layout))
         if not result:
             raise ValueError("empty workbook")
         return result

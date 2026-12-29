@@ -106,30 +106,6 @@ def json_table(raw):
     return data, header
 
 
-def _visible_cells(raw, sheet_path, selected, width):
-    """The streaming value reader omits row and column visibility metadata."""
-    import io
-    import zipfile
-
-    from defusedxml.ElementTree import iterparse
-
-    with zipfile.ZipFile(io.BytesIO(raw)) as archive, archive.open(sheet_path) as stream:
-        for _, item in iterparse(stream, events=("end",), forbid_dtd=True):
-            tag = item.tag.rsplit("}", 1)[-1]
-            if tag == "sheetFormatPr" and item.get("zeroHeight", "0") not in {"0", "false"}:
-                raise ValueError("hidden worksheet rows")
-            if tag in {"row", "col"}:
-                hidden = item.get("hidden", "0") not in {"0", "false"}
-                extent = item.get("ht" if tag == "row" else "width")
-                hidden = hidden or (extent is not None and not float(extent) > 0)
-                if hidden and (
-                    (tag == "row" and (not item.get("r") or int(item.get("r")) in selected))
-                    or (tag == "col" and int(item.get("min", "1")) <= width)
-                ):
-                    raise ValueError("unconfirmed visibility of selected row or heading")
-            item.clear()
-
-
 def _locate(raw: bytes, path: str, key: str, options: dict):
     """Return bounded, complete hits in source order. No authority inference."""
     if not raw or len(raw) > 2_000_000:
@@ -164,7 +140,11 @@ def _locate(raw: bytes, path: str, key: str, options: dict):
     if not hits:
         raise ValueError("no complete record")
     if ext == ".xlsx":
-        _visible_cells(raw, sheet_path, {1, *(i for i, _ in hits)}, len(rows[0]))
+        from .checks.sheet_view import SheetVisibility
+
+        SheetVisibility.read(raw, sheet_path).require(
+            {1, *(i for i, _ in hits)}, range(1, len(rows[0]) + 1)
+        )
     elif ext == ".docx":
         from .checks.word import check_register
 
