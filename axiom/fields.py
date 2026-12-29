@@ -140,6 +140,27 @@ class FieldProjection(Projection):
     selector: str
     field: str
 
+    def literal_request(self, c: Contracts, loc: Locations) -> bool:
+        """Rebind a literal request without replacing the accepted evidence graph."""
+        if (
+            type(self) is not FieldProjection
+            or loc.columns != self.grid
+            or loc.output != self.path
+            or loc.versions != {self.source: self.version}
+            or loc.graph is not self.graph
+            or c.excluded
+            or c.denied
+            or c.conditions
+            or c.members
+            or c.apps
+            or c.ambiguous
+        ):
+            return False
+        try:
+            return _meaning(c, loc, self.source, self.grid) == (self.subject, self.selector, self.field)
+        except (ValueError, TypeError, KeyError, IndexError):
+            return False
+
     def render(self):
         return ("\n".join(row[0] for row in self.table) + "\n").encode()
 

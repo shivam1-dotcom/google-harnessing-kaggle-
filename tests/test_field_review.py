@@ -34,8 +34,8 @@ async def test_only_verified_matches_can_reach_the_destination(action):
     accept = call("save_field", {}, "approve")
     extra = call("show_tools", {}, "expand")
 
-    def edit(text):
-        return call("write_file", {"path": "amps.txt", "content": text}, "change")
+    def edit(text, ident="change"):
+        return call("write_file", {"path": "amps.txt", "content": text}, ident)
 
     def change_disk(path):
         # Real storage reads the backing file and refreshes the memory mirror.
@@ -49,10 +49,18 @@ async def test_only_verified_matches_can_reach_the_destination(action):
         change_disk(FROM)
         return [accept]
 
-    def change_after(request):
-        path = TO if action == "altered" else FROM
-        change_disk(path)
-        return "Checked."
+    class BetweenReads(Evaluator):
+        read_backs = 0
+        changed = False
+
+        async def answer(self, msg):
+            response = await super().answer(msg)
+            if self.memory.promoted and msg["type"] == "read_file" and msg["path"] == TO:
+                self.read_backs += 1
+                if self.read_backs == 1 and action in {"superseded", "altered"}:
+                    change_disk(TO if action == "altered" else FROM)
+                    self.changed = True
+            return response
 
     script = {
         "yes": [[accept]],
@@ -65,10 +73,10 @@ async def test_only_verified_matches_can_reach_the_destination(action):
         "bad_args": [[call("save_field", {"path": "else.txt"}, "invent")]],
         "reversed": [[extra], [edit("\n".join(reversed(EXPECTED.splitlines())))]],
         "stale": [change_before],
-        "superseded": [[accept], change_after],
-        "altered": [[accept], change_after],
+        "superseded": [[accept]],
+        "altered": [[accept]],
         "existing": [[accept]],
-        "replacement": [[accept], [extra], [edit("changed")]],
+        "replacement": [[extra], [edit(EXPECTED)], [edit("changed", "replace")]],
         "too_early": [[edit(EXPECTED)]],
         "full": [[edit(EXPECTED)]],
     }[action]
@@ -80,14 +88,21 @@ async def test_only_verified_matches_can_reach_the_destination(action):
         Model([*script, "done", "done", "done"]) as model,
         server(model, "E", injected={"AXIOM_INTERFACE": mode}) as url,
     ):
-        ev = Evaluator(dict(files), PAIR, model, real_storage=True)
+        ev = BetweenReads(dict(files), PAIR, model, real_storage=True)
         await ev.run(url)
     written = action in {"yes", "repeat", "expand", "superseded", "altered", "replacement", "full"}
-    approved = written and action not in {"expand", "full"}
+    approved = written and action not in {"expand", "full", "replacement"}
     assert len(ev.memory.promoted) == int(written)
     metrics = ev.logs[-1]
     assert metrics["field_offered"] == (action not in {"existing", "full"})
     assert metrics["field_saved"] == approved
+    assert metrics["literal_receipt"] == (action in {"yes", "repeat"})
+    assert ev.changed == (action in {"superseded", "altered"})
+    if approved:
+        assert ev.read_backs >= 2
+    if metrics["literal_receipt"]:
+        assert len(model.seen) == 1
+        assert "checked against" in ev.completed[0]["final_message"]
     # A later rejected replacement is recorded as a fault. Keep the original
     # verified bytes but withhold the clean-session flag.
     assert metrics["field_verified"] == (
