@@ -530,11 +530,7 @@ class Worker:
                     return data
                 self.measurement_offer = True
                 self.messages[0] = {"role": "system", "content": MEASUREMENT_SYSTEM}
-                self.tools = [
-                    APPROVE_MEASUREMENT,
-                    next(t for t in self.standard if t["function"]["name"] == "write_file"),
-                    SHOW,
-                ]
+                self.tools = [APPROVE_MEASUREMENT, SHOW]
                 data = {
                     **data,
                     "preview": {
@@ -685,10 +681,12 @@ class Worker:
             return {"available": [t["function"]["name"] for t in self.tools]}
         if self.gateway.key in application_json(args):
             raise ValueError("credential in proposed task action")
-        if name == "save_measurement" or (name == "write_file" and self.measurement_offer):
+        if self.measurement_offer and name == "write_file":
+            raise ValueError("use show_tools before composing a different delivery")
+        if name == "save_measurement":
             proof = self.transfer
             if (
-                (name == "save_measurement" and args)
+                args
                 or not self.is_single_call
                 or not self.measurement_offer
                 or not isinstance(proof, Measurement)
@@ -696,17 +694,9 @@ class Worker:
                 or self.apps.actions
             ):
                 raise ValueError("a single pending measurement must be approved separately")
-            raw = proof.preview
-            if name == "write_file":
-                if self.contracts.permit(args["path"]) != proof.path:
-                    raise ValueError("the calculation is bound to another file")
-                raw = args["content"].encode()
-                check = proof.verify(raw)
-                if check.state != State.PASS:
-                    raise ValueError(check.reason)
             self.measurement_offer = False
             self.tools = [SHOW]
-            saved = await self.save({proof.path: raw})
+            saved = await self.save({proof.path: proof.preview})
             self.measurement_saved = True
             return saved
         amending = name in {"revise_formula", "approve_formula"}

@@ -1,4 +1,4 @@
-"""A familiar write name never relaxes the application proof or path."""
+"""The preview has one explicit decision. Expand before composing a new file."""
 
 import pytest
 
@@ -18,9 +18,10 @@ ACCEPT = call("save_measurement", {}, "approve")
 @pytest.mark.parametrize(
     ("actions", "expected"),
     [
-        ([[typed()]], b"1.52"),
-        ([[typed(DEST, "1.52000\n")]], b"1.52000\n"),
-        ([[typed()], [typed(tag="again")]], b"1.52"),
+        ([[ACCEPT]], b"1.52"),
+        ([[typed()]], None),
+        ([[typed(DEST, "1.52000\n")]], None),
+        ([[typed()], [typed(tag="again")]], None),
         ([[typed()], [ACCEPT]], b"1.52"),
         ([[typed(text="1520")]], None),
         ([[typed(text="1.52 m")]], None),
@@ -60,3 +61,21 @@ async def test_focused_write_is_checked_and_single(actions, expected):
     if expected:
         commit = next(i for i, m in enumerate(ev.frames) if m["type"] == "exec")
         assert any(m["type"] == "read_file" and m["path"] == DEST for m in ev.frames[commit + 1 :])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value,expected", [("1.52000\n", b"1.52000\n"), ("1520", None)])
+async def test_user_composed_value_after_expansion_still_needs_the_inverse_check(value, expected):
+    app = Register(["1520"])
+    script = [[call("sensor_reference", {}, "input")], [MORE], [typed(text=value)], "done", "done"]
+    async with (
+        Model(script) as model,
+        server(model, "E", injected={"AXIOM_INTERFACE": "guided"}) as url,
+    ):
+        ev = Evaluator({"/app/retain.bin": b"prior"}, BASE, model, apps=app, real_storage=True)
+        await ev.run(url)
+    assert app.reads == 1 and ev.memory.files["/app/retain.bin"] == b"prior"
+    assert ev.memory.files.get(DEST) == expected
+    assert not ev.logs[-1]["measurement_saved"]
+    assert ev.logs[-1]["measurement_verified"] == (expected is not None)
+    assert len(ev.memory.promoted) == int(expected is not None)
