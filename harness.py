@@ -192,6 +192,7 @@ class Worker:
         self.delivery_cue = False
         self.register_focus = False
         self.lookups = 0
+        self.recent_reads = []
         self.projections: dict[str, Projection] = {}
         self.standard_messages = []
         self.queries = {}
@@ -229,6 +230,7 @@ class Worker:
             "projections": [p.graph.compact() for p in self.projections.values()],
             "claims": [item.graph.compact() for item in self.claims.values()],
             "issues": list(issues.values()),
+            "recent_reads": self.recent_reads,
         }
 
     async def inspect(self, path, raw, options):
@@ -528,19 +530,26 @@ class Worker:
         if name == "read_file":
             path = self.io.path(args["path"])
             data = await self.io.read(path)
-            if PurePosixPath(path).suffix.lower() in {
-                ".csv",
-                ".xlsx",
-                ".tsv",
-                ".pdf",
-                ".docx",
-                ".json",
-                ".zip",
-            }:
-                return await asyncio.to_thread(
-                    summary, data, path, args.get("sheet", ""), args.get("page", 1)
-                )
-            return {"text": clip(data.decode("utf-8-sig")), "bytes": len(data)}
+            opts = {k: v for k, v in args.items() if k != "path"}
+            try:
+                view = await asyncio.to_thread(summary, data, path, **opts)
+            except (ValueError, KeyError, ImportError):
+                raise
+            except Exception as exc:
+                raise ValueError("failed to read this format or location") from exc
+            self.recent_reads.insert(
+                0,
+                {
+                    "path": path,
+                    **{
+                        k: view[k]
+                        for k in ("sha256", "sheet", "page", "find", "start", "next", "unit")
+                        if k in view
+                    },
+                },
+            )
+            del self.recent_reads[24:]
+            return view
         if name == "table_rows":
             path = self.io.path(args["path"])
             output = args.get("save_to")

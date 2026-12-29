@@ -80,6 +80,7 @@ def _note(state: dict, limit: int) -> str:
         "projects",
         "projections",
         "claims",
+        "recent_reads",
     ):
         if key not in state:
             continue

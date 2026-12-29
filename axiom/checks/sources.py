@@ -149,6 +149,17 @@ def table_records(rows: list[list]) -> list[dict]:
     return [dict(zip(header, r, strict=True)) for r in rows[1:]]
 
 
+def pdf_page(raw: bytes, page: int) -> tuple[str, int]:
+    from pypdf import PdfReader
+
+    if not raw or len(raw) > MAX_BYTES:
+        raise ValueError("empty or oversized document")
+    pdf = PdfReader(io.BytesIO(raw))
+    if pdf.is_encrypted or not 1 <= page <= len(pdf.pages):
+        raise ValueError("page unavailable")
+    return pdf.pages[page - 1].extract_text() or "", len(pdf.pages)
+
+
 def document(raw: bytes, path: str, page: int = 1) -> str:
     ext = PurePosixPath(path).suffix.lower()
     if not raw or len(raw) > MAX_BYTES:
@@ -168,12 +179,7 @@ def document(raw: bytes, path: str, page: int = 1) -> str:
             + ["\t".join(c.text for c in r.cells) for t in d.tables for r in t.rows]
         )
     if ext == ".pdf":
-        from pypdf import PdfReader
-
-        pdf = PdfReader(io.BytesIO(raw))
-        if not 1 <= page <= len(pdf.pages) or pdf.is_encrypted:
-            raise ValueError("page unavailable")
-        return pdf.pages[page - 1].extract_text() or ""
+        return pdf_page(raw, page)[0]
     raise ValueError("no text reader for this format")
 
 

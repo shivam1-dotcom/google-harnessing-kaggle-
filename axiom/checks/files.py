@@ -14,8 +14,8 @@ from ..archive import unpack
 from ..evidence import number
 from . import Check, State, compare, result
 from .formulas import check_formulas
+from .preview import summary as summary
 from .sources import (
-    MAX_BYTES,
     TITLE_FIELDS,
     Formula,
     document,
@@ -119,29 +119,6 @@ def select_rows(
     if len(json.dumps(result, ensure_ascii=False).encode()) > 14000:
         raise ValueError("selection too large to return intact, use fewer IDs or columns")
     return result
-
-
-def summary(raw: bytes, path: str, sheet: str = "", page: int = 1) -> dict:
-    ext = PurePosixPath(path).suffix.lower()
-    if not raw or len(raw) > MAX_BYTES:
-        raise ValueError("empty or oversized")
-    if ext in TABLE:
-        rows = rows_from(raw, path, sheet)
-        if not rows:
-            raise ValueError("empty table")
-        return {"rows": len(rows), "sample": rows[:25], "omitted_rows": max(0, len(rows) - 25)}
-    if ext in TEXT:
-        text = document(raw, path, page)
-        return {"page": page, "text": text[:18000], "omitted_chars": max(0, len(text) - 18000)}
-    if ext == ".json":
-        return {"json": json.loads(raw, object_pairs_hook=unique_dict)}
-    if ext == ".zip":
-        files = unpack(raw)
-        return {
-            "files": len(files),
-            "members": [[name, len(data)] for name, data in sorted(files.items())[:120]],
-        }
-    return {"bytes": len(raw), "unparsed": True}
 
 
 def inspect_file(
