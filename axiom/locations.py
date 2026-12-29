@@ -84,7 +84,7 @@ def json_table(raw):
     return data, header
 
 
-def locate(raw: bytes, path: str, key: str, options: dict) -> dict:
+def _locate(raw: bytes, path: str, key: str, options: dict):
     """Return bounded, complete hits in source order. No authority inference."""
     if not raw or len(raw) > 2_000_000:
         raise ValueError("document needs manual inspection")
@@ -131,7 +131,60 @@ def locate(raw: bytes, path: str, key: str, options: dict) -> dict:
         data["scope"] = "embedded page text only"
     if ext == ".docx":
         data["scope"] = "paragraphs followed by table rows, no drawings"
-    return data
+    return data, rows
+
+
+def locate(raw: bytes, path: str, key: str, options: dict) -> dict:
+    return _locate(raw, path, key, options)[0]
+
+
+@dataclass(frozen=True)
+class Columns:
+    headings: tuple[str, ...]
+    matches: tuple[tuple, ...]
+
+    @classmethod
+    def inspect(cls, view, rows):
+        """Check the table layout before discarding nonmatching records."""
+        header = view.get("fields", view.get("first"))
+        if not header:
+            return None
+        pipes = isinstance(header, str) and header.strip().startswith("|")
+
+        def cells(row, *, title=False):
+            if not isinstance(row, str):
+                return tuple(row)
+            if pipes:
+                if not row.strip().endswith("|") or not row.strip().startswith("|"):
+                    return ()
+                return tuple(v.strip() for v in row.strip()[1:-1].split("|"))
+            if title:
+                # "Length (mm)" occupies one field in a whitespace table.
+                row = re.sub(r"(?<=\w)[ \t]+(?=\([\w./²³-]{1,16}\))", "", row)
+            return tuple(row.split())
+
+        labels = cells(header, title=True)
+        if not 2 <= len(labels) <= 48 or not all(
+            isinstance(x, str) and x and x == x.strip() and len(x) <= 96 for x in labels
+        ):
+            return None
+        bases = {x.partition("(")[0].strip().casefold() for x in labels}
+        if "" in bases or len(bases) != len(labels):
+            return None
+        positions = {i for i, _ in view["hits"]}
+        selected = []
+        start = 1 if "fields" in view else 2
+        for i, row in enumerate(rows, 1):
+            if i < start:
+                continue
+            values = cells(row)
+            if len(values) != len(labels) or values == labels:
+                return None
+            if i in positions:
+                selected.append(values)
+        if not selected or len(selected) != len(positions):
+            return None
+        return cls(labels, tuple(selected))
 
 
 @dataclass(frozen=True)
@@ -141,6 +194,7 @@ class Locations:
     graph: Graph
     packet: str
     count: int
+    columns: Columns | None = None
 
     def current(self, path, actual):
         expected = self.versions[path]
@@ -165,8 +219,11 @@ def build(c, query, files):
     versions = {}
     packet = []
     count = 0
+    columns = None
     for name, opts in inputs.items():
-        view = locate(files[name], name, key, opts)
+        view, rows = _locate(files[name], name, key, opts)
+        if len(inputs) == 1:
+            columns = Columns.inspect(view, rows)
         versions[name] = sha(files[name])
         for index, _ in view["hits"]:
             locator = " ".join(f"{k} {v}" for k, v in opts.items())
@@ -193,7 +250,7 @@ def build(c, query, files):
     )
     if len(text.encode()) > 5400:
         raise ValueError("lookup requires detailed review")
-    return Locations(path, versions, graph, text, count)
+    return Locations(path, versions, graph, text, count, columns)
 
 
 async def prepare_locations(io, budget):
