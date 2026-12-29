@@ -26,7 +26,7 @@ from ..evidence import (
 from ..io import TaskIO
 from . import Check, State, compare, result
 from .reading import Reader, primary_path
-from .sources import read_primary, resolve
+from .sources import common_frame, read_primary, resolve
 
 
 @dataclass
@@ -80,9 +80,10 @@ async def audit_claim(
                 graph.put(reading.source)
                 lineages.add(reading.source.lineage)
                 io.contracts.sources.add(reading.source.path)
-            expected = resolve(
-                readings, field["unit"], field.get("frame", frame), incomplete=incomplete
-            )
+            binding = field.get("frame") or frame
+            if frame and binding != frame:
+                return unknown("input frame contradicts the required frame")
+            expected = resolve(readings, field["unit"], binding, incomplete=incomplete)
             if expected.state != State.PASS:
                 return unknown(expected.reason)
             # The binding's dimensions and every active issue were checked
@@ -94,7 +95,7 @@ async def audit_claim(
                 primary.value,
                 primary.unit,
                 unit(primary.unit)[2],
-                frame=field.get("frame", frame),
+                frame=primary.source.frame,
                 kind="observed",
                 lineage=expected.proven,
             )
@@ -105,6 +106,9 @@ async def audit_claim(
             evidence.extend(expected.proven)
         if set(names) != facts.keys():
             return unknown("operand list does not match calculation")
+        frames = {q.frame for q in facts.values() if q.frame}
+        if len(frames) > 1:
+            return unknown("primary readings use incompatible coordinate frames")
         calculated = evaluate_exact(formula, facts, unit_label)
         calc = graph.put(Calculation(stable("calc", formula), formula, names, 10, (), (key,)))
         for name in names:
@@ -112,7 +116,8 @@ async def audit_claim(
         actual = await asyncio.to_thread(read_primary, await io.read(path), {**output, "path": path})
         if actual.source.lineage in lineages:
             return unknown("output reuses the same source lineage")
-        if frame and actual.source.frame != frame:
+        printed = common_frame([actual], frame)
+        if printed is None or (printed and frames and printed not in frames):
             return unknown("output frame mismatch")
         value = exact_convert(actual.value, actual.unit, unit_label)
         dest = graph.put(

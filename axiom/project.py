@@ -14,7 +14,7 @@ from .checks import Check, State, compare, result
 from .checks.ramps import bind_ramps
 from .checks.reading import Reader, primary_path
 from .checks.relations import PhysicalRelation
-from .checks.sources import Reading, issue_ids, verify_source
+from .checks.sources import Reading, common_frame, issue_ids, verify_source
 from .checks.steady import bind_steady
 from .control import Action, Budget, Scheduler, StopRule
 from .evidence import (
@@ -404,6 +404,55 @@ class Project:
             outcomes.append(check)
         return outcomes, decisions
 
+    def coordinate_checks(self) -> tuple[list[Check], set[str]]:
+        """Reconcile frames across the actual source ancestry of each formula.
+
+        A worker can omit the frame on a quantity. The primary readings
+        still constrain all its uses, including through intermediate results.
+        Independent calculations may use different coordinate systems.
+        """
+        labels = {
+            name: common_frame(self.evidence.get(name, []), self.facts[name].frame)
+            for name in self.readings
+        }
+        if all(label == "" for label in labels.values()):
+            return [], set()
+        ancestry = {name: {name} for name in self.readings}
+        for name in self.calcs:
+            inputs = self.graph.nodes["calc/" + name].inputs
+            ancestry[name] = set().union(*(ancestry[k] for k in inputs))
+        checks = []
+        blocked = set()
+        for name, spec in self.calcs.items():
+            start = perf_counter()
+            used = ancestry[name].copy()
+            if spec.get("check"):
+                for key in expression(spec["check"])[1]:
+                    used.update(ancestry[key])
+            frames = {labels[k] for k in used} - {""}
+            if not frames:
+                continue
+            consistent = len(frames) == 1 and None not in frames
+            if not consistent:
+                blocked.update(used)
+            checks.append(
+                result(
+                    "frame/" + name,
+                    State.PASS if consistent else State.UNKNOWN,
+                    sorted(label or "unresolved" for label in frames),
+                    "one compatible primary frame",
+                    start=start,
+                    outputs=self.graph.outputs(name),
+                    evidence=tuple(
+                        sorted({r.source.id for key in used for r in self.evidence.get(key, [])})
+                    ),
+                    reason="printed primary frames"
+                    if consistent
+                    else "resolve coordinates before repair",
+                )
+            )
+        return checks, blocked
+
     def findings(self, checks: list[Check]) -> None:
         for c in checks:
             key = stable("finding", c.key)
@@ -491,7 +540,10 @@ class Project:
             raise Regression("review requires the previous verified files")
         await self.scan()
         sources, decisions = self.source_checks()
+        frames, blocked = self.coordinate_checks()
         if proposals:
+            if blocked.intersection(proposals):
+                raise Regression("review requires a common coordinate frame")
             if any(self.source_versions.get(path) != version for path, version in old_sources.items()):
                 raise Regression("the original evidence has changed")
             for key, proposed in proposals.items():
@@ -526,12 +578,16 @@ class Project:
             )
             self.facts[name] = q
             self.graph.put(q)
-        self.initial = self.checks = saved_checks + sources
+        self.initial = self.checks = saved_checks + sources + frames
         self.findings(self.checks)
         if not complete(saved_checks):
             # Never silently discard a concurrent edit, even if a source correction is proven.
             return
-        cause = [c.key.split("/", 1)[1] for c in sources if c.state == State.FAIL and c.outputs]
+        cause = [
+            name
+            for c in sources
+            if c.state == State.FAIL and c.outputs and (name := c.key.split("/", 1)[1]) not in blocked
+        ]
         if not cause:
             if proposals and not any(prior.get("source/" + key) != State.PASS for key in proposals):
                 raise Regression("no new evidence or correction")
@@ -584,6 +640,7 @@ class Project:
                     if path in affected:
                         new[path] = raw
             corrected, _ = self.source_checks()
+            corrected.extend(self.coordinate_checks()[0])
 
             def accepted(data):
                 return prefer(self.initial, self.validate(data) + corrected)

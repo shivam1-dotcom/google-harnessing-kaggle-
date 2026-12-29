@@ -572,6 +572,28 @@ def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = No
     ]
 
 
+def common_frame(readings: list[Reading], required: str = "") -> str | None:
+    """Return an optional printed frame, or None for incompatible evidence.
+
+    A blank label may be legitimate for a scalar. Placeholders such as
+    'TBD' cannot identify a common frame, even if repeated on every row.
+    """
+    labels = {r.source.frame for r in readings}
+    if required != "":
+        if not labels or not isinstance(required, str):
+            return None
+        labels.add(required)
+    if len(labels) > 1:
+        return None
+    label = next(iter(labels), "")
+    if not label:
+        return ""
+    try:
+        return identifier(label)
+    except ValueError:
+        return None
+
+
 def resolve(
     readings: list[Reading], target: str, frame: str = "", *, incomplete: bool = False
 ) -> Decision:
@@ -585,10 +607,8 @@ def resolve(
         return unknown("missing, unreadable or truncated evidence")
     if len({(r.field, r.entity) for r in rows}) > 1:
         return unknown("asset or measurement selector changed across evidence")
-    if len({r.source.frame for r in rows if r.source.frame} | ({frame} if frame else set())) > 1:
-        return unknown("coordinate frame conflict")
-    if (frame or any(r.source.frame for r in rows)) and any(not r.source.frame for r in rows):
-        return unknown("source frame not established")
+    if common_frame(rows, frame) is None:
+        return unknown("source frame not established or conflicting coordinate frames")
     if any(r.source.status and r.source.status not in ACTIVE | STALE | DRAFT for r in rows):
         return unknown("unrecognized issue status")
     revisions = {}
