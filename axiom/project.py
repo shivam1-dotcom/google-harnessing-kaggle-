@@ -51,6 +51,8 @@ class Project:
     checks: list[Check] = field(default_factory=list)
     evidence: dict[str, list[Reading]] = field(default_factory=dict)
     incomplete: set[str] = field(default_factory=set)
+    source_versions: dict[str, str] = field(default_factory=dict)
+    audit_complete: bool = False
     repairs: int = 0
     recomputed: list[str] = field(default_factory=list)
     regenerated: list[str] = field(default_factory=list)
@@ -70,6 +72,9 @@ class Project:
             raise ValueError("invalid project dimensions")
         if self.specs or self.facts:
             raise ValueError("new plans require a fresh project")
+        # A proposed plan is speculative. Keep its paths local until the first
+        # version survives promotion. Check every path against the same permissions.
+        prospective = copy.deepcopy(self.io.contracts)
         if any("members" in item for item in outputs):
             raise ValueError("use archive to create a single package")
         if archive:
@@ -89,7 +94,7 @@ class Project:
                 raise ValueError("too many locators")
             for loc in locs:
                 loc["path"] = primary_path(self.io, loc["path"])
-                self.io.contracts.sources.add(loc["path"])
+                prospective.sources.add(loc["path"])
             self.readings[name] = locs
             q = Quantity(
                 name,
@@ -133,11 +138,11 @@ class Project:
                 self.graph.link(key, "derived-from", calc.id)
         for spec in copy.deepcopy(outputs):
             path = spec["path"] = self.io.contracts.permit(spec["path"])
-            if path in self.specs or path in self.io.contracts.sources:
+            if path in self.specs or path in prospective.sources:
                 raise ValueError("output overlaps source or another output")
-            req = self.io.contracts.declare(
-                path, "present, parseable and consistent with linked claims"
-            )
+            if path in self.io.written:
+                raise Regression("existing session output protected against a change of producer")
+            req = prospective.declare(path, "present, parseable and consistent with linked claims")
             self.graph.put(req)
             deps = render.dependencies(spec)
             if not set(deps) <= self.facts.keys():
@@ -210,7 +215,7 @@ class Project:
         before = {}
         for path in self.specs:
             old = await self.io.read(path, missing=True)
-            if old is not None and sha(old) != self.io.written.get(path):
+            if old is not None or path in self.io.written:
                 raise Regression("initial output already exists. Preserve original")
             before[path] = old
         proposed = {}
@@ -219,6 +224,12 @@ class Project:
             if sum(map(len, proposed.values())) > MAX_PROJECT:
                 raise ValueError("project exceeds memory budget")
         self.saved = await self.tx.replace(proposed, before, lambda f: complete(self.validate(f)))
+        self.io.contracts.sources.update(
+            loc["path"] for group in self.readings.values() for loc in group
+        )
+        for path in self.specs:
+            req = self.graph.nodes[stable("req", path)]
+            self.io.contracts.declare(path, req.predicate, soft=req.strength == "soft")
         self.record_files()
         self.checks = self.validate(self.saved)
 
@@ -287,6 +298,7 @@ class Project:
                 observed.append(reading)
             self.evidence[key] = observed
             self.schedule.observe(action, perf_counter() - start)
+        self.source_versions = {path: sha(data) for path, data in reader.blocks.items()}
 
     def source_checks(self) -> tuple[list[Check], dict]:
         outcomes = []
@@ -324,6 +336,11 @@ class Project:
             )
 
     async def audit(self) -> None:
+        self.audit_complete = False
+        await self._audit()
+        self.audit_complete = True
+
+    async def _audit(self) -> None:
         actual = {p: await self.io.read(p, missing=True) for p in self.specs}
         saved_checks = self.validate(actual)
         if self.policy == "B":

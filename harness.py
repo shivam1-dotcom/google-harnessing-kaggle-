@@ -300,7 +300,21 @@ class Worker:
             options = {k: v for k, v in args.items() if k != "path"}
             raw = await self.io.read(path, missing=True)
             checks = await self.inspect(path, raw, options)
-            if path not in self.contracts.sources and not path.startswith(self.io.scratch + "/"):
+            accepted = path in self.contracts.outputs
+            if (
+                not accepted
+                and raw is not None
+                and path not in self.contracts.sources
+                and not path.startswith(self.io.scratch + "/")
+            ):
+                # A probe cannot turn an arbitrary path into a new write permission.
+                try:
+                    self.contracts.permit(path)
+                except ValueError:
+                    pass
+                else:
+                    accepted = True
+            if accepted:
                 if sum(map(len, self.probes.values())) >= 64:
                     raise ValueError("file review limit")
                 self.contracts.declare(path, "reopen requested artifact")
@@ -394,7 +408,39 @@ class Worker:
                 checks.extend(rerun)
             except (taskbridge.TaskError, ValueError, OSError):
                 checks.append(result("read/" + name, State.UNKNOWN, "unavailable", "complete evidence"))
+        observed_sources = {}
         for p in self.projects:
+            if not p.audit_complete:
+                checks.append(
+                    result(
+                        "evidence/incomplete",
+                        State.UNKNOWN,
+                        "incomplete",
+                        "completed audit",
+                        outputs=tuple(p.specs),
+                    )
+                )
+            # Multiple linked projects may use the same primary file. Inspect
+            # its current bytes once and compare with every audited snapshot.
+            for path, expected in p.source_versions.items():
+                if path not in observed_sources:
+                    try:
+                        observed_sources[path] = sha(await self.io.read(path, missing=True))
+                    except taskbridge.TaskError:
+                        observed_sources[path] = None
+                observed = observed_sources[path]
+                if observed != expected:
+                    checks.append(
+                        result(
+                            "evidence/" + path,
+                            State.UNKNOWN if observed is None else State.FAIL,
+                            observed or "unavailable",
+                            expected,
+                            evidence=(path,),
+                            outputs=tuple(p.specs),
+                            reason="source changed or unreadable since review",
+                        )
+                    )
             checks.extend(c for c in p.checks if c.state != State.PASS)
         for i, action in enumerate(self.apps.summary()):
             if action["state"] != "target seen after change":

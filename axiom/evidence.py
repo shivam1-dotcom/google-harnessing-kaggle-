@@ -343,7 +343,10 @@ def evaluate(text: str, facts: dict[str, Quantity], target: str) -> Decimal:
                 scale, dim, _ = unit(q.unit)
                 return number(q.value) * scale, dim
             case ast.Constant(value=v) if type(v) in (int, float):
-                return number(v), ZERO
+                # Python converts floating literals to binary before building
+                # the AST. Read the authored decimal spelling for arithmetic.
+                literal = ast.get_source_segment(text, n) if isinstance(v, float) else v
+                return number(literal), ZERO
             case ast.UnaryOp(operand=a, op=op):
                 x, dx = visit(a)
                 return (-x if isinstance(op, ast.USub) else x), dx

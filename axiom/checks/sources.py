@@ -247,13 +247,15 @@ def read_primary(raw: bytes, location: dict[str, Any], *, cache: dict | None = N
         index, row = hits[0]
         raw_value = row[field]
         label = str(row.get(location.get("unit_field", "unit"), "")).strip()
+        # A second, contradictory label is a data conflict even for two
+        # units with the same dimensions. Never silently pick one scale.
+        for square, rounded in re.findall(r"\[([^\]]+)\]|\(([^()]+)\)$", field):
+            caption = (square or rounded).strip()
+            if label and unit(label) != unit(caption):
+                raise ValueError("field and row unit labels disagree")
+            label = label or caption
         if not label:
-            # Accept only explicitly printed units in a column caption.
-            hint = re.search(r"\[([^\]]+)\]|\(([^()]+)\)$", field)
-            if hint:
-                label = hint[1] or hint[2]
-            else:
-                raise ValueError("unit missing")
+            raise ValueError("unit missing")
         selector += f" record {index + 1} {json.dumps(match, sort_keys=True)} {field}"
     else:
         page = int(location.get("page", 1))
