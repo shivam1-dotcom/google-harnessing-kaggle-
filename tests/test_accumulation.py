@@ -156,7 +156,7 @@ def test_rate_dimension(bad):
     )
 
 
-def test_mixed_units_reopen_workbook_and_reject_cell_formula():
+def test_mixed_units_reopen_workbook_and_independently_check_cell_formula():
     book = Workbook()
     sheet = book.active
     sheet.append(["id", "x", "x_unit", "supply", "supply_unit", "change", "change_unit"])
@@ -177,7 +177,17 @@ def test_mixed_units_reopen_workbook_and_reject_cell_formula():
         return audit(out.getvalue(), **args)
 
     validate(saved())
-    for cell, bad in [("D3", "=2*2000"), ("G3", "J"), ("F3", "122"), ("C3", "h"), ("A4", '="2"')]:
+    sheet["D3"] = "=2*2000"
+    computed = saved()
+    validate(computed)
+    proof = next(c for c in computed if c.key.endswith("/recalculation"))
+    assert any("D3" in ref for ref in proof.evidence)
+    sheet["D3"] = "=2*1999"
+    assert {c.key.rsplit("/", 1)[1] for c in saved() if c.state == State.FAIL} == {"1", "2"}
+    sheet["D3"] = "=NOW()"
+    assert any(c.state == State.UNKNOWN for c in saved())
+    sheet["D3"] = 4000
+    for cell, bad in [("G3", "J"), ("F3", "122"), ("C3", "h"), ("A4", '="2"')]:
         old = sheet[cell].value
         sheet[cell] = bad
         assert any(c.state != State.PASS for c in saved())

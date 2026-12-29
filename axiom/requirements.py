@@ -237,12 +237,18 @@ def directory_clause(line: str, workdir: str) -> tuple[str, str]:
     tail = line[m.end() :].strip()
     if tail not in ("", ":", ".", "!") and (m.start() or not tail.startswith(",")):
         return line, ""
-    try:
-        root = destination(path, workdir)
-    except ValueError:
-        return line, ""
-    if not root.startswith(workdir.rstrip("/") + "/"):
-        return line, ""
+    # "the task folder" names the session root, even inside a scoped list.
+    # Preserve literal directories in "folder task", "'task' folder", and
+    # slash-qualified references. Keep the same scope and negative checks.
+    if m["end"] and not m["kind"] and m["path"].casefold() in {"task", "current", "working"}:
+        root = workdir
+    else:
+        try:
+            root = destination(path, workdir)
+        except ValueError:
+            return line, ""
+        if not root.startswith(workdir.rstrip("/") + "/"):
+            return line, ""
     masked = line[: m.start()] + " " * len(m[0]) + line[m.end() :]
     prose = FILE.sub(" ", masked)
     if (

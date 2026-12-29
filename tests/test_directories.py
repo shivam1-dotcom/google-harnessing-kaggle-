@@ -8,6 +8,46 @@ from tests.simulator import Evaluator, Model, call, server
 from tests.test_readback_exit import Register
 
 
+@pytest.mark.parametrize("word", ["task", "working", "current"])
+@pytest.mark.parametrize("noun", ["directory", "folder"])
+def test_session_directory_preserves_root_and_distinguishes_quoted_subfolders(word, noun):
+    root = "/case/issue"
+    text = f"Outputs in batch/:\n- old.md\n- Save note.txt in the {word} {noun}."
+    c = Contracts.parse(text, root)
+    assert set(c.outputs) == {root + "/batch/old.md", root + "/note.txt"}
+    assert c.permit("note.txt") == root + "/note.txt"
+    for path in (word + "/note.txt", "batch/note.txt", "extra.txt"):
+        with pytest.raises(ValueError):
+            c.permit(path)
+    for name in (f"the {noun} {word}", f"the '{word}' {noun}", word + "/"):
+        c = Contracts.parse(f"Save note.txt in {name}.", root)
+        assert set(c.outputs) == {root + "/" + word + "/note.txt"}
+        with pytest.raises(ValueError):
+            c.permit("note.txt")
+
+
+@pytest.mark.asyncio
+async def test_write_to_current_workdir_without_touching_named_decoy():
+    text = "Read params.txt. Save note.txt in the task folder."
+    initial = {"/app/params.txt": b"record: 19", "/app/task/note.txt": b"old"}
+    script = [
+        [call("read_file", dict(path="params.txt"), "source")],
+        [call("write_file", dict(path="note.txt", content="19"), "record")],
+        "Saved the requested note.",
+    ]
+    async with Model(script) as model, server(model, "E", injected={"AXIOM_INTERFACE": "full"}) as url:
+        ev = Evaluator(initial, text, model, real_storage=True)
+        message = await ev.run(url)
+    published = {k: v for k, v in ev.memory.files.items() if k.startswith("/app/")}
+    assert published == {**initial, "/app/note.txt": b"19"}
+    assert all(
+        k.startswith("/tmp/axiom-") and k.endswith((".journal", ".next"))
+        for k in ev.memory.files.keys() - published.keys()
+    )
+    assert len(ev.memory.promoted) == 1 and ev.logs[-1]["check_failures"] == 0
+    assert "/app/note.txt" in message
+
+
 @pytest.mark.parametrize(
     "folder",
     ["release/", "/case/release", "the directory release", "the release folder", "`/case/release/`"],
