@@ -15,6 +15,7 @@ from time import perf_counter
 from ..evidence import exact_unit, number, unit
 from . import Check, State, compare, result
 from .accumulation import SIGNALS, segment
+from .recalculation import RecalculationError, recalculate
 from .sources import Formula, rows_from, table_records
 from .statics import reduce_loads
 
@@ -120,7 +121,8 @@ def _scale(column: str, printed: str, target: str) -> Fraction:
 
 def measure(row: dict, column: str, target: str, *, scale_for=_scale) -> Fraction:
     ratio = scale_for(column, printed_unit(row, column), target)
-    value = Fraction(number(row[column]))
+    raw = row[column]
+    value = raw if isinstance(raw, Fraction) else Fraction(number(raw))
     return value if ratio == 1 else value * ratio
 
 
@@ -222,135 +224,193 @@ def invariant(
         # Only repeated unit metadata can be reused. Include the row's own
         # companion unit in the key and discard the cache with this one audit.
         scale_for = lru_cache(maxsize=128)(_scale)
-        data = [
-            {k: measure(r, columns[k], u, scale_for=scale_for) for k, u in required.items()}
-            for r in records
-        ]
+        mapped = [columns[k] for k in required]
+        formulas = [r[key] for r in records for key in mapped if isinstance(r[key], Formula)]
+        replay = recalculate(raw, sheet, formulas) if formulas else {}
 
-        def test(name, ok, obs, exp, unit="", allowed=0):
+        def measurements(version):
+            for original in records:
+                row = original
+                if replay:
+                    row = original.copy()
+                    for col in mapped:
+                        f = original[col]
+                        if isinstance(f, Formula):
+                            value = replay[f.position]
+                            observed = getattr(value, version)
+                            row[col] = value.exact if observed is None else observed
+                yield {k: measure(row, columns[k], u, scale_for=scale_for) for k, u in required.items()}
+
+        def assess(version):
+            return _evaluate(list(measurements(version)), method, required, ids, prefix, base, tol)
+
+        initial = assess("exact")
+        if replay:
+            # Relative closeness of the numerical values is insufficient for a
+            # hard boundary. Repeat the physical test without softening its limits.
+            expected = [(c.key, c.state) for c in initial]
+            for version in ("binary", "display"):
+                if any(getattr(v, version) not in (None, v.exact) for v in replay.values()):
+                    if [(c.key, c.state) for c in assess(version)] != expected:
+                        return unknown("a physical decision changes under workbook rounding or cache")
+            review = {
+                **base,
+                "evidence": (
+                    *base["evidence"],
+                    *(path + "#" + v.address for v in list(replay.values())[:16]),
+                ),
+            }
             outcomes.append(
-                compare(prefix + "/" + name, ok, obs, exp, unit=unit, tolerance=str(allowed), **base)
+                result(
+                    prefix + "/recalculation",
+                    State.PASS,
+                    len(replay),
+                    "supported saved calculations with stable checks",
+                    **review,
+                )
             )
-
-        def near(name, a, b, unit, scale=None):
-            # Fractional tolerance has no implicit absolute floor in SI units.
-            bound = tol * (max(abs(a), abs(b)) if scale is None else scale)
-            test(name, abs(a - b) <= bound, a, b, unit, bound)
-
-        if method == "linear_accumulation":
-            for i, next_row in enumerate(data[1:], start=1):
-                prev = data[i - 1]
-                try:
-                    expected = segment(prev["x"], next_row["x"], prev["rate"], next_row["rate"])
-                except ValueError:
-                    test(
-                        "order/" + ids[i],
-                        False,
-                        next_row["x"],
-                        "greater than " + str(prev["x"]),
-                        required["x"],
-                    )
-                    continue
-                change = next_row["total"] - prev["total"]
-                near(
-                    "delta/" + ids[i],
-                    change,
-                    expected,
-                    required["total"],
-                    max(abs(change), abs(expected)),
-                )
-            return outcomes
-        if method == "vertical_equilibrium":
-            if len(data) < 2 or len({p["x"] for p in data}) < 2:
-                return unknown("insufficient force locations")
-            forces = [p["force"] for p in data]
-            if not any(forces):
-                return unknown("all-zero free body")
-            origin = min(p["x"] for p in data)
-            moments = [p["force"] * (p["x"] - origin) for p in data]
-            near("vertical", sum(forces), 0, "N", sum(map(abs, forces)))
-            near("moment", sum(moments), 0, "N*m", sum(map(abs, moments)))
-            return outcomes
-        for key, row in zip(ids, data, strict=True):
-            if method == "two_support_actions":
-                left, right = row["left"], row["right"]
-                try:
-                    actions = reduce_loads(
-                        **{k: v for k, v in row.items() if k not in {"left", "right"}}
-                    )
-                except ValueError:
-                    test(
-                        key + "/range",
-                        False,
-                        "invalid geometry",
-                        "distinct ordered supports and a valid loaded segment",
-                    )
-                    continue
-                moment = right * actions.distance
-                near(
-                    key + "/vertical",
-                    actions.force + left + right,
-                    0,
-                    "N",
-                    actions.force_scale + abs(left) + abs(right),
-                )
-                near(
-                    key + "/moment",
-                    actions.moment + moment,
-                    0,
-                    "N*m",
-                    actions.moment_scale + abs(moment),
-                )
-            elif method == "rectangular_clearance":
-                valid = (
-                    row["west"] < row["east"]
-                    and row["south"] < row["north"]
-                    and row["x_min"] < row["x_max"]
-                    and row["y_min"] < row["y_max"]
-                    and row["setback"] >= 0
-                )
-                clear = min(
-                    row["x_min"] - row["west"],
-                    row["east"] - row["x_max"],
-                    row["y_min"] - row["south"],
-                    row["north"] - row["y_max"],
-                )
-                test(
-                    key + "/containment", valid and clear >= row["setback"], clear, row["setback"], "m"
-                )
-            elif method == "two_wire_dc":
-                amps, length = row["current"], row["length"]
-                if (
-                    min(amps, length, row["resistance_per_m"], row["ampacity"]) < 0
-                    or row["nominal"] <= 0
-                    or not 0 < row["factor"] <= 1
-                    or not 0 <= row["limit"] <= 100
-                ):
-                    test(key + "/range", False, "invalid inputs", "valid conductor conditions")
-                    continue
-                drop = 2 * amps * row["resistance_per_m"] * length
-                near(key + "/drop", row["drop"], drop, "V")
-                percent = 100 * drop / row["nominal"]
-                test(key + "/limit", percent <= row["limit"], percent, row["limit"], "%")
-                capacity = row["ampacity"] * row["factor"]
-                test(key + "/derated", amps <= capacity, amps, capacity, "A")
-            else:
-                aligned = row["time"] == row["sample_time"]
-                test(key + "/synchronous", aligned, row["sample_time"], row["time"], "s")
-                if not aligned:
-                    continue
-                if method == "steady_sensible_heat":
-                    if row["specific_heat"] <= 0 or row["mass_flow"] < 0:
-                        test(key + "/range", False, "invalid flow or heat capacity", "physical inputs")
-                        continue
-                    near(
-                        key + "/energy",
-                        row["heat"],
-                        row["mass_flow"] * row["specific_heat"] * row["temperature_rise"],
-                        "W",
-                    )
-                elif method == "mass_balance":
-                    near(key + "/mass", row["inflow"] - row["outflow"], row["storage_rate"], "kg/s")
-    except (ValueError, KeyError, TypeError, ArithmeticError, ImportError, OSError, csv.Error) as exc:
+        outcomes.extend(initial)
+    except RecalculationError as exc:
+        return unknown(str(exc))
+    except (
+        ValueError,
+        KeyError,
+        IndexError,
+        TypeError,
+        ArithmeticError,
+        ImportError,
+        OSError,
+        csv.Error,
+    ) as exc:
         return unknown(type(exc).__name__ + " while reading units or quantities")
+    return outcomes
+
+
+def _evaluate(data, method, required, ids, prefix, base, tol):
+    """Check one numerical interpretation of the saved, unit-normalized rows."""
+    outcomes = []
+
+    def unknown(why):
+        return [result(prefix, State.UNKNOWN, why, "sufficient applicable data", **base)]
+
+    def test(name, ok, obs, exp, unit="", allowed=0):
+        outcomes.append(
+            compare(prefix + "/" + name, ok, obs, exp, unit=unit, tolerance=str(allowed), **base)
+        )
+
+    def near(name, a, b, unit, scale=None):
+        # Fractional tolerance has no implicit absolute floor in SI units.
+        bound = tol * (max(abs(a), abs(b)) if scale is None else scale)
+        test(name, abs(a - b) <= bound, a, b, unit, bound)
+
+    if method == "linear_accumulation":
+        for i, next_row in enumerate(data[1:], start=1):
+            prev = data[i - 1]
+            try:
+                expected = segment(prev["x"], next_row["x"], prev["rate"], next_row["rate"])
+            except ValueError:
+                test(
+                    "order/" + ids[i],
+                    False,
+                    next_row["x"],
+                    "greater than " + str(prev["x"]),
+                    required["x"],
+                )
+                continue
+            change = next_row["total"] - prev["total"]
+            near(
+                "delta/" + ids[i],
+                change,
+                expected,
+                required["total"],
+                max(abs(change), abs(expected)),
+            )
+        return outcomes
+    if method == "vertical_equilibrium":
+        if len(data) < 2 or len({p["x"] for p in data}) < 2:
+            return unknown("insufficient force locations")
+        forces = [p["force"] for p in data]
+        if not any(forces):
+            return unknown("all-zero free body")
+        origin = min(p["x"] for p in data)
+        moments = [p["force"] * (p["x"] - origin) for p in data]
+        near("vertical", sum(forces), 0, "N", sum(map(abs, forces)))
+        near("moment", sum(moments), 0, "N*m", sum(map(abs, moments)))
+        return outcomes
+    for key, row in zip(ids, data, strict=True):
+        if method == "two_support_actions":
+            left, right = row["left"], row["right"]
+            try:
+                actions = reduce_loads(**{k: v for k, v in row.items() if k not in {"left", "right"}})
+            except ValueError:
+                test(
+                    key + "/range",
+                    False,
+                    "invalid geometry",
+                    "distinct ordered supports and a valid loaded segment",
+                )
+                continue
+            moment = right * actions.distance
+            near(
+                key + "/vertical",
+                actions.force + left + right,
+                0,
+                "N",
+                actions.force_scale + abs(left) + abs(right),
+            )
+            near(
+                key + "/moment",
+                actions.moment + moment,
+                0,
+                "N*m",
+                actions.moment_scale + abs(moment),
+            )
+        elif method == "rectangular_clearance":
+            valid = (
+                row["west"] < row["east"]
+                and row["south"] < row["north"]
+                and row["x_min"] < row["x_max"]
+                and row["y_min"] < row["y_max"]
+                and row["setback"] >= 0
+            )
+            clear = min(
+                row["x_min"] - row["west"],
+                row["east"] - row["x_max"],
+                row["y_min"] - row["south"],
+                row["north"] - row["y_max"],
+            )
+            test(key + "/containment", valid and clear >= row["setback"], clear, row["setback"], "m")
+        elif method == "two_wire_dc":
+            amps, length = row["current"], row["length"]
+            if (
+                min(amps, length, row["resistance_per_m"], row["ampacity"]) < 0
+                or row["nominal"] <= 0
+                or not 0 < row["factor"] <= 1
+                or not 0 <= row["limit"] <= 100
+            ):
+                test(key + "/range", False, "invalid inputs", "valid conductor conditions")
+                continue
+            drop = 2 * amps * row["resistance_per_m"] * length
+            near(key + "/drop", row["drop"], drop, "V")
+            percent = 100 * drop / row["nominal"]
+            test(key + "/limit", percent <= row["limit"], percent, row["limit"], "%")
+            capacity = row["ampacity"] * row["factor"]
+            test(key + "/derated", amps <= capacity, amps, capacity, "A")
+        else:
+            aligned = row["time"] == row["sample_time"]
+            test(key + "/synchronous", aligned, row["sample_time"], row["time"], "s")
+            if not aligned:
+                continue
+            if method == "steady_sensible_heat":
+                if row["specific_heat"] <= 0 or row["mass_flow"] < 0:
+                    test(key + "/range", False, "invalid flow or heat capacity", "physical inputs")
+                    continue
+                near(
+                    key + "/energy",
+                    row["heat"],
+                    row["mass_flow"] * row["specific_heat"] * row["temperature_rise"],
+                    "W",
+                )
+            elif method == "mass_balance":
+                near(key + "/mass", row["inflow"] - row["outflow"], row["storage_rate"], "kg/s")
     return outcomes

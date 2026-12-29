@@ -26,7 +26,8 @@ from ..evidence import (
 from ..io import TaskIO
 from . import Check, State, compare, result
 from .reading import Reader, primary_path
-from .sources import common_frame, read_primary, resolve
+from .recalculation import RecalculationError, saved_reading
+from .sources import common_frame, resolve
 
 
 @dataclass
@@ -116,7 +117,7 @@ async def audit_claim(
         for name in names:
             graph.link(calc, "derived-from", name)
         actual = await asyncio.to_thread(
-            read_primary, await io.read(path), {**output, "path": path}, cache=reader.parsed
+            saved_reading, await io.read(path), {**output, "path": path}, cache=reader.parsed
         )
         if actual.source.lineage in lineages:
             return unknown("output reuses the same source lineage")
@@ -130,6 +131,15 @@ async def audit_claim(
         if issue.state != State.PASS:
             return unknown("saved observation unresolved. " + issue.reason)
         value = exact_convert(actual.value, actual.unit, unit_label)
+        matches = abs(value - calculated) <= number(tolerance)
+        if actual.computed:
+            evidence.append(path + "#" + actual.computed.address)
+            for variant in (actual.computed.binary, actual.computed.display):
+                if variant is None:
+                    continue
+                other = exact_convert(variant, actual.unit, unit_label)
+                if (abs(other - calculated) <= number(tolerance)) != matches:
+                    return unknown("claim decision depends on workbook precision or cache")
         dest = graph.put(
             Deliverable(
                 key,
@@ -145,7 +155,7 @@ async def audit_claim(
         return ClaimAudit(
             compare(
                 key,
-                abs(value - calculated) <= number(tolerance),
+                matches,
                 describe(value),
                 describe(calculated),
                 evidence=tuple(evidence),
@@ -154,6 +164,8 @@ async def audit_claim(
             ),
             graph,
         )
+    except RecalculationError as exc:
+        return unknown(str(exc))
     except (
         ValueError,
         OSError,

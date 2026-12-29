@@ -33,12 +33,23 @@ class NoMatch(ValueError):
 
 
 @dataclass(frozen=True)
+class Computed:
+    """Independent interpretations of one saved formula, never primary evidence."""
+
+    exact: Fraction
+    binary: Fraction
+    display: Fraction | None
+    address: str
+
+
+@dataclass(frozen=True)
 class Reading:
     source: Source
-    value: Decimal
+    value: Decimal | Fraction
     unit: str
     field: str
     entity: tuple[tuple[str, str], ...]
+    computed: Computed | None = None
 
 
 @dataclass(frozen=True)
@@ -69,6 +80,10 @@ def guard_zip(raw: bytes) -> None:
 
 class Formula(str):
     """Only cells with a real worksheet formula element receive this type."""
+
+    __slots__ = ("position",)
+
+    position: tuple[int, int]
 
 
 @contextmanager
@@ -113,6 +128,7 @@ def sheet_rows(ws) -> list[list]:
                 if not isinstance(value, str):
                     raise ValueError("unsupported array formula")
                 value = Formula(value)
+                value.position = (cell.row, cell.column)
             values.append(value)
         rows.append(values)
     for row in rows:
@@ -195,9 +211,11 @@ def _metadata(row: dict, key: str) -> str:
     return matches[0] if matches else ""
 
 
-def read_primary(raw: bytes, location: dict[str, Any], *, cache: dict | None = None) -> Reading:
+def read_primary(
+    raw: bytes, location: dict[str, Any], *, cache: dict | None = None, saved_cell=None
+) -> Reading:
     """Read one exact record for a saved claim. Never collapse multiple outputs."""
-    found = read_series(raw, location, cache=cache)
+    found = read_series(raw, location, cache=cache, saved_cell=saved_cell)
     if len(found) != 1:
         raise ValueError("single record required")
     return found[0]
@@ -302,6 +320,8 @@ def _measurement(digest, path, row, selector, method, raw_value, label, field, m
         metric = re.sub(r"\s*(?:\[[^\]]+\]|\([^()]+\))\s*$", "", metric).strip()
     if not metric:
         raise ValueError("missing measurement name")
+    if isinstance(raw_value, Computed):
+        return Reading(source, raw_value.exact, label, metric, entity, raw_value)
     return Reading(source, number(raw_value), label, metric, entity)
 
 
@@ -359,6 +379,7 @@ def records_to_readings(
     selector: str,
     method: str,
     unit_field: str | None,
+    saved_cell=None,
 ) -> list[Reading]:
     """Apply identical row, metadata, history and unit checks to every source."""
     protected = {
@@ -403,6 +424,10 @@ def records_to_readings(
     series = []
     for position, row in hits:
         raw_value = row[field]
+        if isinstance(raw_value, Formula):
+            if saved_cell is None:
+                raise ValueError("a calculated value is not an independent primary reading")
+            raw_value = saved_cell(raw_value)
         # A caller-selected alternate unit column cannot hide a conflicting
         # declaration. The normal Unit header is case-insensitive. Captions
         # may stand alone only if no additional label was requested.
@@ -519,7 +544,9 @@ def _component(value, key):
     return value[key]
 
 
-def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = None) -> list[Reading]:
+def read_series(
+    raw: bytes, location: dict[str, Any], *, cache: dict | None = None, saved_cell=None
+) -> list[Reading]:
     """The caller supplies select-by-ID/path fields. Reject assertions about authority."""
     if not isinstance(location, dict) or not isinstance(location.get("path"), str):
         raise ValueError("invalid locator, do not supply conclusions")
@@ -563,7 +590,7 @@ def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = No
                 grid = AddressedSheet(rows_from(raw, path, sheet))
                 if cache is not None and len(cache) < 8:
                     cache[cache_key] = grid
-            return grid.locate(location, path, digest)
+            return grid.locate(location, path, digest, saved_cell=saved_cell)
         else:
             selector = sheet
             offset = location.get("header_row", 1)
@@ -586,6 +613,7 @@ def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = No
             selector=selector,
             method=method,
             unit_field=location.get("unit_field"),
+            saved_cell=saved_cell,
         )
     else:
         page = location.get("page", 1)

@@ -46,7 +46,7 @@ class AddressedSheet:
         self.starts = list(self.headers)
         self.tables = {}
 
-    def locate(self, location, path, digest):
+    def locate(self, location, path, digest, *, saved_cell=None):
         from openpyxl.utils.cell import coordinate_to_tuple
 
         def address(key):
@@ -61,7 +61,9 @@ class AddressedSheet:
         selector = (
             f"{location['sheet']}!{location['cell'].upper()} unit {location['unit_cell'].upper()}"
         )
-        context = dict(path=path, digest=digest, selector=selector, method="worksheet")
+        context = dict(
+            path=path, digest=digest, selector=selector, method="worksheet", saved_cell=saved_cell
+        )
         if r in self.headers:
             raise ValueError("a register heading is not a measurement")
         pos = bisect_right(self.starts, r - 1)
