@@ -77,29 +77,34 @@ def spreadsheet(raw: bytes, name: str = "", *, first: bool = True) -> tuple[str,
         if not name and not first:
             raise ValueError("specify a sheet")
         ws = wb[name] if name else wb.worksheets[0]
-        if (ws.max_row or 1) * (ws.max_column or 1) > MAX_CELLS:
-            raise ValueError("sheet exceeds inspection limit")
-        # Do not let stale advertised dimensions hide extra rows or columns.
-        ws.reset_dimensions()
-        rows, width = [], 0
-        for row in ws.iter_rows(values_only=False):
-            width = max(width, len(row), 1)
-            if (len(rows) + 1) * width > MAX_CELLS:
-                raise ValueError("sheet exceeds inspection limit")
-            values = []
-            for cell in row:
-                value = cell.value
-                if cell.data_type == "f":
-                    if not isinstance(value, str):
-                        raise ValueError("unsupported array formula")
-                    value = Formula(value)
-                values.append(value)
-            rows.append(values)
-        for row in rows:
-            row.extend([None] * (width - len(row)))
-        return ws.title, rows
+        return ws.title, sheet_rows(ws)
     finally:
         wb.close()
+
+
+def sheet_rows(ws) -> list[list]:
+    """Use the same physical cell limits for named and discovered tables."""
+    if (ws.max_row or 1) * (ws.max_column or 1) > MAX_CELLS:
+        raise ValueError("sheet exceeds inspection limit")
+    # Do not let stale advertised dimensions hide extra rows or columns.
+    ws.reset_dimensions()
+    rows, width = [], 0
+    for row in ws.iter_rows(values_only=False):
+        width = max(width, len(row), 1)
+        if (len(rows) + 1) * width > MAX_CELLS:
+            raise ValueError("sheet exceeds inspection limit")
+        values = []
+        for cell in row:
+            value = cell.value
+            if cell.data_type == "f":
+                if not isinstance(value, str):
+                    raise ValueError("unsupported array formula")
+                value = Formula(value)
+            values.append(value)
+        rows.append(values)
+    for row in rows:
+        row.extend([None] * (width - len(row)))
+    return rows
 
 
 def rows_from(raw: bytes, path: str, sheet: str = "") -> list[list]:
@@ -219,6 +224,79 @@ def _measurement(digest, path, row, selector, method, raw_value, label, field, m
     return Reading(source, number(raw_value), label, metric, entity)
 
 
+def records_to_readings(
+    records: list,
+    *,
+    path: str,
+    digest: str,
+    field: str,
+    match: dict,
+    selector: str,
+    method: str,
+    unit_field: str,
+) -> list[Reading]:
+    """Apply identical row, metadata, history and unit checks to every source."""
+    protected = {
+        field.strip().casefold(),
+        unit_field.strip().casefold(),
+        "value",
+        "unit",
+        "status",
+        "revision",
+        "supersedes",
+        "frame",
+        "lineage",
+    }
+    if (
+        not isinstance(match, dict)
+        or any(
+            not isinstance(k, str)
+            or not k.strip()
+            or k.strip().casefold() in protected
+            or not isinstance(v, (str, int, float))
+            or isinstance(v, bool)
+            or not str(v).strip()
+            for k, v in match.items()
+        )
+        or len({k.strip().casefold() for k in match}) != len(match)
+    ):
+        raise ValueError("selector must identify the entity independently")
+    hits = [
+        (i, r)
+        for i, r in enumerate(records)
+        if isinstance(r, dict)
+        and all(k in r and str(r[k]).strip() == str(v).strip() for k, v in match.items())
+    ]
+    if not hits:
+        raise NoMatch("missing primary record")
+    if len(hits) > 1:
+        # Repeated matches are valid only as a bounded, identified issue
+        # history. Duplicate rows for one issue are never de-duplicated.
+        if not match or len(hits) > 16:
+            raise ValueError("ambiguous or excessive primary records")
+        revisions = [_metadata(item, "revision") for _, item in hits]
+        if not all(revisions) or len(set(revisions)) != len(hits):
+            raise ValueError("repeated record without distinct revision IDs")
+        if any(not _metadata(item, "status") for _, item in hits):
+            raise ValueError("revision status missing")
+    series = []
+    for index, row in hits:
+        raw_value = row[field]
+        label = str(row.get(unit_field, "")).strip()
+        # A second, contradictory label is a data conflict even for two
+        # units with the same dimensions. Never silently pick one scale.
+        for square, rounded in re.findall(r"\[([^\]]+)\]|\(([^()]+)\)$", field):
+            caption = (square or rounded).strip()
+            if label and unit(label) != unit(caption):
+                raise ValueError("field and row unit labels disagree")
+            label = label or caption
+        if not label:
+            raise ValueError("unit missing")
+        address = selector + f" record {index + 1} {json.dumps(match, sort_keys=True)} {field}"
+        series.append(_measurement(digest, path, row, address, method, raw_value, label, field, match))
+    return series
+
+
 def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = None) -> list[Reading]:
     """The caller supplies select-by-ID/path fields. Reject assertions about authority."""
     if not isinstance(location, dict) or set(location) - {
@@ -276,68 +354,16 @@ def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = No
                 records = table_records(rows[offset - 1 :])
                 selector = sheet
             method = "worksheet" if ext == ".xlsx" else "delimited"
-        protected = {
-            field.strip().casefold(),
-            location.get("unit_field", "unit").strip().casefold(),
-            "value",
-            "unit",
-            "status",
-            "revision",
-            "supersedes",
-            "frame",
-            "lineage",
-        }
-        if (
-            not isinstance(match, dict)
-            or any(
-                not isinstance(k, str)
-                or not k.strip()
-                or k.strip().casefold() in protected
-                or not isinstance(v, (str, int, float))
-                or isinstance(v, bool)
-                or not str(v).strip()
-                for k, v in match.items()
-            )
-            or len({k.strip().casefold() for k in match}) != len(match)
-        ):
-            raise ValueError("selector must identify the entity independently")
-        hits = [
-            (i, r)
-            for i, r in enumerate(records)
-            if isinstance(r, dict)
-            and all(k in r and str(r[k]).strip() == str(v).strip() for k, v in match.items())
-        ]
-        if not hits:
-            raise NoMatch("missing primary record")
-        if len(hits) > 1:
-            # Repeated matches are valid only as a bounded, identified issue
-            # history. Duplicate rows for one issue are never de-duplicated.
-            if not match or len(hits) > 16:
-                raise ValueError("ambiguous or excessive primary records")
-            revisions = [_metadata(item, "revision") for _, item in hits]
-            if not all(revisions) or len(set(revisions)) != len(hits):
-                raise ValueError("repeated record without distinct revision IDs")
-            if any(not _metadata(item, "status") for _, item in hits):
-                raise ValueError("revision status missing")
-        digest = hashlib.sha256(raw).hexdigest()
-        series = []
-        for index, row in hits:
-            raw_value = row[field]
-            label = str(row.get(location.get("unit_field", "unit"), "")).strip()
-            # A second, contradictory label is a data conflict even for two
-            # units with the same dimensions. Never silently pick one scale.
-            for square, rounded in re.findall(r"\[([^\]]+)\]|\(([^()]+)\)$", field):
-                caption = (square or rounded).strip()
-                if label and unit(label) != unit(caption):
-                    raise ValueError("field and row unit labels disagree")
-                label = label or caption
-            if not label:
-                raise ValueError("unit missing")
-            address = selector + f" record {index + 1} {json.dumps(match, sort_keys=True)} {field}"
-            series.append(
-                _measurement(digest, path, row, address, method, raw_value, label, field, match)
-            )
-        return series
+        return records_to_readings(
+            records,
+            path=path,
+            digest=hashlib.sha256(raw).hexdigest(),
+            field=field,
+            match=match,
+            selector=selector,
+            method=method,
+            unit_field=location.get("unit_field", "unit"),
+        )
     else:
         page = int(location.get("page", 1))
         text = document(raw, path, page)
@@ -382,7 +408,7 @@ def resolve(
         return unknown("asset or measurement selector changed across evidence")
     if len({r.source.frame for r in rows if r.source.frame} | ({frame} if frame else set())) > 1:
         return unknown("coordinate frame conflict")
-    if frame and any(not r.source.frame for r in rows):
+    if (frame or any(r.source.frame for r in rows)) and any(not r.source.frame for r in rows):
         return unknown("source frame not established")
     if any(r.source.status and r.source.status not in ACTIVE | STALE | DRAFT for r in rows):
         return unknown("unrecognized issue status")

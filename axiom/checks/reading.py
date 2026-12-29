@@ -11,6 +11,7 @@ import taskbridge
 
 from ..control import Action, Budget, Exhausted, Scheduler
 from ..io import MAX_PROJECT, TaskIO
+from .registers import TABLES, discover
 from .sources import ACTIVE, DRAFT, INTERMEDIATE, STALE, NoMatch, read_series
 
 
@@ -79,19 +80,18 @@ class Reader:
                 for loc, r in sorted(explicit, key=lambda pair: pair[1].source.id)
                 if loc.get("match")
                 and not loc.get("cell")
-                and PurePosixPath(r.source.path).suffix.lower() in {".csv", ".tsv", ".xlsx", ".json"}
+                and PurePosixPath(r.source.path).suffix.lower() in TABLES
             ),
             None,
         )
         if anchor is None:
             return readings, False
-        locator, first = anchor
-        suffix = PurePosixPath(first.source.path).suffix.lower()
+        locator, _ = anchor
         known = {r.source.path for r in readings}
         candidates = sorted(
             path
             for path in self.io.contracts.sources - known
-            if PurePosixPath(path).suffix.lower() == suffix
+            if PurePosixPath(path).suffix.lower() in TABLES
             and path != self.output
             and path not in self.io.contracts.outputs
             and path not in self.io.written
@@ -125,7 +125,9 @@ class Reader:
             pending.remove(check)
             start = perf_counter()
             try:
-                options = await self.read({**locator, "path": check.key})
+                path = primary_path(self.io, check.key, self.output)
+                raw = await self.block(path)
+                options = await asyncio.to_thread(discover, raw, path, locator, cache=self.parsed)
             except (taskbridge.Cancelled, Exhausted):
                 raise
             except NoMatch:

@@ -1,0 +1,155 @@
+"""Find same-entity records in additional named project tables, across formats.
+
+Only printed selectors and the metric name travel between files. Worksheet names,
+column positions, row numbers, nesting and units are local to each table.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import re
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import PurePosixPath
+
+from .sources import (
+    MAX_BYTES,
+    MAX_CELLS,
+    NoMatch,
+    Reading,
+    guard_zip,
+    records_to_readings,
+    rows_from,
+    sheet_rows,
+    table_records,
+    unique_dict,
+)
+
+TABLES = frozenset({".xlsx", ".csv", ".tsv", ".json"})
+MAX_TABLES = 8
+
+
+@dataclass(frozen=True)
+class Register:
+    selector: str
+    method: str
+    rows: list[dict]
+
+
+def _metric(caption: str) -> str:
+    # Unit changes are permitted, but both printed units will be checked by
+    # records_to_readings and resolve. Names and identifiers remain exact.
+    return re.sub(r"\s*(?:\[[^\]]+\]|\([^()]+\))\s*$", "", caption.strip()).strip()
+
+
+def _json_tables(raw: bytes):
+    root = json.loads(raw, object_pairs_hook=unique_dict, parse_float=Decimal)
+    # Walk only object paths that an explicit locator could reproduce. A nested
+    # list-of-lists or array of objects containing tables needs an explicit read.
+    checks = [((), root)]
+    records = []
+    inspected = 0
+    while checks:
+        keys, obj = checks.pop()
+        if len(keys) > 5 or len(records) >= MAX_TABLES:
+            raise ValueError("unresolved JSON register structure")
+        if isinstance(obj, dict):
+            inspected += len(obj)
+            simple = {k: v for k, v in obj.items() if not isinstance(v, (dict, list))}
+            checks.extend((keys + (k,), v) for k, v in obj.items() if isinstance(v, (dict, list)))
+            if simple:
+                records.append(Register(str(list(keys)), "json", [simple]))
+        elif isinstance(obj, list):
+            inspected += len(obj)
+            if any(isinstance(r, (list, dict)) for r in obj):
+                if not all(isinstance(r, dict) for r in obj) or any(
+                    isinstance(v, (dict, list)) for row in obj for v in row.values()
+                ):
+                    raise ValueError("mixed or nested JSON records")
+                inspected += sum(len(r) for r in obj)
+                records.append(Register(str(list(keys)), "json", obj))
+        else:
+            raise ValueError("expected a JSON register")
+        if len(checks) > MAX_TABLES or inspected > MAX_CELLS:
+            raise ValueError("excessive JSON register")
+    return records
+
+
+def _tables(raw: bytes, path: str):
+    ext = PurePosixPath(path).suffix.lower()
+    if not raw or len(raw) > MAX_BYTES or ext not in TABLES:
+        raise ValueError("unreadable register")
+    if ext == ".json":
+        return _json_tables(raw)
+    if ext != ".xlsx":
+        return [Register("", "delimited", table_records(rows_from(raw, path)))]
+    import openpyxl
+
+    guard_zip(raw)
+    book = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False)
+    try:
+        if not 1 <= len(book.worksheets) <= MAX_TABLES:
+            raise ValueError("workbook requires explicit locators")
+        result = []
+        cells = 0
+        for sheet in book.worksheets:
+            rows = sheet_rows(sheet)
+            cells += len(rows) * (len(rows[0]) if rows else 0)
+            if cells > MAX_CELLS:
+                raise ValueError("workbook inspection budget")
+            if rows and any(any(c is not None for c in r) for r in rows):
+                result.append(Register(sheet.title, "worksheet", table_records(rows)))
+        if not result:
+            raise ValueError("empty workbook")
+        return result
+    finally:
+        book.close()
+
+
+def discover(raw: bytes, path: str, anchor: dict, *, cache: dict) -> list[Reading]:
+    """Check all bounded candidate tables. A malformed match cannot be skipped."""
+    if not anchor.get("match") or anchor.get("cell"):
+        raise ValueError("an independent entity key is required")
+    digest = hashlib.sha256(raw).hexdigest()
+    cache_key = ("registers", path, digest)
+    tables = cache.get(cache_key)
+    if tables is None:
+        tables = _tables(raw, path)
+        if len(cache) < 8 and sum(len(r) for t in tables for r in t.rows) < 20000:
+            cache[cache_key] = tables
+    expected = _metric(anchor.get("field", "value"))
+    found = []
+    for table in tables:
+        # Only material columns in rows with the requested entity can bear
+        # evidence. A different attribute in a separate table is irrelevant.
+        columns = {
+            k
+            for row in table.rows
+            if all(
+                k in row and str(row[k]).strip() == str(v).strip() for k, v in anchor["match"].items()
+            )
+            for k in row
+            if _metric(k) == expected
+        }
+        if not columns:
+            continue
+        if len(columns) != 1:
+            raise ValueError("ambiguous register measurement")
+        findings = records_to_readings(
+            table.rows,
+            path=path,
+            digest=digest,
+            field=next(iter(columns)),
+            match=anchor["match"],
+            selector=table.selector,
+            method=table.method,
+            unit_field=anchor.get("unit_field", "unit"),
+        )
+        found.extend(findings)
+        if len(found) > 64:
+            raise ValueError("excessive register history")
+    if not found:
+        raise NoMatch("no matching register")
+    return found
