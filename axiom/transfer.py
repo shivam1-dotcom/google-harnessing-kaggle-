@@ -116,6 +116,7 @@ class Transfer:
             or contracts.apps
             or contracts.sources
             or contracts.members
+            or contracts.conditions
         ):
             return None
         (requirement,) = contracts.outputs.values()

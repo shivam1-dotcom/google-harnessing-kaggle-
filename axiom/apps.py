@@ -13,6 +13,7 @@ import taskbridge
 
 from .checks.sources import unique_dict
 from .evidence import stable
+from .io import TaskIO
 
 READ = re.compile(
     r"^(?:get|list|search|find|read|fetch|inspect|describe|view|query|lookup|show|count|preview)(?:[_A-Z-]|$)"
@@ -135,8 +136,9 @@ def matches_record(obj, args: dict) -> bool:
 
 
 class Applications:
-    def __init__(self, session):
+    def __init__(self, session, io: TaskIO | None = None):
         self.session = session
+        self.io = io
         self.catalog = {}
         self.clients = {}
         self.failures = []
@@ -146,6 +148,26 @@ class Applications:
 
     def allowed(self, key: str) -> bool:
         return key.casefold() not in self.denied and key.partition("/")[2].casefold() not in self.denied
+
+    async def check_conditions(self, key: str) -> None:
+        if self.io is None:
+            return
+        gates = self.io.contracts.conditions
+        matches = set(gates.get(key.casefold(), ())) | set(
+            gates.get(key.partition("/")[2].casefold(), ())
+        )
+        if not matches:
+            return
+        if len(matches) != 1:
+            raise ValueError("ambiguous application file condition")
+        (condition,) = matches
+        if condition.path is None:
+            raise ValueError("application condition requires an unambiguous file")
+        # An empty file still exists. A timeout or a truncated response cannot
+        # establish absence. Re-read immediately before every contact.
+        present = await self.io.read(condition.path, missing=True) is not None
+        if present != condition.exists:
+            raise ValueError("application file condition is not met")
 
     async def start(self):
         async def setup(spec):
@@ -281,6 +303,7 @@ class Applications:
         if key not in self.catalog or not isinstance(arguments, dict):
             raise ValueError("unknown tool or arguments")
         server, _, name = key.partition("/")
+        await self.check_conditions(key)
         response = await self.clients[server].call_tool(name, arguments)
         if (
             not isinstance(response, dict)
@@ -343,6 +366,7 @@ class Applications:
             raise ValueError("task prohibits this application tool")
         if tool not in self.catalog or self.is_read(tool) or not target.strip():
             raise ValueError("mutation and specific target required")
+        await self.check_conditions(tool)
         server, _, name = tool.partition("/")
         if readback.get("tool", "").partition("/")[0] != server:
             raise ValueError("read-back must use the same server")

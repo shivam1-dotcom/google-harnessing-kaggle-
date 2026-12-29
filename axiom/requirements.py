@@ -70,6 +70,60 @@ def extract_paths(line: str) -> list[tuple[int, str]]:
     return [(m.start(), next(x for x in m.groups() if x is not None)) for m in FILE.finditer(line)]
 
 
+@dataclass(frozen=True)
+class FileCondition:
+    path: str | None
+    exists: bool
+
+
+PRESENCE = (
+    r"\b(?:only\s+)?(?P<kind>if|when|unless)\s+"
+    r"(?P<subject>(?:(?:the\s+)?file\s+)?\x00[0-9]+\x00|it|(?:this|that|the)\s+file)\s+"
+    r"(?:(?:is|already|is\s+already)\s+)?"
+    r"(?P<state>missing|absent|not\s+present|does\s+not\s+exist|doesn['’]t\s+exist|exists|present)\b"
+)
+OPERATION = (
+    r"\b(?:call|invoke|use|read|query|fetch|retrieve)\s+"
+    r"(?:(?:the|tool|function|named|MCP)\s+){0,4}[\x60'\"]?"
+    r"(?P<tool>[\w-]+(?:/[\w-]+)?)[\x60'\"]?"
+)
+FILE_GATES = (
+    re.compile(PRESENCE + r"\s*,?\s*(?:(?:then|should you|you may|you must)\s+)?" + OPERATION, re.I),
+    re.compile(OPERATION + r"\s*,?\s+" + PRESENCE, re.I),
+)
+
+
+def file_conditions(text: str, workdir: str) -> dict[str, set[FileCondition]]:
+    """Bind explicit file preconditions to a named application operation.
+
+    A pronoun is resolvable only with a single distinct file. Preserve an
+    ambiguous condition so execution can refuse it rather than guess.
+    """
+    if not re.search(r"\b(if|when|unless)\b", text, re.I):
+        return {}
+    paths: list[str | None] = []
+
+    def mark(m):
+        try:
+            value = destination(next(x for x in m.groups() if x), workdir)
+        except ValueError:
+            value = None
+        paths.append(value)
+        return f"\x00{len(paths) - 1}\x00"
+
+    marked = FILE.sub(mark, text.replace("\x00", " "))
+    referent = paths[0] if len(set(paths)) == 1 else None
+    result = {}
+    for rule in FILE_GATES:
+        for m in rule.finditer(marked):
+            token = re.search(r"\x00([0-9]+)\x00", m["subject"])
+            path = paths[int(token[1])] if token else referent
+            positive = m["state"].casefold() in {"exists", "present"}
+            exists = positive != (m["kind"].casefold() == "unless")
+            result.setdefault(m["tool"].casefold(), set()).add(FileCondition(path, exists))
+    return result
+
+
 @dataclass
 class Contracts:
     instruction: str
@@ -81,10 +135,12 @@ class Contracts:
     ambiguous: set[str] = field(default_factory=set)
     denied: set[str] = field(default_factory=set)
     members: dict[str, set[str]] = field(default_factory=dict)
+    conditions: dict[str, set[FileCondition]] = field(default_factory=dict)
 
     @classmethod
     def parse(cls, text: str, workdir: str) -> Contracts:
         result = cls(text, workdir)
+        result.conditions = file_conditions(text, workdir)
         context = ""
         package = ""
         # Remove a list marker before splitting sentences. The dot in "2."
@@ -204,6 +260,19 @@ class Contracts:
 
     def brief(self) -> dict:
         return {
+            **(
+                {
+                    "file_conditions": {
+                        key: [
+                            {"path": c.path, "must_exist": c.exists}
+                            for c in sorted(values, key=lambda v: (v.path or "", v.exists))
+                        ]
+                        for key, values in sorted(self.conditions.items())[:20]
+                    }
+                }
+                if self.conditions
+                else {}
+            ),
             "outputs": sorted(self.outputs),
             "optional": sorted(p for p, r in self.outputs.items() if r.strength == "soft"),
             "protected": sorted(self.denied)[:60],

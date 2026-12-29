@@ -127,7 +127,7 @@ class Worker:
         )
         self.contracts = Contracts.parse(session.instruction, session.workdir)
         self.io = TaskIO(session, self.contracts)
-        self.apps = Applications(session)
+        self.apps = Applications(session, self.io)
         self.tx = Transaction(self.io, self.budget)
         self.gateway = Gateway(session, self.budget)
         self.projects = []
