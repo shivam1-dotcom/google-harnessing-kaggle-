@@ -59,6 +59,33 @@ _DEST = re.compile(
 )
 _CONDITIONAL = re.compile(r"\b(?:if|unless|when|until|provided that|subject to)\b", re.I)
 _PEERS = re.compile(r"\s*(?:,|,?\s*(?:and|or|nor))\s*$", re.I)
+_STORE_FILE = re.compile(
+    r"(?:(?:then|also)[, ]+)?(?:please +)?(?:you (?:must |shall )?)?"
+    r"(?P<ban>(?:do not|don['’]t|never|not) +)?"
+    r"store +(?:(?:(?:a|the) +)?(?:new +)?file +)?",
+    re.I,
+)
+_VALUE_CONTENT = re.compile(
+    r" +(?:with|containing) +(?:(?:only|just) +)?(?:(?:the|a|an) +)?"
+    r"(?:(?:decimal|integer) +)?(?:number|result|value|integer)(?: +only)?"
+    r"(?: +without +units?)?"
+    r"(?: +to +(?:[0-9]|zero|one|two|three|four|five|six|seven|eight|nine) +decimal +places?)?"
+    r"[.!]?",
+    re.I,
+)
+
+
+def scalar_destination(before: str, after: str) -> str:
+    """Recognize a complete storage instruction, never a noun or a partial clause.
+
+    Other file names remain marked, so removing them cannot create a match.
+    """
+    lead = _STORE_FILE.fullmatch(before)
+    if not lead:
+        return ""
+    if lead["ban"]:
+        return "deny"
+    return "target" if _VALUE_CONTENT.fullmatch(after) else ""
 
 
 def directive(prefix: str):
@@ -480,6 +507,17 @@ class Contracts:
                     if marked
                     else ""
                 )
+                if marked and not role:
+                    # Store can also be a noun. Only a complete scalar content
+                    # request can turn the immediately following path into a target.
+                    direct = scalar_destination(marked[:start], marked[FILE.match(line, start).end() :])
+                    if direct == "deny" or (
+                        path not in result.sources
+                        and path not in result.ambiguous
+                        and path not in result.denied
+                        and path not in result.excluded
+                    ):
+                        role = direct
                 if role == "unresolved" and not (context == "deny" and listed):
                     if path not in result.sources and path not in result.outputs:
                         result.ambiguous.add(path)
