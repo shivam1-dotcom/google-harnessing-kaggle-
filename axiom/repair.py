@@ -1,0 +1,129 @@
+"""Optimistic file transactions with staged validation and rollback."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import secrets
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from .checks import Check, State
+from .control import Budget, Exhausted
+from .io import MAX_PROJECT, TaskIO, sha
+
+
+def prefer(before: list[Check], after: list[Check], *, improved: bool = False) -> bool:
+    """Do not silently drop constraints, even if a new objective looks better."""
+    previous = {c.key: c for c in before}
+    current = {c.key: c for c in after}
+    if (
+        len(current) != len(after)
+        or len(previous) != len(before)
+        or not previous.keys() <= current.keys()
+    ):
+        return False
+    for k, a in current.items():
+        b = previous.get(k)
+        if a.hard and a.state == State.FAIL and (b is None or b.state != State.FAIL):
+            return False
+        if b and b.hard and (not a.hard or (b.state == State.PASS and a.state != State.PASS)):
+            return False
+        if b and b.state == State.FAIL and a.state in {State.NA, State.UNKNOWN}:
+            return False
+        if b is None and a.state == State.UNKNOWN:
+            return False
+    if any(
+        b.state != State.PASS and current[k].state == State.PASS and b.hard for k, b in previous.items()
+    ):
+        return True
+    return improved and all(c.state in {State.PASS, State.NA} for c in before + after if c.hard)
+
+
+class Regression(RuntimeError):
+    pass
+
+
+@dataclass
+class Transaction:
+    io: TaskIO
+    budget: Budget
+    journal: list[dict] = field(default_factory=list)
+    rollbacks: int = 0
+
+    async def replace(
+        self,
+        proposed: dict[str, bytes],
+        previous: dict[str, bytes | None],
+        validate: Callable[[dict[str, bytes]], bool],
+        *,
+        explicit_update: bool = False,
+    ) -> dict[str, bytes]:
+        if set(proposed) != set(previous) or not proposed or len(proposed) > 40:
+            raise ValueError("incomplete snapshot")
+        if (
+            sum(len(v) for v in proposed.values()) + sum(len(v or b"") for v in previous.values())
+            > MAX_PROJECT
+        ):
+            raise ValueError("transaction memory limit")
+        if not validate(proposed):
+            raise Regression("candidate rejected before staging")
+        changed = [k for k in sorted(proposed) if proposed[k] != previous[k]]
+        if not changed:
+            return proposed
+        if self.budget.left < min(2, self.budget.seconds * 0.1):
+            raise Exhausted("insufficient commit margin")
+        prefix = self.io.scratch + "/" + secrets.token_hex(8)
+        records = []
+        staged = {}
+        for n, path in enumerate(changed):
+            if (
+                self.io.contracts.permit(path, scratch=self.io.scratch, explicit_update=explicit_update)
+                != path
+            ):
+                raise ValueError("noncanonical destination")
+            old = previous[path]
+            if await self.io.read(path, missing=True) != old:
+                raise Regression("stale snapshot or conflicting writer")
+            newpath = f"{prefix}.{n}.next"
+            oldpath = f"{prefix}.{n}.prev" if old is not None else None
+            await self.io.stage(newpath, proposed[path])
+            if oldpath:
+                await self.io.stage(oldpath, old)
+            staged[path] = await self.io.read(newpath)
+            records.append(
+                dict(path=path, new=newpath, old=oldpath, before=sha(old), after=sha(proposed[path]))
+            )
+        if not validate({**proposed, **staged}):
+            raise Regression("candidate rejected after staging")
+        payload = {"root": self.io.scratch, "files": records, "restore": False}
+        await self.io.stage(prefix + ".journal", json.dumps(payload, sort_keys=True).encode())
+        entry = {"files": records, "status": "staged"}
+        self.journal.append(entry)
+        if self.budget.left < min(2.0, self.budget.seconds * 0.1):
+            raise Exhausted("insufficient promotion margin")
+        acknowledged = False
+        try:
+            await self.io.action(payload)
+            acknowledged = True
+            actual = {path: await self.io.read(path) for path in proposed}
+            if actual != proposed or not validate(actual):
+                raise Regression("final verification failed")
+        except (Exception, asyncio.CancelledError) as original:
+            entry["status"] = "recovery required"
+            if not self.io.session.cancelled.is_set():
+                try:
+                    await self.io.action({**payload, "restore": True, "damaged": acknowledged})
+                    for path in changed:
+                        if await self.io.read(path, missing=True) != previous[path]:
+                            raise Regression("restoration incomplete")
+                    entry["status"] = "restored"
+                    self.rollbacks += 1
+                except Exception as recovery:
+                    raise Regression("unconfirmed restoration. Reopen destinations") from recovery
+            raise original
+        entry["status"] = "committed"
+        self.io.written.update({p: sha(data) for p, data in actual.items()})
+        if self.budget.first_valid is None:
+            self.budget.first_valid = self.budget.elapsed
+        return actual

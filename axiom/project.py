@@ -1,0 +1,421 @@
+"""Single-session pipeline for evidence-backed, linked deliverables."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+from dataclasses import dataclass, field, replace
+from pathlib import PurePosixPath
+from time import perf_counter
+
+from . import render
+from .checks import Check, State, compare, result
+from .checks.sources import Reading, read_primary, verify_source
+from .control import Action, Budget, Exhausted, Scheduler, StopRule
+from .evidence import (
+    Calculation,
+    Deliverable,
+    Finding,
+    Graph,
+    Quantity,
+    convert,
+    evaluate,
+    expression,
+    key_name,
+    number,
+    stable,
+    unit,
+)
+from .io import MAX_PROJECT, TaskIO, sha
+from .repair import Regression, Transaction, prefer
+
+
+def complete(checks: list[Check]) -> bool:
+    return bool(checks) and all(c.state == State.PASS for c in checks if c.hard)
+
+
+@dataclass
+class Project:
+    io: TaskIO
+    budget: Budget
+    policy: str = "C"
+    graph: Graph = field(default_factory=Graph)
+    facts: dict[str, Quantity] = field(default_factory=dict)
+    readings: dict[str, list[dict]] = field(default_factory=dict)
+    calcs: dict[str, dict] = field(default_factory=dict)
+    specs: dict[str, dict] = field(default_factory=dict)
+    saved: dict[str, bytes] = field(default_factory=dict)
+    initial: list[Check] = field(default_factory=list)
+    checks: list[Check] = field(default_factory=list)
+    evidence: dict[str, list[Reading]] = field(default_factory=dict)
+    incomplete: set[str] = field(default_factory=set)
+    repairs: int = 0
+    recomputed: list[str] = field(default_factory=list)
+    regenerated: list[str] = field(default_factory=list)
+    changed: list[str] = field(default_factory=list)
+    stop: StopRule = field(default_factory=StopRule)
+
+    def __post_init__(self):
+        if self.policy not in {"B", "C", "D", "E"}:
+            raise ValueError("invalid verification policy")
+        self.schedule = Scheduler(self.policy == "D")
+        self.tx = Transaction(self.io, self.budget)
+
+    def plan(self, inputs: list[dict], calculations: list[dict], outputs: list[dict]) -> None:
+        if not 0 < len(inputs) <= 100 or len(calculations) > 200 or not 0 < len(outputs) <= 32:
+            raise ValueError("invalid project dimensions")
+        if self.specs or self.facts:
+            raise ValueError("new plans require a fresh project")
+        for item in inputs:
+            name = key_name(item["key"])
+            if name in self.facts:
+                raise ValueError("duplicate input")
+            label = item["unit"]
+            locs = copy.deepcopy(item.get("sources", []))
+            if not isinstance(locs, list) or len(locs) > 16:
+                raise ValueError("too many locators")
+            for loc in locs:
+                loc["path"] = self.io.path(loc["path"])
+                self.io.contracts.sources.add(loc["path"])
+            self.readings[name] = locs
+            q = Quantity(
+                name,
+                number(item["value"]),
+                label,
+                unit(label)[2],
+                frame=item.get("frame", ""),
+                kind="inferred" if locs else "assumption",
+            )
+            self.graph.put(q)
+            self.facts[name] = q
+        pending = {}
+        for item in calculations:
+            name = key_name(item["key"])
+            if name in pending or name in self.facts:
+                raise ValueError("duplicate result")
+            deps = expression(item["expression"])[1]
+            if not deps:
+                raise ValueError("calculation needs at least one input")
+            pending[name] = (item, deps)
+        while pending:
+            ready = sorted(k for k, (_, deps) in pending.items() if set(deps) <= self.facts.keys())
+            if not ready:
+                raise ValueError("cyclic calculation or unknown operand")
+            for key in ready:
+                spec, deps = pending.pop(key)
+                self.calcs[key] = spec
+                calc = Calculation(
+                    "calc/" + key,
+                    spec["expression"],
+                    deps,
+                    int(spec.get("precision", 6)),
+                    tuple(spec.get("assumptions", ())),
+                    (key,),
+                    tuple([spec["check"]] if spec.get("check") else ()),
+                )
+                self.graph.put(calc)
+                for k in deps:
+                    self.graph.link(calc.id, "derived-from", k)
+                self.calculate(key)
+                self.graph.link(key, "derived-from", calc.id)
+        for spec in copy.deepcopy(outputs):
+            path = spec["path"] = self.io.contracts.permit(spec["path"])
+            if path in self.specs or path in self.io.contracts.sources:
+                raise ValueError("output overlaps source or another output")
+            req = self.io.contracts.declare(
+                path, "present, parseable and consistent with linked claims"
+            )
+            self.graph.put(req)
+            deps = render.dependencies(spec)
+            if not set(deps) <= self.facts.keys():
+                raise ValueError("unknown output dependency")
+            if not deps:
+                raise ValueError("use write_file for an unlinked output")
+            self.specs[path] = spec
+            d = Deliverable(
+                stable("file", path),
+                path,
+                PurePosixPath(path).suffix,
+                tuple(spec.get("required", [])),
+                deps,
+            )
+            self.graph.put(d)
+            self.graph.link(d.id, "satisfies", req.id)
+            for k in deps:
+                self.graph.link(k, "written-to", d.id)
+
+    def calculate(self, key: str) -> None:
+        spec = self.calcs[key]
+        label = spec["unit"]
+        value = evaluate(spec["expression"], self.facts, label)
+        deps = self.graph.nodes["calc/" + key].inputs
+        frame = next((self.facts[k].frame for k in deps if self.facts[k].frame), "")
+        q = Quantity(key, value, label, unit(label)[2], frame=frame, kind="inferred", lineage=deps)
+        self.graph.put(q)
+        self.facts[key] = q
+
+    def validate(self, files: dict[str, bytes]) -> list[Check]:
+        checks = []
+        for path, spec in self.specs.items():
+            checks.extend(render.verify(spec, files.get(path), self.facts))
+        for key, spec in self.calcs.items():
+            alt = spec.get("check")
+            if not alt:
+                continue
+            q = self.facts[key]
+            start = perf_counter()
+            if key in expression(alt)[1] or alt.strip() == spec["expression"].strip():
+                checks.append(
+                    result(
+                        "identity/" + key,
+                        State.UNKNOWN,
+                        "self reference",
+                        "distinct identity",
+                        start=start,
+                    )
+                )
+                continue
+            v = evaluate(alt, self.facts, q.unit)
+            tol = number(spec.get("tolerance", "1e-9"))
+            if tol < 0:
+                raise ValueError("negative tolerance")
+            checks.append(
+                compare(
+                    "identity/" + key,
+                    abs(q.value - v) <= tol,
+                    q.value,
+                    v,
+                    unit=q.unit,
+                    outputs=self.graph.outputs(key),
+                    start=start,
+                    tolerance=str(tol),
+                )
+            )
+        return checks
+
+    async def first_save(self) -> None:
+        before = {}
+        for path in self.specs:
+            old = await self.io.read(path, missing=True)
+            if old is not None and sha(old) != self.io.written.get(path):
+                raise Regression("initial output already exists. Preserve original")
+            before[path] = old
+        proposed = {}
+        for p, spec in self.specs.items():
+            proposed[p] = await asyncio.to_thread(render.render, spec, self.facts)
+            if sum(map(len, proposed.values())) > MAX_PROJECT:
+                raise ValueError("project exceeds memory budget")
+        self.saved = await self.tx.replace(proposed, before, lambda f: complete(self.validate(f)))
+        self.record_files()
+        self.checks = self.validate(self.saved)
+
+    def record_files(self):
+        for path, raw in self.saved.items():
+            key = stable("file", path)
+            node = self.graph.nodes[key]
+            self.graph.put(replace(node, version=sha(raw), read_back="PASS"))
+            self.graph.confirm(key)
+            req = stable("req", path)
+            self.graph.put(replace(self.graph.nodes[req], status="PASS"))
+
+    async def scan(self) -> None:
+        # A fresh read after saving. Only locators and bytes reach read_primary.
+        self.incomplete.clear()
+        self.evidence.clear()
+        cache = {}
+        pending = set(self.readings)
+        while pending:
+            actions = []
+            for key in self.readings:
+                if key not in pending:
+                    continue
+                locs = self.readings[key]
+                outputs = self.graph.outputs(key)
+                u = Action.risk(len(locs) > 1, not locs, 1, 0)
+                actions.append(
+                    Action(
+                        key,
+                        "source",
+                        outputs,
+                        u,
+                        1 if outputs else 0.4,
+                        0.2 * max(1, len(locs)),
+                        mandatory=True,
+                    )
+                )
+            action = self.schedule.choose(
+                actions,
+                self.budget.left - self.budget.reserve,
+                self.budget.token_cap - self.budget.spent,
+            )
+            key = action.key
+            pending.remove(key)
+            start = perf_counter()
+            observed = []
+            for loc in self.readings[key]:
+                path = loc["path"]
+                if self.budget.left < min(1.0, self.budget.seconds * 0.1):
+                    raise Exhausted("primary check incomplete")
+                try:
+                    if path not in cache:
+                        raw = await self.io.read(path)
+                        if sum(map(len, cache.values())) + len(raw) > MAX_PROJECT:
+                            raise ValueError("source budget")
+                        cache[path] = raw
+                    reading = await asyncio.to_thread(read_primary, cache[path], loc)
+                except Exception as exc:
+                    from taskbridge import Cancelled
+
+                    if isinstance(exc, Cancelled):
+                        raise
+                    self.incomplete.add(key)
+                    continue
+                source = reading.source
+                self.graph.put(source)
+                self.graph.link(key, "derived-from", source.id)
+                for other in observed:
+                    if source.supersedes and other.source.revision == source.supersedes:
+                        self.graph.link(source.id, "supersedes", other.source.id)
+                    if other.source.supersedes and source.revision == other.source.supersedes:
+                        self.graph.link(other.source.id, "supersedes", source.id)
+                    try:
+                        diff = convert(reading.value, reading.unit, other.unit) != other.value
+                    except ValueError:
+                        diff = True
+                    if diff:
+                        first, last = sorted([source.id, other.source.id])
+                        self.graph.link(first, "conflicts-with", last)
+                observed.append(reading)
+            self.evidence[key] = observed
+            self.schedule.observe(action, perf_counter() - start)
+
+    def source_checks(self) -> tuple[list[Check], dict]:
+        outcomes = []
+        decisions = {}
+        for key in self.readings:
+            check, decision = verify_source(
+                self.facts[key],
+                self.evidence.get(key, []),
+                self.graph.outputs(key),
+                incomplete=key in self.incomplete,
+            )
+            decisions[key] = decision
+            outcomes.append(check)
+        return outcomes, decisions
+
+    def findings(self, checks: list[Check]) -> None:
+        for c in checks:
+            key = stable("finding", c.key)
+            if c.state == State.PASS:
+                if key in self.graph.nodes:
+                    self.graph.put(replace(self.graph.nodes[key], state="closed"))
+                continue
+            self.graph.put(
+                Finding(
+                    key,
+                    c.key,
+                    "hard" if c.hard else "soft",
+                    c.observed,
+                    c.expected,
+                    c.evidence,
+                    "recompute descendants" if c.state == State.FAIL else "seek primary evidence",
+                    1.0 if c.state == State.FAIL else 0.0,
+                    c.reason if c.state == State.UNKNOWN else "",
+                )
+            )
+
+    async def audit(self) -> None:
+        actual = {p: await self.io.read(p, missing=True) for p in self.specs}
+        saved_checks = self.validate(actual)
+        if self.policy == "B":
+            self.initial = self.checks = saved_checks
+            return
+        await self.scan()
+        sources, decisions = self.source_checks()
+        self.initial = self.checks = saved_checks + sources
+        self.findings(self.checks)
+        if not complete(saved_checks):
+            # Never silently discard a concurrent edit, even if a source correction is proven.
+            return
+        cause = [c.key.split("/", 1)[1] for c in sources if c.state == State.FAIL and c.outputs]
+        if not cause:
+            return
+        if self.budget.left <= self.budget.reserve:
+            return
+        snapshot = copy.deepcopy((self.graph, self.facts))
+        try:
+            affected = set()
+            for name in cause:
+                choice = decisions[name]
+                affected.update(self.graph.outputs(name))
+                q = replace(
+                    self.facts[name],
+                    value=choice.value,
+                    kind="observed",
+                    lineage=choice.proven,
+                    alternatives=tuple(
+                        str(r.value) + " " + r.unit
+                        for r in self.evidence[name]
+                        if r.source.id not in choice.proven
+                    ),
+                )
+                self.facts[name] = q
+                self.graph.put(q)
+            for key in self.calcs:
+                if "calc/" + key in self.graph.stale or self.policy == "C":
+                    self.graph.confirm("calc/" + key)
+                    self.calculate(key)
+                    self.graph.confirm(key)
+                    self.recomputed.append(key)
+            new = dict(self.saved)
+            for path, spec in self.specs.items():
+                if path in affected or self.policy == "C":
+                    raw = await asyncio.to_thread(render.render, spec, self.facts)
+                    self.regenerated.append(path)
+                    if path in affected:
+                        new[path] = raw
+            corrected, _ = self.source_checks()
+
+            def accepted(data):
+                return prefer(self.initial, self.validate(data) + corrected)
+
+            if any(new[k] != self.saved[k] for k in new.keys() - affected):
+                raise Regression("unaffected output changed")
+            if not accepted(new) or not any(new[p] != self.saved[p] for p in affected):
+                raise Regression("no measurable improvement")
+            changed = {p: new[p] for p in affected}
+            saved = await self.tx.replace(
+                changed,
+                {p: self.saved[p] for p in affected},
+                lambda data: accepted({**self.saved, **data}),
+            )
+            self.changed = sorted(saved)
+            self.saved.update(saved)
+            self.repairs += 1
+            self.record_files()
+            self.checks = self.validate(self.saved) + corrected
+            self.findings(self.checks)
+        except BaseException:
+            self.graph, self.facts = snapshot
+            raise
+
+    async def run(self, inputs: list[dict], calculations: list[dict], outputs: list[dict]) -> dict:
+        self.plan(inputs, calculations, outputs)
+        await self.first_save()
+        await self.audit()
+        return self.report()
+
+    def report(self) -> dict:
+        return {
+            "files": sorted(self.saved),
+            "repairs": self.repairs,
+            "changed": self.changed,
+            "rollbacks": self.tx.rollbacks,
+            "stale": sorted(self.graph.stale),
+            "failed_initially": [c.public() for c in self.initial if c.state == State.FAIL],
+            "unresolved": [c.public() for c in self.checks if c.state != State.PASS],
+            "facts": {k: render.display(q) + " " + q.unit for k, q in self.facts.items()},
+            "checked": len(self.checks),
+            "regenerated": self.regenerated,
+            "recomputed": self.recomputed,
+        }

@@ -1,0 +1,359 @@
+"""Typed task graph and a small, dimension-checked expression evaluator.
+
+A graph belongs to exactly one task. Source file ordering and timestamps have no
+authority. Only dependency edges participate in invalidation.
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import re
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from typing import Literal
+
+Kind = Literal["observed", "inferred", "assumption", "unknown"]
+Relation = Literal[
+    "derived-from", "supersedes", "satisfies", "conflicts-with", "written-to", "references"
+]
+DEPENDENCY = {"derived-from", "written-to"}
+
+
+def stable(kind: str, *parts: object) -> str:
+    body = json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str)
+    return kind + "-" + hashlib.sha256(body.encode()).hexdigest()[:20]
+
+
+@dataclass(frozen=True)
+class Source:
+    id: str
+    path: str
+    revision: str
+    status: str
+    locator: str
+    method: str
+    authority: str
+    lineage: str
+    supersedes: str = ""
+    frame: str = ""
+
+
+@dataclass(frozen=True)
+class Requirement:
+    id: str
+    output: str
+    destination: str
+    strength: Literal["hard", "soft", "unknown"]
+    applicable: bool | None
+    predicate: str
+    evidence: tuple[str, ...] = ()
+    status: str = "UNKNOWN"
+
+
+@dataclass(frozen=True)
+class Quantity:
+    id: str
+    value: Decimal | None
+    unit: str
+    canonical_unit: str
+    uncertainty: Decimal | None = None
+    frame: str = ""
+    lineage: tuple[str, ...] = ()
+    alternatives: tuple[str, ...] = ()
+    kind: Kind = "unknown"
+
+
+@dataclass(frozen=True)
+class Calculation:
+    id: str
+    expression: str
+    inputs: tuple[str, ...]
+    precision: int
+    assumptions: tuple[str, ...]
+    outputs: tuple[str, ...]
+    checks: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Deliverable:
+    id: str
+    path: str
+    format: str
+    components: tuple[str, ...]
+    dependencies: tuple[str, ...]
+    version: str = ""
+    read_back: str = "UNKNOWN"
+
+
+@dataclass(frozen=True)
+class Finding:
+    id: str
+    requirement: str
+    severity: str
+    observed: str
+    expected: str
+    evidence: tuple[str, ...]
+    fix: str
+    confidence: float
+    blocked: str = ""
+    state: str = "open"
+
+
+Record = Source | Quantity | Calculation | Deliverable | Requirement | Finding
+
+
+@dataclass
+class Graph:
+    nodes: dict[str, Record] = field(default_factory=dict)
+    links: set[tuple[str, Relation, str]] = field(default_factory=set)
+    downstream: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    upstream: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    stale: set[str] = field(default_factory=set)
+
+    def put(self, node: Record) -> str:
+        old = self.nodes.get(node.id)
+        if old is not None and old != node:
+            if type(old) is not type(node):
+                raise ValueError("node type changed")
+            self.invalidate(node.id)
+        self.nodes[node.id] = node
+        return node.id
+
+    def link(self, subject: str, relation: Relation, obj: str) -> None:
+        if subject not in self.nodes or obj not in self.nodes:
+            raise ValueError("unknown graph endpoint")
+        if relation in DEPENDENCY:
+            parent, child = (obj, subject) if relation == "derived-from" else (subject, obj)
+            if child == parent or parent in self.descendants(child):
+                raise ValueError("circular derivation")
+            self.downstream[parent].add(child)
+            self.upstream[child].add(parent)
+        elif relation not in {"references", "satisfies", "conflicts-with", "supersedes"}:
+            raise ValueError("unsupported relation")
+        self.links.add((subject, relation, obj))
+
+    def descendants(self, node: str) -> set[str]:
+        if node not in self.nodes:
+            raise KeyError(node)
+        todo = deque([node])
+        seen = set()
+        while todo:
+            for child in self.downstream.get(todo.popleft(), ()):
+                if child not in seen:
+                    seen.add(child)
+                    todo.append(child)
+        return seen
+
+    def invalidate(self, node: str) -> set[str]:
+        changed = self.descendants(node)
+        self.stale.update(changed)
+        return changed
+
+    def confirm(self, node: str) -> None:
+        if node not in self.nodes or self.upstream.get(node, set()) & self.stale:
+            raise ValueError("stale or missing dependency")
+        self.stale.discard(node)
+
+    def outputs(self, node: str) -> tuple[str, ...]:
+        return tuple(
+            sorted(
+                self.nodes[k].path
+                for k in self.descendants(node)
+                if isinstance(self.nodes[k], Deliverable)
+            )
+        )
+
+    def trace(self) -> dict:
+        """Private diagnostics. Never send task data to logging."""
+        return {
+            "nodes": {k: type(v).__name__ for k, v in sorted(self.nodes.items())},
+            "edges": sorted(self.links),
+            "stale": sorted(self.stale),
+        }
+
+    def compact(self) -> dict:
+        keep = {}
+        for key, node in sorted(self.nodes.items()):
+            match node:
+                case Source():
+                    keep[key] = [node.path, node.locator, node.revision, node.status, node.frame]
+                case Quantity():
+                    keep[key] = [str(node.value), node.unit, node.kind, node.frame, node.alternatives]
+                case Requirement():
+                    keep[key] = [node.destination, node.predicate, node.status]
+                case Deliverable():
+                    keep[key] = [node.path, node.version, node.read_back]
+                case Finding() if node.state != "closed":
+                    keep[key] = [node.requirement, node.observed, node.expected, node.blocked]
+        return {"facts": keep, "stale": sorted(self.stale)}
+
+
+# Canonical base dimensions length, mass, time, electric current, temperature.
+Dimension = tuple[int, int, int, int, int]
+ZERO: Dimension = (0, 0, 0, 0, 0)
+UNITS: dict[str, tuple[Decimal, Dimension, str]] = {}
+
+
+def _units(dim: Dimension, canonical: str, factors: dict[str, str]) -> None:
+    for label, factor in factors.items():
+        UNITS[label] = Decimal(factor), dim, canonical
+
+
+_units(ZERO, "1", {"1": "1", "": "1", "%": ".01"})
+_units(
+    (1, 0, 0, 0, 0),
+    "m",
+    {"m": "1", "mm": ".001", "cm": ".01", "km": "1000", "ft": "0.3048", "in": "0.0254"},
+)
+_units((2, 0, 0, 0, 0), "m2", {"m2": "1", "mm2": "1e-6", "ft2": ".09290304", "ha": "10000"})
+_units((3, 0, 0, 0, 0), "m3", {"m3": "1", "L": ".001"})
+_units((0, 1, 0, 0, 0), "kg", {"kg": "1", "g": ".001", "t": "1000"})
+_units((0, 0, 1, 0, 0), "s", {"s": "1", "min": "60", "h": "3600"})
+_units((0, 0, -1, 0, 0), "Hz", {"Hz": "1", "kHz": "1000"})
+_units((0, 0, 0, 1, 0), "A", {"A": "1", "mA": ".001", "kA": "1000"})
+_units((0, 0, 0, 0, 1), "K", {"K": "1", "delta_C": "1"})
+_units(
+    (1, 1, -2, 0, 0),
+    "N",
+    {"N": "1", "kN": "1000", "MN": "1e6", "lbf": "4.4482216152605", "kip": "4448.2216152605"},
+)
+_units((0, 1, -2, 0, 0), "N/m", {"N/m": "1", "kN/m": "1000", "N/mm": "1000", "lbf/ft": "14.5939029372"})
+_units(
+    (-1, 1, -2, 0, 0),
+    "Pa",
+    {
+        "Pa": "1",
+        "kPa": "1e3",
+        "MPa": "1e6",
+        "GPa": "1e9",
+        "N/m2": "1",
+        "kN/m2": "1000",
+        "N/mm2": "1e6",
+        "psi": "6894.757293168",
+    },
+)
+_units((2, 1, -2, 0, 0), "J", {"J": "1", "kJ": "1000", "kWh": "3.6e6", "N*m": "1", "kN*m": "1e3"})
+_units((2, 1, -3, 0, 0), "W", {"W": "1", "kW": "1000", "MW": "1e6"})
+_units((2, 1, -3, -1, 0), "V", {"V": "1", "mV": ".001", "kV": "1000"})
+_units((2, 1, -3, -2, 0), "ohm", {"ohm": "1", "Ω": "1", "mΩ": ".001"})
+_units((1, 0, -1, 0, 0), "m/s", {"m/s": "1", "mm/s": ".001"})
+_units((3, 0, -1, 0, 0), "m3/s", {"m3/s": "1", "L/s": ".001", "m3/h": str(Decimal(1) / 3600)})
+_units((0, 1, -1, 0, 0), "kg/s", {"kg/s": "1", "g/s": ".001"})
+_units((-3, 1, 0, 0, 0), "kg/m3", {"kg/m3": "1"})
+_units((2, 0, -2, 0, -1), "J/kg/K", {"J/kg/K": "1", "kJ/kg/K": "1000"})
+
+
+def unit(label: str) -> tuple[Decimal, Dimension, str]:
+    key = (
+        label.strip()
+        .replace("²", "2")
+        .replace("³", "3")
+        .replace("·", "*")
+        .replace("^2", "2")
+        .replace("^3", "3")
+    )
+    if key not in UNITS:
+        raise ValueError(f"unsupported unit {label!r}")
+    return UNITS[key]
+
+
+def number(value: object) -> Decimal:
+    try:
+        d = Decimal(str(value).strip())
+    except (InvalidOperation, TypeError) as exc:
+        raise ValueError("invalid number") from exc
+    if not d.is_finite() or abs(d.adjusted()) > 90 or len(d.as_tuple().digits) > 100:
+        raise ValueError("non-finite or extreme number")
+    return d
+
+
+def convert(value: object, original: str, target: str) -> Decimal:
+    scale, dim, _ = unit(original)
+    other, wanted, _ = unit(target)
+    if dim != wanted:
+        raise ValueError("incompatible dimensions")
+    return number(value) * scale / other
+
+
+def expression(text: str) -> tuple[ast.AST, tuple[str, ...]]:
+    if not isinstance(text, str) or len(text) > 512:
+        raise ValueError("expression size")
+    try:
+        node = ast.parse(text, mode="eval").body
+    except (SyntaxError, RecursionError) as exc:
+        raise ValueError("invalid expression") from exc
+    nodes = list(ast.walk(node))
+    if len(nodes) > 100:
+        raise ValueError("expression complexity")
+    allowed = (
+        ast.Name,
+        ast.Load,
+        ast.Constant,
+        ast.BinOp,
+        ast.UnaryOp,
+        ast.Mult,
+        ast.Div,
+        ast.Add,
+        ast.Sub,
+        ast.USub,
+        ast.UAdd,
+        ast.Pow,
+    )
+    if any(not isinstance(n, allowed) for n in nodes):
+        raise ValueError("use arithmetic only")
+    return node, tuple(sorted({n.id for n in nodes if isinstance(n, ast.Name)}))
+
+
+def evaluate(text: str, facts: dict[str, Quantity], target: str) -> Decimal:
+    """Arithmetical expressions with unit checking. No Python eval or calls."""
+    tree, names = expression(text)
+    if any(k not in facts or facts[k].value is None for k in names):
+        raise ValueError("unknown operand")
+    if len({facts[k].frame for k in names if facts[k].frame}) > 1:
+        raise ValueError("different coordinate frames")
+
+    def visit(n: ast.AST) -> tuple[Decimal, Dimension]:
+        match n:
+            case ast.Name(id=k):
+                q = facts[k]
+                scale, dim, _ = unit(q.unit)
+                return number(q.value) * scale, dim
+            case ast.Constant(value=v) if type(v) in (int, float):
+                return number(v), ZERO
+            case ast.UnaryOp(operand=a, op=op):
+                x, dx = visit(a)
+                return (-x if isinstance(op, ast.USub) else x), dx
+            case ast.BinOp(left=a, right=b, op=op):
+                x, dx = visit(a)
+                y, dy = visit(b)
+                if isinstance(op, (ast.Add, ast.Sub)):
+                    if dx != dy:
+                        raise ValueError("addition needs matching dimensions")
+                    return number(x + y if isinstance(op, ast.Add) else x - y), dx
+                if isinstance(op, ast.Pow):
+                    if dy != ZERO or y != int(y) or abs(y) > 4 or (not x and y <= 0):
+                        raise ValueError("invalid power")
+                    return number(x ** int(y)), tuple(t * int(y) for t in dx)
+                div = isinstance(op, ast.Div)
+                if div and not y:
+                    raise ValueError("zero denominator")
+                return number(x / y if div else x * y), tuple(
+                    t - u if div else t + u for t, u in zip(dx, dy, strict=True)
+                )
+            case _:
+                raise ValueError("unsupported term")
+
+    result, dim = visit(tree)
+    scale, wanted, _ = unit(target)
+    if dim != wanted:
+        raise ValueError("result dimensions do not match requested unit")
+    return number(result / scale)
+
+
+def key_name(name: str) -> str:
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,47}", name):
+        raise ValueError("invalid fact ID")
+    return name

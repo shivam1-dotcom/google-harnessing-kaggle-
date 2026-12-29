@@ -1,0 +1,8 @@
+# custom-openai runtime with bounded local inspection and generation.
+openai==3.26.1
+websockets==15.0.1
+openpyxl==3.1.5
+python-docx==1.2.0
+defusedxml==0.7.1
+Pillow==12.1.1
+pypdf==6.8.0

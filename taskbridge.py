@@ -14,6 +14,9 @@
 
 """Serve-protocol plumbing for a PLEBench harness (`docs/protocol.md`).
 
+Modified for AxiomForge X. Enforce request concurrency and advertised limits,
+require protocol v1, redact errors, and stop the worker immediately on cancel.
+
 Provides the WebSocket server, one `Session` per task, a local HTTP `Relay`
 giving subprocess agents access to the task container, and an `MCPClient` for
 the task's MCP servers:
@@ -106,6 +109,7 @@ class Session:
     self._ids = itertools.count(1)
     self._waiting: dict[str, asyncio.Future[dict[str, Any]]] = {}
     self._lock = asyncio.Lock()
+    self._slots = asyncio.Semaphore(8)
 
   def time_left(self) -> float | None:
     """Returns remaining seconds before the task deadline, or `None`."""
@@ -144,7 +148,7 @@ class Session:
         if not isinstance(msg, dict):
           print(
               "taskbridge: skipped a frame that is not a JSON object:"
-              f" {str(frame)[:200]!r}",
+              " invalid message",
               file=sys.stderr,
               flush=True,
           )
@@ -178,6 +182,16 @@ class Session:
       self._waiting.clear()
 
   async def request(self, kind: str, **fields: Any) -> dict[str, Any]:
+    async with self._slots:
+      if kind in ("exec", "http"):
+        fields["timeout_sec"] = min(
+            positive_int(fields.get("timeout_sec"), 120, MAX_TIMEOUT_SEC),
+            positive_int(self.limits.get("exec_timeout_sec"), MAX_TIMEOUT_SEC),
+            max(1, int((self.time_left() if self.deadline else MAX_TIMEOUT_SEC+2) - 2)),
+        )
+      return await self._request(kind, **fields)
+
+  async def _request(self, kind: str, **fields: Any) -> dict[str, Any]:
     """Sends one protocol request and awaits its matching result frame.
 
     Omits fields whose value is `None`.
@@ -264,7 +278,13 @@ class Session:
           f"{path} is {result.get('size')} bytes, over the 10 MB a read"
           " returns; read it in parts"
       )
-    return base64.b64decode(result["content_b64"])
+    try:
+      raw = base64.b64decode(result["content_b64"], validate=True)
+    except (ValueError, TypeError, KeyError) as exc:
+      raise TaskError("bad file encoding") from exc
+    if len(raw) != result.get("size", len(raw)):
+      raise TaskError("incomplete file")
+    return raw
 
   async def read_result(self, path: str) -> dict[str, Any]:
     """Sends a `read_file` request and returns the raw evaluator result.
@@ -302,8 +322,9 @@ class Session:
       raise TaskError("write_file: the data is bytes or text")
     data = data.encode() if isinstance(data, str) else bytes(data)
     size = 0
-    for start in range(0, max(len(data), 1), WRITE_CHUNK):
-      chunk = data[start : start + WRITE_CHUNK]
+    cap = positive_int(self.limits.get("max_write_bytes"), WRITE_CHUNK, WRITE_CHUNK)
+    for start in range(0, max(len(data), 1), cap):
+      chunk = data[start : start + cap]
       result = await self.request(
           "write_file",
           path=path,
@@ -312,7 +333,9 @@ class Session:
       )
       if not result.get("ok"):
         raise TaskError(result.get("error"))
-      size = result.get("size", size)
+      size = result.get("size")
+      if not isinstance(size, int) or size < 0:
+        raise TaskError("no valid size in write reply")
     return size
 
   async def http(
@@ -555,7 +578,8 @@ async def _session(ws: Any, handler: Any) -> None:
     handler: Async callable `handler(session)` returning the final message.
   """
   try:
-    task = json.loads(await ws.recv())
+    first = await ws.recv()
+    task = json.loads(first) if isinstance(first, str) else None
   except ConnectionClosed:
     return
   except ValueError:
@@ -563,6 +587,8 @@ async def _session(ws: Any, handler: Any) -> None:
   if (
       not isinstance(task, dict)
       or task.get("type") != "task"
+      or type(task.get("protocol")) is not int
+      or task.get("protocol") != 1
       or not isinstance(task.get("instruction"), str)
   ):
     with contextlib.suppress(ConnectionClosed):
@@ -599,7 +625,7 @@ async def _session(ws: Any, handler: Any) -> None:
       })
     elif not isinstance(exc, Cancelled):
       print(
-          f"harness error: {type(exc).__name__}: {exc}",
+          f"harness error: {type(exc).__name__}",
           file=sys.stderr,
           flush=True,
       )
@@ -607,7 +633,7 @@ async def _session(ws: Any, handler: Any) -> None:
         # a summary written before the failure still reaches the graders, who
         # read the final message
         await session.log(
-            f"harness error after its summary: {type(exc).__name__}: {exc}"[
+            f"harness error after its summary: {type(exc).__name__}"[
                 :2000
             ]
         )
@@ -616,12 +642,10 @@ async def _session(ws: Any, handler: Any) -> None:
         )
       else:
         await session.send(
-            {"type": "error", "message": f"{type(exc).__name__}: {exc}"[:2000]}
+            {"type": "error", "message": type(exc).__name__}
         )
     else:
-      # The evaluator closes the socket 10 s after cancel: give the handler 2 s
-      # to return its answer, then cancel it and wait up to 6 s more.
-      await asyncio.wait({work}, timeout=2)
+      # Preserve the last confirmed summary. Never wait for a stalled model.
       if not work.done():
         work.cancel()
         await asyncio.wait({work}, timeout=6)
@@ -658,8 +682,9 @@ async def serve_forever(handler: Any, port: int | None = None) -> None:
   async def on_connect(ws):
     await _session(ws, handler)
 
+  host = "127.0.0.1" if os.environ.get("AXIOM_BIND_LOCAL") == "1" else "0.0.0.0"
   async with _ws_serve(
-      on_connect, "0.0.0.0", port, max_size=MAX_FRAME, ping_interval=None
+      on_connect, host, port, max_size=MAX_FRAME, ping_interval=None
   ):
     print(f"listening on {port}", flush=True)
     await asyncio.Future()
@@ -1056,19 +1081,19 @@ class MCPClient:
     for key, value in reply["headers"].items():
       if key.lower() == "mcp-session-id":
         self.headers["Mcp-Session-Id"] = value
+    if not 200 <= reply["status"] < 300:
+      raise MCPError(f"{method}: HTTP {reply['status']}")
     if notify:
       return None
-    body = reply["body"].decode("utf-8", "replace")
-    if reply["status"] >= 400:
-      raise MCPError(f"{method}: HTTP {reply['status']}: {body[:300]!r}")
+    body = reply["body"].decode("utf-8")
     for answer in self.messages(body):
-      if answer.get("id") == message["id"]:
+      if type(answer.get("id")) is int and answer["id"] == message["id"]:
         if "error" in answer:
           raise MCPError(f"{method}: {answer['error']}")
         return (
             answer["result"] if isinstance(answer.get("result"), dict) else {}
         )
-    raise MCPError(f"{method}: no answer in {body[:300]!r}")
+    raise MCPError(f"{method}: missing response")
 
   @staticmethod
   def messages(body: str) -> list[dict[str, Any]]:
@@ -1137,6 +1162,7 @@ class MCPClient:
       `inputSchema` fields.
     """
     tools, cursor = [], None
+    cursors = set()
     for _ in range(max_pages):
       page = await self.rpc("tools/list", {"cursor": cursor} if cursor else {})
       found = page.get("tools") if isinstance(page.get("tools"), list) else []
@@ -1158,6 +1184,11 @@ class MCPClient:
       cursor = page.get("nextCursor")
       if not cursor:
         break
+      if not isinstance(cursor, str) or cursor in cursors:
+        raise MCPError("invalid or repeated pagination cursor")
+      cursors.add(cursor)
+    else:
+      raise MCPError("incomplete tool catalog")
     return tools
 
   async def call_tool(

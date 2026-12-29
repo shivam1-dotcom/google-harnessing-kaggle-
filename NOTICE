@@ -1,3 +1,13 @@
-Source: https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3/sample_submissions/hermes-opus
-Copyright 2026 Google LLC. Apache License 2.0.
-Unmodified sample plus LICENSE and this notice.
+AxiomForge X
+
+Portions Copyright 2026 Google LLC. Licensed under Apache-2.0. Original source
+https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3/sample_submissions
+
+taskbridge.py adapts the shared PLE bridge for advertised limits, v1 framing,
+strict decoding, cancellation, MCP faults and log minimization. axiom/upstream.py
+extracts custom-openai/serve.py tool schemas, parser and streaming utilities.
+submission.yaml adapts that sample's installation for the sponsored target.
+The task graph, evidence readers, checks, allocation, repair, controller, tests
+and analysis are AxiomForge changes. The initial Hermes starter and its plugin
+remain in Git history. The active candidate uses the custom-openai fallback.
+Libraries are installed separately under their respective licenses.

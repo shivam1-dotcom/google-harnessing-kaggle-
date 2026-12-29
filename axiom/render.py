@@ -1,0 +1,124 @@
+"""Deterministic composition for linked tables and narrative claims."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+from pathlib import PurePosixPath
+
+from .checks.files import TABLE, inspect_file
+from .evidence import Quantity, number
+
+TOKEN = re.compile(r"\{\{([A-Za-z][A-Za-z0-9_]*)(?::(unit|[0-9]))?\}\}")
+
+
+def dependencies(spec: dict) -> tuple[str, ...]:
+    tokens = TOKEN.findall(json.dumps([spec.get("rows"), spec.get("text")]))
+    return tuple(sorted({m[0] for m in tokens}))
+
+
+def display(q: Quantity, places: int | None = None) -> str:
+    if q.value is None:
+        raise ValueError("unresolved quantity")
+    if places is not None:
+        return f"{q.value:.{places}f}"
+    v = format(q.value, "f")
+    return v.rstrip("0").rstrip(".") if "." in v else v
+
+
+def material(spec: dict, facts: dict[str, Quantity]):
+    ext = PurePosixPath(spec["path"]).suffix.lower()
+
+    def fill(value):
+        if type(value) in (int, float):
+            number(value)
+            return value
+        if not isinstance(value, str):
+            raise ValueError("templates use strings or numbers")
+
+        def sub(m):
+            q = facts[m[1]]
+            return q.unit if m[2] == "unit" else display(q, int(m[2]) if m[2] else None)
+
+        text = TOKEN.sub(sub, value)
+        if "{{" in text or "}}" in text:
+            if ext != ".json":
+                raise ValueError("unresolved template field")
+        if ext == ".xlsx" and TOKEN.fullmatch(value) and ":unit" not in value:
+            return float(number(text))
+        return text
+
+    if ext in TABLE:
+        rows = spec["rows"]
+        if (
+            not isinstance(rows, list)
+            or len(rows) > 5000
+            or not rows
+            or not all(isinstance(r, list) and 0 < len(r) <= 256 for r in rows)
+            or sum(map(len, rows)) > 50000
+        ):
+            raise ValueError("empty or oversized table")
+        return [[fill(v) for v in r] for r in rows]
+    return fill(spec["text"])
+
+
+def render(spec: dict, facts: dict[str, Quantity]) -> bytes:
+    ext = PurePosixPath(spec["path"]).suffix.lower()
+    body = material(spec, facts)
+    if ext in {".csv", ".tsv"}:
+        out = io.StringIO(newline="")
+        csv.writer(out, delimiter="\t" if ext == ".tsv" else ",", lineterminator="\n").writerows(body)
+        return out.getvalue().encode()
+    if ext == ".xlsx":
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill
+        from openpyxl.utils import get_column_letter
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = spec.get("sheet", "Schedule")
+        ws.freeze_panes = "A2"
+        for row in body:
+            if any(isinstance(x, str) and (x.startswith("=") or len(x) > 32767) for x in row):
+                raise ValueError("use linked calculations for numeric cells")
+            ws.append(row)
+        for cell in ws[1]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="143452")
+        for col in range(1, ws.max_column + 1):
+            ws.column_dimensions[get_column_letter(col)].width = min(
+                65, 4 + max(len(str(r[col - 1])) for r in body if len(r) >= col)
+            )
+        out = io.BytesIO()
+        wb.save(out)
+        wb.close()
+        return out.getvalue()
+    if ext == ".docx":
+        from docx import Document
+
+        doc = Document()
+        for line in body.rstrip("\n").split("\n"):
+            doc.add_paragraph(line)
+        out = io.BytesIO()
+        doc.save(out)
+        return out.getvalue()
+    if ext not in {".txt", ".md", ".json", ".html", ".tex", ".rst"}:
+        raise ValueError("unsupported linked output format")
+    return (body.rstrip("\n") + "\n").encode()
+
+
+def verify(spec: dict, raw: bytes | None, facts: dict[str, Quantity]):
+    value = material(spec, facts)
+    kwargs = {"expected_rows": value} if isinstance(value, list) else {"expected_text": value}
+    return inspect_file(
+        spec["path"],
+        raw,
+        headers=spec.get("headers", ()),
+        required=spec.get("required", ()),
+        sheet=spec.get("sheet", ""),
+        id_field=spec.get("id_field", ""),
+        ids=spec.get("ids", ()),
+        **kwargs,
+    )

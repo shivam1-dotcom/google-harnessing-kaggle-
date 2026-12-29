@@ -1,0 +1,355 @@
+"""Independent reads use only the primary bytes and a locator, never the draft."""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import re
+import zipfile
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import PurePosixPath
+from time import perf_counter
+from typing import Any
+
+from ..evidence import Quantity, Source, convert, number, stable, unit
+from . import Check, State, compare
+
+ACTIVE = {"approved", "governing", "issued for construction", "current", "final", "ifc"}
+STALE = {"superseded", "obsolete", "withdrawn", "void", "cancelled", "replaced"}
+DRAFT = {"draft", "preliminary", "unapproved", "for review"}
+MAX_BYTES = 10_000_000
+MAX_CELLS = 100_000
+
+
+@dataclass(frozen=True)
+class Reading:
+    source: Source
+    value: Decimal
+    unit: str
+
+
+@dataclass(frozen=True)
+class Decision:
+    state: State
+    value: Decimal | None
+    proven: tuple[str, ...]
+    reason: str
+    independent_count: int
+
+
+def guard_zip(raw: bytes) -> None:
+    if len(raw) > MAX_BYTES:
+        raise ValueError("document exceeds read budget")
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        files = z.infolist()
+        if len(files) > 4096 or sum(f.file_size for f in files) > 32_000_000:
+            raise ValueError("excessive archive expansion")
+        if any(
+            f.flag_bits & 1 or ".." in PurePosixPath(f.filename).parts or f.filename.startswith("/")
+            for f in files
+        ):
+            raise ValueError("unsafe archive member")
+        if len({f.filename for f in files}) != len(files):
+            raise ValueError("duplicate archive member")
+
+
+def spreadsheet(raw: bytes, name: str = "", *, first: bool = True) -> tuple[str, list[list]]:
+    """Read formulas, never trust the cache. Bound sparse sheet expansion."""
+    import openpyxl
+
+    guard_zip(raw)
+    wb = openpyxl.load_workbook(io.BytesIO(raw), data_only=False, read_only=True, keep_links=False)
+    try:
+        if not name and not first:
+            raise ValueError("specify a sheet")
+        ws = wb[name] if name else wb.worksheets[0]
+        if (ws.max_row or 1) * (ws.max_column or 1) > MAX_CELLS:
+            raise ValueError("sheet exceeds inspection limit")
+        rows = []
+        count = 0
+        for row in ws.iter_rows(values_only=True):
+            count += max(1, len(row))
+            if count > MAX_CELLS:
+                raise ValueError("sheet exceeds inspection limit")
+            rows.append(list(row))
+        return ws.title, rows
+    finally:
+        wb.close()
+
+
+def rows_from(raw: bytes, path: str, sheet: str = "") -> list[list]:
+    ext = PurePosixPath(path).suffix.lower()
+    if len(raw) > MAX_BYTES:
+        raise ValueError("table exceeds inspection limit")
+    if ext == ".xlsx":
+        return spreadsheet(raw, sheet)[1]
+    if ext not in {".csv", ".tsv"}:
+        raise ValueError("unsupported table")
+    reader = csv.reader(
+        io.StringIO(raw.decode("utf-8-sig"), newline=""),
+        delimiter="\t" if ext == ".tsv" else ",",
+        strict=True,
+    )
+    rows, count = [], 0
+    for row in reader:
+        count += max(len(row), 1)
+        if count > MAX_CELLS:
+            raise ValueError("table exceeds inspection limit")
+        if row:
+            rows.append(row)
+    return rows
+
+
+def table_records(rows: list[list]) -> list[dict]:
+    if len(rows) < 2:
+        raise ValueError("missing table header or data")
+    header = [str(x).strip() if x is not None else "" for x in rows[0]]
+    if not all(header) or len(set(header)) != len(header):
+        raise ValueError("missing or repeated header")
+    if any(len(r) != len(header) for r in rows):
+        raise ValueError("nonrectangular table")
+    return [dict(zip(header, r, strict=True)) for r in rows[1:]]
+
+
+def document(raw: bytes, path: str, page: int = 1) -> str:
+    ext = PurePosixPath(path).suffix.lower()
+    if not raw or len(raw) > MAX_BYTES:
+        raise ValueError("empty or oversized document")
+    if ext in {".txt", ".md", ".log", ".rst", ".tex", ".html"}:
+        text = raw.decode("utf-8-sig")
+        if "\0" in text:
+            raise ValueError("binary text")
+        return text
+    if ext == ".docx":
+        from docx import Document
+
+        guard_zip(raw)
+        d = Document(io.BytesIO(raw))
+        return "\n".join(
+            [p.text for p in d.paragraphs]
+            + ["\t".join(c.text for c in r.cells) for t in d.tables for r in t.rows]
+        )
+    if ext == ".pdf":
+        from pypdf import PdfReader
+
+        pdf = PdfReader(io.BytesIO(raw))
+        if not 1 <= page <= len(pdf.pages) or pdf.is_encrypted:
+            raise ValueError("page unavailable")
+        return pdf.pages[page - 1].extract_text() or ""
+    raise ValueError("no text reader for this format")
+
+
+def unique_dict(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError("duplicate object key")
+        result[key] = value
+    return result
+
+
+def _metadata(row: dict, key: str) -> str:
+    matches = [str(v).strip() for k, v in row.items() if k.strip().casefold() == key and v is not None]
+    if len(matches) > 1:
+        raise ValueError("ambiguous metadata")
+    return matches[0] if matches else ""
+
+
+def read_primary(raw: bytes, location: dict[str, Any]) -> Reading:
+    """The caller supplies select-by-ID/path fields. Reject assertions about authority."""
+    if not isinstance(location, dict) or set(location) - {
+        "path",
+        "field",
+        "match",
+        "sheet",
+        "page",
+        "unit_field",
+        "json_path",
+        "header_row",
+        "cell",
+        "unit_cell",
+    }:
+        raise ValueError("invalid locator, do not supply conclusions")
+    if not raw or len(raw) > MAX_BYTES:
+        raise ValueError("missing or oversized evidence")
+    path = location["path"]
+    ext = PurePosixPath(path).suffix.lower()
+    field = location.get("field", "value")
+    match = location.get("match", {})
+    selector, method = "", ""
+    if ext in {".csv", ".tsv", ".xlsx", ".json"}:
+        if ext == ".json":
+            value = json.loads(raw, object_pairs_hook=unique_dict, parse_float=Decimal)
+            for key in location.get("json_path", []):
+                value = value[key]
+            records = value if isinstance(value, list) else [value]
+            selector, method = str(location.get("json_path", [])), "json"
+        else:
+            sheet = location.get("sheet", "")
+            if ext == ".xlsx" and not sheet:
+                raise ValueError("sheet name required")
+            rows = rows_from(raw, path, sheet)
+            if "cell" in location and ext == ".xlsx":
+                from openpyxl.utils.cell import coordinate_to_tuple
+
+                def at(address):
+                    r, c = coordinate_to_tuple(address)
+                    if r < 1 or c < 1:
+                        raise ValueError("invalid address")
+                    return rows[r - 1][c - 1]
+
+                records = [{field: at(location["cell"]), "unit": at(location["unit_cell"])}]
+                selector = f"{sheet}!{location['cell']}"
+            else:
+                offset = int(location.get("header_row", 1))
+                if not 1 <= offset <= len(rows):
+                    raise ValueError("invalid header row")
+                records = table_records(rows[offset - 1 :])
+                selector = sheet
+            method = "worksheet" if ext == ".xlsx" else "delimited"
+        if not isinstance(match, dict) or any(
+            k in {field, "value", "unit", "status", "revision", "supersedes"} for k in match
+        ):
+            raise ValueError("selector must identify the entity independently")
+        hits = [
+            (i, r)
+            for i, r in enumerate(records)
+            if isinstance(r, dict)
+            and all(k in r and str(r[k]).strip() == str(v).strip() for k, v in match.items())
+        ]
+        if len(hits) != 1:
+            raise ValueError("ambiguous or missing primary record")
+        index, row = hits[0]
+        raw_value = row[field]
+        label = str(row.get(location.get("unit_field", "unit"), "")).strip()
+        if not label:
+            # Accept only explicitly printed units in a column caption.
+            hint = re.search(r"\[([^\]]+)\]|\(([^()]+)\)$", field)
+            if hint:
+                label = hint[1] or hint[2]
+            else:
+                raise ValueError("unit missing")
+        selector += f" record {index + 1} {json.dumps(match, sort_keys=True)} {field}"
+    else:
+        page = int(location.get("page", 1))
+        text = document(raw, path, page)
+        if match:
+            raise ValueError("use a unique printed field for document sources")
+        pattern = re.compile(
+            r"^\s*" + re.escape(field) + r"\s*[:=]\s*([-+]?\d+(?:\.\d*)?(?:[Ee][+-]?\d+)?)\s+(\S+)\s*$",
+            re.I,
+        )
+        hits = [(i, m) for i, line in enumerate(text.splitlines(), 1) if (m := pattern.fullmatch(line))]
+        if len(hits) != 1:
+            raise ValueError("expected one labelled measurement")
+        i, m = hits[0]
+        raw_value, label = m.groups()
+        selector, method = f"page {page} line {i} {field}", "labelled text"
+        row = {}
+        for key in ("status", "revision", "supersedes", "frame", "lineage"):
+            values = re.findall(r"(?im)^[ \t]*" + key + r"[ \t]*[:=][ \t]*([^\r\n]+)$", text)
+            if len(set(values)) > 1:
+                raise ValueError("conflicting title block")
+            if values:
+                row[key] = values[0]
+    unit(label)
+    status = _metadata(row, "status").casefold()
+    revision = _metadata(row, "revision")
+    supersedes = _metadata(row, "supersedes")
+    frame = _metadata(row, "frame")
+    digest = hashlib.sha256(raw).hexdigest()
+    lineage = _metadata(row, "lineage") or digest
+    why = "printed issue status" if status else "no explicit precedence"
+    source = Source(
+        stable("source", path, revision, selector, digest),
+        path,
+        revision,
+        status,
+        selector,
+        method,
+        why,
+        lineage,
+        supersedes,
+        frame,
+    )
+    return Reading(source, number(raw_value), label)
+
+
+def resolve(
+    readings: list[Reading], target: str, frame: str = "", *, incomplete: bool = False
+) -> Decision:
+    rows = sorted(readings, key=lambda r: r.source.id)
+    count = len({r.source.lineage for r in rows})
+
+    def unknown(why):
+        return Decision(State.UNKNOWN, None, (), why, count)
+
+    if not rows or incomplete:
+        return unknown("missing, unreadable or truncated evidence")
+    if len({r.source.frame for r in rows if r.source.frame} | ({frame} if frame else set())) > 1:
+        return unknown("coordinate frame conflict")
+    if frame and any(not r.source.frame for r in rows):
+        return unknown("source frame not established")
+    candidates = [r for r in rows if r.source.status not in STALE | DRAFT]
+    superseded = {
+        r.source.supersedes for r in candidates if r.source.supersedes and r.source.status in ACTIVE
+    }
+    if any(r.source.revision and r.source.revision == r.source.supersedes for r in candidates):
+        return unknown("self-supersession")
+    by_rev = {
+        r.source.revision: r.source.supersedes
+        for r in candidates
+        if r.source.revision and r.source.supersedes
+    }
+    for start in by_rev:
+        seen = set()
+        while start in by_rev:
+            if start in seen:
+                return unknown("circular revision references")
+            seen.add(start)
+            start = by_rev[start]
+    current = [r for r in candidates if r.source.revision not in superseded]
+    if not current:
+        return unknown("no applicable issue")
+    if len(current) < len(rows) and not all(r.source.status in ACTIVE for r in current):
+        return unknown("no explicit governing issue")
+    try:
+        values = {convert(r.value, r.unit, target) for r in current}
+    except ValueError:
+        return unknown("incompatible source unit")
+    if len(values) != 1:
+        return unknown("conflicting applicable readings")
+    return Decision(
+        State.PASS,
+        values.pop(),
+        tuple(r.source.id for r in current),
+        "explicit issue precedence" if len(current) != len(rows) else "uncontested primary reading",
+        len({r.source.lineage for r in current}),
+    )
+
+
+def verify_source(
+    q: Quantity, readings: list[Reading], outputs: tuple[str, ...], *, incomplete: bool = False
+) -> tuple[Check, Decision]:
+    start = perf_counter()
+    choice = resolve(readings, q.unit, q.frame, incomplete=incomplete)
+    checked = (
+        None
+        if choice.value is None or q.value is None
+        else abs(q.value - choice.value) <= (q.uncertainty or 0)
+    )
+    return compare(
+        "source/" + q.id,
+        checked,
+        q.value,
+        choice.value,
+        unit=q.unit,
+        start=start,
+        tolerance=str(q.uncertainty or 0),
+        evidence=choice.proven,
+        outputs=outputs,
+        reason=choice.reason,
+    ), choice
