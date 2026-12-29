@@ -143,6 +143,8 @@ class Worker:
         self.tools = TOOLS + (APP_TOOLS if session.mcp_servers else [])
         self.queries = {}
         self.transfer = None
+        self.audit_pending = False
+        self.exit_reviews = 0
         self.messages = []
         self.seen = {}
         self.stop = StopRule()
@@ -538,7 +540,25 @@ class Worker:
             if action["state"] != "target seen after change":
                 checks.append(result(f"action/{i}", State.UNKNOWN, action["state"], "confirmed state"))
         self.checks = checks
+        self.audit_pending = False
         return [c.public() for c in checks if c.state != State.PASS]
+
+    async def settle(self, reason: str) -> str:
+        """Use the closing reserve for one local reconciliation, never another model turn."""
+        if self.session.cancelled.is_set():
+            return self.session.final_message
+        if self.audit_pending and not self.exit_reviews:
+            reserve = min(self.budget.reserve, self.budget.left - min(2.0, self.budget.seconds * 0.04))
+            if reserve > 0.25:
+                self.exit_reviews += 1
+                try:
+                    async with asyncio.timeout(reserve):
+                        await self.audit()
+                except (Exhausted, TimeoutError, OSError, ValueError, taskbridge.TaskError):
+                    self.faults.append("incomplete closing review")
+            else:
+                self.faults.append("insufficient time for closing review")
+        return self.closing(reason)
 
     def closing(self, text: str = ""):
         pieces = [self.gateway.clean(text)[:24000]]
@@ -718,6 +738,7 @@ class Worker:
                     continue
                 break
             prior = (dict(self.io.written), len(self.apps.actions), self.repairs)
+            self.audit_pending = True
             results = []
             for call in reply.calls.values():
                 if self.budget.left < min(1.0, self.budget.seconds * 0.1):
@@ -746,10 +767,12 @@ class Worker:
             )
             if self.stop.update(signature, progress or learned, new_evidence=progress):
                 self.faults.append("repeated unchanged action")
-                self.session.final_message = self.closing(
+                self.session.final_message = await self.settle(
                     "Stopped after repeated actions without progress."
                 )
                 break
+        else:
+            self.session.final_message = await self.settle("Reached the work limit.")
         return self.session.final_message
 
     async def finish(self):
@@ -771,6 +794,7 @@ class Worker:
             "elapsed_s": round(self.budget.elapsed, 4),
             "first_file_s": self.budget.first_valid,
             "repairs": self.repairs,
+            "exit_reviews": self.exit_reviews,
             "rollbacks": self.tx.rollbacks + sum(p.tx.rollbacks for p in self.projects),
             "truncated": self.io.truncations,
             "timeouts": self.io.timeouts,
@@ -795,6 +819,6 @@ async def solve(session: taskbridge.Session) -> str:
             return await worker.run()
     except (Exhausted, ModelFault, TimeoutError) as exc:
         worker.faults.append(type(exc).__name__)
-        return worker.closing(session.final_message or "Stopped before verification.")
+        return await worker.settle("Stopped before another model turn.")
     finally:
         await worker.finish()
