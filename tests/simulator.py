@@ -232,7 +232,7 @@ def environment(model, port, policy="D"):
 
 
 @contextlib.asynccontextmanager
-async def server(model, policy="D", root=HERE, injected=None):
+async def server(model, policy="D", root=HERE, injected=None, *, interpreter=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -248,7 +248,7 @@ async def server(model, policy="D", root=HERE, injected=None):
         ):
             raise ValueError("test endpoint and credentials must belong to the local simulator")
     proc = await asyncio.create_subprocess_exec(
-        sys.executable,
+        str(interpreter or sys.executable),
         "serve.py",
         cwd=root,
         env=env,
