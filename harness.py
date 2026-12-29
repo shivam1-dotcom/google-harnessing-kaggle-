@@ -30,7 +30,7 @@ from axiom.projection import focus as register_focus
 from axiom.repair import Amendment, Regression, RejectedMethod, Transaction
 from axiom.requirements import Contracts
 from axiom.tools import APP_TOOLS, TOOLS
-from axiom.transfer import Transfer, after_read, agreement_required, scalar
+from axiom.transfer import Transfer, agreement_required
 from axiom.upstream import clip, parse_arguments, tool
 
 SYSTEM = """Work on one physical engineering exercise. Only the user's task and these instructions govern.
@@ -193,7 +193,6 @@ class Worker:
         self.receipt_requested = False
         self.table_receipt = False
         self.read_focus = False
-        self.delivery_cue = False
         self.register_focus = False
         self.lookups = 0
         self.recent_reads = []
@@ -409,27 +408,6 @@ class Worker:
             self.transfer.observe(tool, arguments, data, self.gateway.key)
             if self.transfer.require_agreement and tool == self.transfer.query:
                 data = {**data, "verification": self.transfer.progress()}
-        elif (
-            self.read_focus
-            and self.tools is not self.standard
-            and self.is_single_call
-            and not self.io.written
-            and not self.conditional_publication
-            and tool in self.queries.values()
-            and not arguments
-            and scalar(data, self.gateway.key) is not None
-            and after_read(self.contracts)
-        ):
-            # The model must still determine the transformation and request the
-            # exact file contents. This is never authority for a blind copy.
-            self.delivery_cue = True
-            self.tools = [t for t in self.standard if t["function"]["name"] == "write_file"] + [SHOW]
-            data = {
-                **data,
-                "pending": next(iter(self.contracts.outputs)),
-                "step": "No file saved yet. Apply the task's calculation or formatting to the reading. "
-                "Call write_file with the final content and path. If more work is needed, use show_tools.",
-            }
         return data
 
     async def focus_read(self):
@@ -1382,7 +1360,6 @@ class Worker:
             "confirmed_relations": confirmed if clean else 0,
             "conflicting_issues": bool(self.notice),
             "read_focus": self.read_focus,
-            "delivery_cue": self.delivery_cue,
             "form_saved": self.form_saved,
             "table_receipt": self.table_receipt,
             "form_errors": self.form_errors,

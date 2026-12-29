@@ -8,7 +8,7 @@ from tests.simulator import Evaluator, Model, call, server
 from tests.test_focus import names
 from tests.test_readback_exit import Register
 
-ASK = "Read sensor_reference. Divide the observed number by 1000 and write the result to length.txt."
+ASK = "Read sensor_reference. Compute the equivalent reading in thousands and write the result to length.txt."
 
 
 @pytest.mark.parametrize(
@@ -69,11 +69,7 @@ async def test_observation_retains_escape_and_never_autowrites_a_derivation(outc
         await ev.run(url)
     assert app.reads == 1
     assert ev.memory.files["/app/retain.dat"] == b"untouched"
-    expected = outcome not in {"full", "ambiguous"}
-    assert ev.logs[-1]["delivery_cue"] is expected
-    if expected:
-        assert names(model.seen[1]) == {"write_file", "show_tools"}
-        assert "length.txt" in model.seen[1]["messages"][-1]["content"]
+    assert names(model.seen[1]) == names(model.seen[0])
     if outcome == "expand":
         assert {"bash", "sensor_reference", "verify_file"} <= names(model.seen[2])
     if outcome in {"decline", "ambiguous"}:
@@ -99,6 +95,5 @@ async def test_no_menu_change_mid_batch():
         ev = Evaluator({"/app/status.txt": b"keep"}, ASK, model, apps=app)
         await ev.run(url)
     assert app.reads == 1
-    assert not ev.logs[-1]["delivery_cue"]
     assert names(model.seen[0]) == names(model.seen[1])
     assert not ev.memory.promoted
