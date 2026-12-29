@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import re
 from dataclasses import dataclass
 
 import taskbridge
 
+from .checks.sources import unique_dict
 from .evidence import stable
 
 READ = re.compile(
@@ -38,16 +40,84 @@ def contains_value(obj, value: str) -> bool:
         return any(contains_value(v, value) for v in obj.values())
     if isinstance(obj, list):
         return any(contains_value(v, value) for v in obj)
-    return isinstance(obj, (str, int)) and str(obj) == value
+    return type(obj) in (str, int) and str(obj) == value
+
+
+def compatible(value, schema, depth=0):
+    """Check the advertised shape before sending. Servers enforce their full schema."""
+    if depth > 20 or not isinstance(schema, dict):
+        raise ValueError("unsupported application schema")
+    kind = schema.get("type")
+    types = {
+        "object": (dict,),
+        "array": (list,),
+        "number": (float, int),
+        "integer": (int,),
+        "null": (type(None),),
+        "boolean": (bool,),
+        "string": (str,),
+    }
+    allowed = kind if isinstance(kind, list) else [kind]
+    if kind and not any(k in types and type(value) in types[k] for k in allowed):
+        raise ValueError("application argument type mismatch")
+    if "enum" in schema and value not in schema["enum"]:
+        raise ValueError("unadvertised application option")
+    if isinstance(value, dict):
+        props = schema.get("properties", {})
+        required = schema.get("required", [])
+        if (
+            not isinstance(props, dict)
+            or not isinstance(required, list)
+            or set(required) - value.keys()
+        ):
+            raise ValueError("missing application arguments")
+        extra = schema.get("additionalProperties")
+        if (
+            extra is False or (schema.get("properties") == {} and extra is None)
+        ) and value.keys() - props.keys():
+            raise ValueError("unexpected arguments for advertised schema")
+        for k, x in value.items():
+            if k in props:
+                compatible(x, props[k], depth + 1)
+            elif isinstance(extra, dict):
+                compatible(x, extra, depth + 1)
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for x in value:
+            compatible(x, schema["items"], depth + 1)
+
+
+def target_records(obj, args, target):
+    """Only compare shared target fields. A matching bystander ID cannot authorize a change."""
+    names = {k for k, v in args.items() if type(v) in (str, int) and str(v) == target}
+    rows = []
+
+    def visit(state):
+        if isinstance(state, list):
+            for child in state:
+                visit(child)
+        elif isinstance(state, dict):
+            if names & state.keys():
+                rows.append(state)
+            for child in state.values():
+                visit(child)
+
+    visit(obj)
+    selected = [
+        row
+        for row in rows
+        if all(type(row.get(k)) is type(args[k]) and row[k] == args[k] for k in names)
+    ]
+    return rows, selected
 
 
 def matches_record(obj, args: dict) -> bool:
     if isinstance(obj, list):
         return any(matches_record(v, args) for v in obj)
     if isinstance(obj, dict):
-        return (bool(args) and all(k in obj and obj[k] == v for k, v in args.items())) or any(
-            matches_record(v, args) for v in obj.values()
-        )
+        return (
+            bool(args)
+            and all(k in obj and type(obj[k]) is type(v) and obj[k] == v for k, v in args.items())
+        ) or any(matches_record(v, args) for v in obj.values())
     return False
 
 
@@ -148,6 +218,12 @@ class Applications:
             raise ValueError("unknown tool or arguments")
         server, _, name = key.partition("/")
         response = await self.clients[server].call_tool(name, arguments)
+        if (
+            not isinstance(response, dict)
+            or not isinstance(response.get("content", []), list)
+            or any(not isinstance(item, dict) for item in response.get("content", []))
+        ):
+            raise taskbridge.MCPError("unreadable application result")
         if response.get("isError"):
             raise taskbridge.MCPError("application rejected request")
         data = response.get("structuredContent")
@@ -156,16 +232,44 @@ class Applications:
         ]
         if data is None and not content:
             raise taskbridge.MCPError("missing state")
+        if (
+            data is None
+            and len(content) == 1
+            and isinstance(content[0], str)
+            and content[0].lstrip().startswith(("{", "["))
+        ):
+            try:
+                data = json.loads(content[0], object_pairs_hook=unique_dict)
+            except json.JSONDecodeError:
+                # Bracketed plain text may be a valid response. Retain it as
+                # text only. It cannot confirm a structured mutation.
+                data = None
+            except (ValueError, RecursionError) as exc:
+                raise taskbridge.MCPError("unreadable application JSON state") from exc
         return {"data": data, "text": content}
 
     async def read(self, tool: str, arguments: dict) -> dict:
         if tool not in self.catalog or not self.is_read(tool):
             raise ValueError("select a read tool, mutations require preview")
         schema = self.catalog[tool].get("inputSchema", {})
-        if schema.get("properties") == {} and arguments and not schema.get("additionalProperties"):
-            raise ValueError("unexpected arguments for advertised empty schema")
+        compatible(arguments, schema)
         data = await self._raw(tool, arguments)
         self.reads.add(tool)
+        for item in self.actions.values():
+            if item.state not in {"uncertain", "target seen after change"} or item.readback != {
+                "tool": tool,
+                "arguments": arguments,
+            }:
+                continue
+            _, related = target_records(data, item.args, item.target)
+            item.state = (
+                "target seen after change"
+                if len(related) == 1
+                and len(item.args) > 1
+                and stable("state", data) != item.before
+                and matches_record(related[0], item.args)
+                else "uncertain"
+            )
         return data
 
     async def preview(self, tool: str, arguments: dict, readback: dict, target: str) -> dict:
@@ -176,8 +280,11 @@ class Applications:
             raise ValueError("read-back must use the same server")
         if not isinstance(arguments, dict) or not contains_value(arguments, target):
             raise ValueError("target must appear in the action arguments")
+        compatible(arguments, self.catalog[tool].get("inputSchema", {}))
+        if len(self.actions) >= 100:
+            raise ValueError("application action limit")
         if any(
-            p.server == server and p.name == name and p.target == target and p.state == "uncertain"
+            p.server == server and p.target == target and p.state in {"uncertain", "checking"}
             for p in self.actions.values()
         ):
             raise ValueError("ambiguous earlier write. Reconcile by reading, do not retry")
@@ -185,12 +292,20 @@ class Applications:
         if token in self.actions and self.actions[token].state != "preview":
             raise ValueError("already attempted. Reconcile by reading")
         before = await self.read(**readback)
+        rows, related = target_records(before, arguments, target)
+        if rows and len(related) != 1:
+            raise ValueError("read-back does not uniquely address the intended target")
         if not contains_value(readback.get("arguments"), target) and not contains_value(before, target):
             raise ValueError("read-back does not address the intended target")
         if len(arguments) > 1 and matches_record(before, arguments):
             raise ValueError("requested record already present. Do not replay")
         self.actions[token] = Pending(
-            server, name, arguments, readback, stable("state", before), target
+            server,
+            name,
+            copy.deepcopy(arguments),
+            copy.deepcopy(readback),
+            stable("state", before),
+            target,
         )
         return {
             "preview_id": token,
@@ -204,7 +319,22 @@ class Applications:
         item = self.actions.get(preview_id)
         if not item or item.state != "preview":
             raise ValueError("unknown or already attempted preview")
-        current = await self.read(**item.readback)
+        if any(
+            other is not item
+            and other.server == item.server
+            and other.target == item.target
+            and other.state in {"checking", "uncertain"}
+            for other in self.actions.values()
+        ):
+            raise ValueError("pending change on this target. Read first, do not retry")
+        # Claim the preview before yielding. A second commit cannot race the
+        # precondition read or use another pending preview after a timeout.
+        item.state = "checking"
+        try:
+            current = await self.read(**item.readback)
+        except BaseException:
+            item.state = "precondition unavailable"
+            raise
         if stable("state", current) != item.before:
             item.state = "changed before commit"
             raise ValueError("state changed. Reconcile first")
@@ -217,13 +347,6 @@ class Applications:
             after = await self.read(**item.readback)
         except (taskbridge.TaskError, taskbridge.MCPError, TimeoutError):
             return {"state": item.state, "advice": "Read separately, do not replay"}
-        if (
-            stable("state", after) != item.before
-            and contains_value(after, item.target)
-            and len(item.args) > 1
-            and matches_record(after, item.args)
-        ):
-            item.state = "target seen after change"
         return {
             "state": item.state,
             "after": after,
