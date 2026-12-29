@@ -127,12 +127,70 @@ def duplicate(catalog, aliases, key, role):
     return False
 
 
+_MOTOR = re.compile(r"\bmotors?\b")
+_TERMINAL_REQUEST = re.compile(
+    r"\belectric(?:al)? (?:input power|power (?:at|supplied to) (?:the |an? )?"
+    r"(?:(?:input|supply) terminals?|ideal (?:dc|direct[- ]current) motor input))\b"
+)
+_OTHER_POWER = re.compile(
+    r"\b(?:shaft|mechanical|torque|output power|power output|energy|brake|rating|nameplate|"
+    r"machines?|drive\w*|controllers?|converters?|pwm|inverters?|heater\w*|filter\w*|"
+    r"windings?|armature|induct\w*|starting|startup|chopped|fluctuat\w*|alternating|"
+    r"second motor|another|pair|two|both|exclude\w*)\b"
+)
+
+
+def terminal_supply(text, catalog, columns):
+    """A single DC input port can be checked without assuming a motor model."""
+    if (
+        len(_MOTOR.findall(text)) != 1
+        or not re.search(r"\bideal (?:dc|direct[- ]current) motor\b", text)
+        or not _TERMINAL_REQUEST.search(text)
+        or _OTHER_POWER.search(text)
+        or len(re.findall(r"\bpower\b", text)) != 1
+        or len(catalog) != 2
+        or len(columns) != 1
+    ):
+        return False
+    # Require two literal electrical roles on the same printed record.
+    # Never combine an upstream supply with a downstream load behind a drive.
+    record = None
+    for item in catalog.values():
+        sources = item.get("sources")
+        if not isinstance(sources, (list, tuple)) or len(sources) != 1:
+            return False
+        source = sources[0]
+        if not isinstance(source, dict) or not source.get("path"):
+            return False
+        if normal(str(source.get("field", ""))) not in {
+            "terminal_voltage",
+            "input_voltage",
+            "supply_voltage",
+            "load_current",
+            "input_current",
+            "supply_current",
+        }:
+            return False
+        scope = {k: v for k, v in source.items() if k not in {"field", "unit_field"}}
+        if record is not None and scope != record:
+            return False
+        record = scope
+    return True
+
+
 def bind_steady(instruction, catalog, aliases, columns) -> tuple[SteadyBalance, ...]:
     """Insufficient evidence leaves the ordinary sourced analysis available."""
     if not catalog or not columns or len(instruction) > 14000:
         return ()
     text = " ".join(instruction.casefold().split())
-    text = re.sub(r"\b(?:ignore|no|without) losses\b(?=[.,\s]|$)", "", text)
+    if _MOTOR.search(text):
+        if not terminal_supply(text, catalog, columns) or not CONSTANT.search(text):
+            return ()
+        # Only lift this one exclusion. Keep the remaining electrical
+        # qualifications, printed role checks and positive magnitude checks.
+        text = _MOTOR.sub("load", text)
+    else:
+        text = re.sub(r"\b(?:ignore|no|without) losses\b(?=[.,\s]|$)", "", text)
     if QUALIFIED.search(text):
         return ()
     electric = bool(IDEAL.search(text) and CONSTANT.search(text))
