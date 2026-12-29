@@ -109,6 +109,8 @@ def read_tables(raw: bytes, path: str) -> list[Register]:
         result = []
         cells = 0
         for sheet in book.worksheets:
+            if sheet.sheet_state != "visible":
+                raise ValueError("review hidden register separately")
             rows = sheet_rows(sheet)
             cells += len(rows) * (len(rows[0]) if rows else 0)
             if cells > MAX_CELLS:
@@ -179,11 +181,15 @@ def discover(raw: bytes, path: str, anchor: dict, *, cache: dict) -> list[Readin
         rows = table.view(anchor["match"])
         # Only material columns in rows with the requested entity can bear
         # evidence. A different attribute in a separate table is irrelevant.
-        columns = {k for _, row in rows.select(anchor["match"]) for k in row if _metric(k) == expected}
+        candidates = {k for _, row in rows.select(anchor["match"]) for k in row}
+        columns = {k for k in candidates if _metric(k) == expected}
         if not columns:
             continue
         if len(columns) != 1:
             raise ValueError("ambiguous register measurement")
+        label = anchor.get("unit_field")
+        if label and not any(k.strip().casefold() == label.strip().casefold() for k in candidates):
+            label = None
         findings = records_to_readings(
             rows,
             path=path,
@@ -192,7 +198,7 @@ def discover(raw: bytes, path: str, anchor: dict, *, cache: dict) -> list[Readin
             match=anchor["match"],
             selector=table.selector,
             method=table.method,
-            unit_field=anchor.get("unit_field", "unit"),
+            unit_field=label,
         )
         found.extend(findings)
         if len(found) > 64:

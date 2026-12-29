@@ -90,6 +90,8 @@ def spreadsheet(raw: bytes, name: str = "", *, first: bool = True) -> tuple[str,
         if not name and not first:
             raise ValueError("specify a sheet")
         ws = wb[name] if name else wb.worksheets[0]
+        if ws.sheet_state != "visible":
+            raise ValueError("hidden worksheets need explicit review")
         return ws.title, sheet_rows(ws)
 
 
@@ -356,12 +358,12 @@ def records_to_readings(
     match: dict,
     selector: str,
     method: str,
-    unit_field: str,
+    unit_field: str | None,
 ) -> list[Reading]:
     """Apply identical row, metadata, history and unit checks to every source."""
     protected = {
         field.strip().casefold(),
-        unit_field.strip().casefold(),
+        (unit_field or "unit").strip().casefold(),
         "value",
         "unit",
         "status",
@@ -401,7 +403,17 @@ def records_to_readings(
     series = []
     for position, row in hits:
         raw_value = row[field]
-        label = str(row.get(unit_field, "")).strip()
+        # A caller-selected alternate unit column cannot hide a conflicting
+        # declaration. The normal Unit header is case-insensitive. Captions
+        # may stand alone only if no additional label was requested.
+        label = _metadata(row, "unit")
+        if unit_field is not None:
+            declared = _metadata(row, unit_field.strip().casefold())
+            if not declared:
+                raise ValueError("missing requested unit field")
+            if label and unit(label) != unit(declared):
+                raise ValueError("unit columns disagree")
+            label = declared
         # A second, contradictory label is a data conflict even for two
         # units with the same dimensions. Never silently pick one scale.
         for square, rounded in re.findall(r"\[([^\]]+)\]|\(([^()]+)\)$", field):
@@ -459,33 +471,69 @@ def labelled(text: str, field: str) -> tuple[int, str, str, dict[str, str]]:
     return *found, block
 
 
+def _locator(location: dict, ext: str) -> None:
+    """An unsupported qualifier is an unresolved constraint, never an ignorable hint."""
+    allowed = {"path", "field", "match"}
+    if ext in {".csv", ".tsv", ".xlsx"}:
+        allowed.update({"unit_field", "header_row"})
+        if ext == ".xlsx":
+            allowed.add("sheet")
+            if not location.get("sheet"):
+                raise ValueError("sheet name required")
+            if {"cell", "unit_cell"} & location.keys():
+                allowed = {"path", "field", "sheet", "cell", "unit_cell"}
+                if not {"cell", "unit_cell"} <= location.keys():
+                    raise ValueError("select a cell and its unit cell together")
+                for name in ("cell", "unit_cell"):
+                    address = location[name]
+                    if not isinstance(address, str) or not re.fullmatch(
+                        r"[a-zA-Z]{1,3}[1-9][0-9]{0,6}", address
+                    ):
+                        raise ValueError("expected one A1 reference")
+                if location["cell"].upper() == location["unit_cell"].upper():
+                    raise ValueError("measurement needs a separate unit cell")
+    elif ext == ".json":
+        allowed.update({"unit_field", "json_path"})
+    elif ext == ".pdf":
+        allowed.add("page")
+    if location.keys() - allowed:
+        raise ValueError("location terms do not apply to the selected format or mode")
+    for name in {"page", "header_row"} & location.keys():
+        if type(location[name]) is not int or location[name] < 1:
+            raise ValueError("expected a positive integer location")
+    for name in {"sheet", "field", "unit_field"} & location.keys():
+        if not isinstance(location[name], str) or not location[name].strip():
+            raise ValueError("expected a nonempty printed name")
+
+
+def _component(value, key):
+    # The tool schema uses strings. A decimal string indexes an array only
+    # while traversing an actual array. Object keys, including "01", are exact.
+    if isinstance(value, list):
+        if isinstance(key, str) and re.fullmatch(r"0|[1-9][0-9]{0,8}", key):
+            key = int(key)
+        if type(key) is not int or not 0 <= key < len(value):
+            raise ValueError("invalid JSON array index")
+    elif not isinstance(value, dict) or not isinstance(key, str) or key not in value:
+        raise ValueError("missing JSON object key")
+    return value[key]
+
+
 def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = None) -> list[Reading]:
     """The caller supplies select-by-ID/path fields. Reject assertions about authority."""
-    if not isinstance(location, dict) or set(location) - {
-        "path",
-        "field",
-        "match",
-        "sheet",
-        "page",
-        "unit_field",
-        "json_path",
-        "header_row",
-        "cell",
-        "unit_cell",
-    }:
+    if not isinstance(location, dict) or not isinstance(location.get("path"), str):
         raise ValueError("invalid locator, do not supply conclusions")
     if not raw or len(raw) > MAX_BYTES:
         raise ValueError("missing or oversized evidence")
     path = location["path"]
     ext = PurePosixPath(path).suffix.lower()
+    _locator(location, ext)
     field = location.get("field", "value")
     match = location.get("match", {})
     selector, method = "", ""
     if ext in {".csv", ".tsv", ".xlsx", ".json"}:
         digest = hashlib.sha256(raw).hexdigest()
         sheet = location.get("sheet", "")
-        if ext == ".xlsx" and not sheet:
-            raise ValueError("sheet name required")
         if ext == ".json":
             keys = location.get("json_path", [])
             if not isinstance(keys, list) or any(type(k) not in (str, int) for k in keys):
@@ -496,7 +544,7 @@ def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = No
             if records is None:
                 value = decode(raw, parse_float=Decimal)
                 for key in keys:
-                    value = value[key]
+                    value = _component(value, key)
                 values = value if isinstance(value, list) else [value]
                 records = RecordIndex(values)
                 if (
@@ -526,7 +574,7 @@ def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = No
             selector, method = f"{sheet}!{location['cell']}", "worksheet"
         else:
             selector = sheet
-            offset = int(location.get("header_row", 1))
+            offset = location.get("header_row", 1)
             cache_key = ("table", path, digest, sheet, offset)
             records = cache.get(cache_key) if cache is not None else None
             if records is None:
@@ -545,10 +593,10 @@ def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = No
             match=match,
             selector=selector,
             method=method,
-            unit_field=location.get("unit_field", "unit"),
+            unit_field=location.get("unit_field"),
         )
     else:
-        page = int(location.get("page", 1))
+        page = location.get("page", 1)
         text = document(raw, path, page)
         i, raw_value, label, row = labelled(text, field)
         if not isinstance(match, dict) or any(

@@ -264,7 +264,7 @@ def selectors(path, raw):
                     "path": path,
                     "field": field,
                     "match": match,
-                    "unit_field": lower.get("unit", "unit"),
+                    **({"unit_field": lower["unit"]} if "unit" in lower else {}),
                 }
             seen.add(signature)
     if not seen:
