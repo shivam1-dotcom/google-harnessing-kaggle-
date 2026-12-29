@@ -13,7 +13,7 @@ import re
 from collections import defaultdict
 
 
-def _glyphs(text, field, view, textpage, scale):
+def _glyphs(text, field, view, textpage, scale, records=None):
     from pypdfium2 import raw as pdf
 
     from .sources import TITLE_FIELDS, subject
@@ -28,13 +28,18 @@ def _glyphs(text, field, view, textpage, scale):
         start = 0
         for line in text.splitlines(keepends=True):
             offset, start = start, start + len(line)
-            parts = re.split(r"[:=]", line, maxsplit=1)
-            if len(parts) != 2:
-                continue
-            name = parts[0].strip().casefold()
-            selected = name == field.strip().casefold()
-            if not selected and name not in TITLE_FIELDS and not subject(name):
-                continue
+            if records is not None:
+                if offset not in records:
+                    continue
+                selected = True
+            else:
+                parts = re.split(r"[:=]", line, maxsplit=1)
+                if len(parts) != 2:
+                    continue
+                name = parts[0].strip().casefold()
+                selected = name == field.strip().casefold()
+                if not selected and name not in TITLE_FIELDS and not subject(name):
+                    continue
             for index, char in enumerate(line, offset):
                 if char.isspace():
                     continue
@@ -65,7 +70,7 @@ def _glyphs(text, field, view, textpage, scale):
         bitmap.close()
 
 
-def _visible(view, textpage, text, field):
+def _visible(view, textpage, text, field, records=None):
     from PIL import ImageChops
     from pypdfium2 import raw as pdf
 
@@ -73,7 +78,7 @@ def _visible(view, textpage, text, field):
     if not (0 < width <= 100000 and 0 < height <= 100000):
         raise ValueError("invalid PDF size")
     scale = min(2.5, 1800 / max(width, height), math.sqrt(2_400_000 / (width * height)))
-    seen, objects, boxes, location = _glyphs(text, field, view, textpage, scale)
+    seen, objects, boxes, location = _glyphs(text, field, view, textpage, scale, records)
     # Removing one text object at a time keeps the backgrounds, other
     # annotations and opaque masks in the comparison. The entire string
     # changing is insufficient. Each material glyph must affect its own box.
@@ -97,6 +102,59 @@ def _visible(view, textpage, text, field):
     return [
         round(op(z), 2) for op, z in zip((min, min, max, max), zip(*location, strict=True), strict=True)
     ]
+
+
+def _records(text, subject):
+    """Return the heading and complete matching records in extraction order."""
+    token = re.compile(r"(?<![\w./-])" + re.escape(subject) + r"(?![\w/-]|\.\w)")
+    rows = {}
+    position = 0
+    for line in text.splitlines(keepends=True):
+        if (not rows and line.strip()) or token.search(line):
+            rows[position] = tuple(line.split())
+        position += len(line)
+    if not 2 <= len(rows) <= 17:
+        raise ValueError("ambiguous PDF rows")
+    return rows
+
+
+def inspect_rows(raw: bytes, page: int, subject: str) -> dict:
+    """The header and every occurrence of the ID must agree, including order."""
+    import pypdfium2 as pdfium
+
+    from .sources import pdf_page
+
+    if not subject or len(subject) > 128:
+        raise ValueError("invalid subject")
+    text, pages = pdf_page(raw, page)
+    if len(text) > 150000:
+        raise ValueError("page exceeds inspection budget")
+    expected = list(_records(text, subject).values())
+    with pdfium.PdfDocument(raw) as document:
+        if len(document) != pages:
+            raise ValueError("inconsistent page tree")
+        view = document[page - 1]
+        try:
+            content = view.get_textpage()
+            try:
+                n = content.count_chars()
+                if not 0 < n <= 150000:
+                    raise ValueError("unreadable or oversized text layer")
+                other = content.get_text_range(errors="strict")
+                shown = content.get_text_bounded(errors="strict")
+                rows = _records(other, subject)
+                if (
+                    len(other) != n
+                    or list(rows.values()) != expected
+                    or list(_records(shown, subject).values()) != expected
+                ):
+                    raise ValueError("different selected records")
+                _visible(view, content, other, None, rows)
+            finally:
+                content.close()
+        finally:
+            view.close()
+    return {"visible": True, "count": len(expected) - 1}
 
 
 def inspect_page(raw: bytes, page: int, field: str, also=()) -> dict:

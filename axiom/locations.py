@@ -106,6 +106,30 @@ def json_table(raw):
     return data, header
 
 
+def _visible_cells(raw, sheet_path, selected, width):
+    """The streaming value reader omits row and column visibility metadata."""
+    import io
+    import zipfile
+
+    from defusedxml.ElementTree import iterparse
+
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive, archive.open(sheet_path) as stream:
+        for _, item in iterparse(stream, events=("end",), forbid_dtd=True):
+            tag = item.tag.rsplit("}", 1)[-1]
+            if tag == "sheetFormatPr" and item.get("zeroHeight", "0") not in {"0", "false"}:
+                raise ValueError("hidden worksheet rows")
+            if tag in {"row", "col"}:
+                hidden = item.get("hidden", "0") not in {"0", "false"}
+                extent = item.get("ht" if tag == "row" else "width")
+                hidden = hidden or (extent is not None and not float(extent) > 0)
+                if hidden and (
+                    (tag == "row" and (not item.get("r") or int(item.get("r")) in selected))
+                    or (tag == "col" and int(item.get("min", "1")) <= width)
+                ):
+                    raise ValueError("unconfirmed visibility of selected row or heading")
+            item.clear()
+
+
 def _locate(raw: bytes, path: str, key: str, options: dict):
     """Return bounded, complete hits in source order. No authority inference."""
     if not raw or len(raw) > 2_000_000:
@@ -119,6 +143,7 @@ def _locate(raw: bytes, path: str, key: str, options: dict):
             if ws.sheet_state != "visible":
                 raise ValueError("sheet visibility")
             rows = sheet_rows(ws)
+            sheet_path = ws._worksheet_path
     elif ext == ".json":
         rows, header = json_table(raw)
     elif table:
@@ -138,6 +163,12 @@ def _locate(raw: bytes, path: str, key: str, options: dict):
             raise ValueError("too many matches for the brief")
     if not hits:
         raise ValueError("no complete record")
+    if ext == ".xlsx":
+        _visible_cells(raw, sheet_path, {1, *(i for i, _ in hits)}, len(rows[0]))
+    elif ext == ".docx":
+        from .checks.word import check_register
+
+        check_register(raw, rows)
     data = dict(path=path, **options, location="table row" if table else "text line", hits=hits)
     if header:
         data["fields"] = header
@@ -295,6 +326,16 @@ async def prepare_locations(io, budget, *, subject: str | None = None):
         async with asyncio.timeout(min(4, available * 0.15)):
             files = await io.read_set(list(query[2]))
             reading = await asyncio.to_thread(build, io.contracts, query, files)
+            if reading.columns is not None:
+                for name, opts in query[2].items():
+                    if extension(name) == ".pdf":
+                        from .parsers import isolated
+
+                        proof = await isolated(
+                            "printed_rows", name, files[name], dict(**opts, subject=query[1])
+                        )
+                        if proof.get("visible") is not True or proof.get("count") != reading.count:
+                            return None
             io.contracts.sources.update(reading.versions)
             io.contracts.ambiguous.difference_update(reading.versions)
             return reading

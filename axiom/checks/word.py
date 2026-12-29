@@ -186,7 +186,7 @@ def _paragraph(p):
     return "".join(words)
 
 
-def _table(table):
+def _table(table, *, register=False):
     if sum(1 for _ in table.iter(W + "tbl")) != 1:
         raise ValueError("nested Word table")
     seen = 0
@@ -200,6 +200,9 @@ def _table(table):
         seen += 1
         if not any(cells):
             continue
+        if register:
+            yield i, "\t".join(cells)
+            continue
         if len(cells) not in {2, 3} or not cells[0] or any(":" in x or "=" in x for x in cells):
             raise ValueError("requires a simple key, value and optional unit")
         yield i, cells[0] + ": " + " ".join(cells[1:]).rstrip()
@@ -207,7 +210,7 @@ def _table(table):
         raise ValueError("unrecognized Word table structure")
 
 
-def _lines(package):
+def _lines(package, *, register=False):
     links = _index(_xml(package, "_rels/.rels"))
     entry = _only_link(links, "officeDocument")
     if entry is None or _member(entry, "officeDocument", "") != "word/document.xml":
@@ -227,10 +230,25 @@ def _lines(package):
                     if line.strip():
                         yield f"{address} line {j}", line
             elif block.tag == W + "tbl":
-                for j, text in _table(block):
+                for j, text in _table(block, register=register):
                     yield f"{address} row {j}", text
             elif any(e.tag == W + "t" for e in block.iter()):
                 raise ValueError("unexpected Word text container")
+
+
+def check_register(raw, rows):
+    """Reconcile the independent package order and hidden styles with the browsing view."""
+    from .sources import guard_zip
+
+    guard_zip(raw)
+    with zipfile.ZipFile(io.BytesIO(raw)) as package:
+        actual = [
+            text
+            for address, text in _lines(package, register=True)
+            if address.startswith("word/document.xml block ")
+        ]
+    if actual != [r for r in rows if r.strip()]:
+        raise ValueError("Word table or reading order requires manual inspection")
 
 
 def evidence_lines(raw, cache=None):
