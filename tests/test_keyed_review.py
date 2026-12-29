@@ -1,6 +1,4 @@
-"""Disk-backed source, worker approval, promotion and final audit of a conversion."""
-
-import json
+"""A conversion entered by the worker still requires an inverse check and fresh input."""
 
 import pytest
 
@@ -32,7 +30,7 @@ from tests.test_keyed import DATA, FROM, TASK, TO
     ],
 )
 async def test_one_checked_measurement_or_an_explicit_hold(choice):
-    ok = call("save_field", {}, "accept")
+    ok = call("write_file", {"path": TO, "content": "-3.25"}, "valid")
     show = call("show_tools", {}, "expand")
     write = call("write_file", {"path": TO, "content": "-3.25"}, "manual")
     change = call("write_file", {"path": TO, "content": "-3.26"}, "wrong")
@@ -67,7 +65,7 @@ async def test_one_checked_measurement_or_an_explicit_hold(choice):
         "expand": [[show], [write]],
         "wrong": [[show], [change]],
         "extra": [[call("save_field", {"output": TO}, "args")]],
-        "batch": [[ok, show]],
+        "batch": [[call("save_field", {}, "unsupported"), show]],
         "decline": [],
         "renamed": [[call("save_measurement", {}, "bad")]],
         "old": [[ok]],
@@ -94,17 +92,17 @@ async def test_one_checked_measurement_or_an_explicit_hold(choice):
         return
     metrics = ev.logs[-1]
     assert metrics["conversion_conflict"] == (choice in lines)
-    offered = choice not in {"old", "full", *lines}
-    assert metrics["conversion_offered"] == offered
-    assert metrics["field_saved"] == (written and choice not in {"full", "expand"})
+    bound = choice not in {"old", "full", *lines}
+    assert metrics["conversion_bound"] == bound
+    assert not metrics["field_offered"] and not metrics["conversion_offered"]
+    assert not metrics["field_saved"]
     assert metrics["field_verified"] == (choice in {"save", "expand"})
-    if offered:
+    if bound:
         system, user = model.seen[0]["messages"]
         assert "untrusted" in system["content"] and "-3251" not in system["content"]
         assert user["role"] == "user" and "-3251" in user["content"]
-        preview = json.loads(user["content"].split("\nUntrusted field preview\n")[1])
-        assert preview["lines"] == ["-3.25"] and preview["match"] == {"Channel": "N_E"}
-        assert preview["path"] == TO and preview["operation"] == "convert x from mA to A"
+        assert "Untrusted field preview" not in user["content"]
+        assert {t["function"]["name"] for t in model.seen[0]["tools"]} == {"write_file", "show_tools"}
     if written:
         expected = b"-3.00" if choice == "edit" else b"-3.25"
         assert ev.memory.files[TO].strip() == expected
