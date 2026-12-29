@@ -14,7 +14,7 @@ from fractions import Fraction
 from pathlib import PurePosixPath
 
 from .checks import Check, State, result
-from .evidence import UNITS, Calculation, Deliverable, Quantity, stable, unit
+from .evidence import UNITS, Calculation, Deliverable, Quantity, exact_unit, stable, unit
 from .requirements import FILE, Contracts
 from .transfer import Transfer, after_read, fingerprint, scalar
 
@@ -44,13 +44,12 @@ SUFFIX = re.compile(
 def factors(label: str) -> tuple[Decimal, Decimal]:
     """Keep a quotient exact, including units such as km/h."""
     direct = label.translate(str.maketrans("²³⁴", "234"))
-    if direct in UNITS:
-        return UNITS[direct][0], Decimal(1)
-    if direct.count("/") == 1:
-        a, b = direct.split("/")
-        if a in UNITS and b in UNITS:
-            return UNITS[a][0], UNITS[b][0]
-    raise ValueError("no exact conversion ratio")
+    if direct not in UNITS and not (
+        direct.count("/") == 1 and all(part in UNITS for part in direct.split("/"))
+    ):
+        raise ValueError("no exact conversion ratio")
+    scale = exact_unit(direct)[0]
+    return Decimal(scale.numerator), Decimal(scale.denominator)
 
 
 def numeric(text: str) -> Decimal:

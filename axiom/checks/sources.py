@@ -11,11 +11,12 @@ import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import PurePosixPath
 from time import perf_counter
 from typing import Any
 
-from ..evidence import Quantity, Source, convert, number, stable, unit
+from ..evidence import Quantity, Source, decimal_view, describe, exact_convert, number, stable, unit
 from . import Check, State, compare
 
 ACTIVE = {"approved", "governing", "issued for construction", "current", "final", "ifc"}
@@ -46,6 +47,7 @@ class Decision:
     proven: tuple[str, ...]
     reason: str
     independent_count: int
+    exact: Fraction | None = None
 
 
 def guard_zip(raw: bytes) -> None:
@@ -630,17 +632,19 @@ def resolve(
     if len(current) < len(rows) and not all(r.source.status in ACTIVE for r in current):
         return unknown("no explicit governing issue")
     try:
-        values = {convert(r.value, r.unit, target) for r in current}
+        values = {exact_convert(r.value, r.unit, target) for r in current}
     except ValueError:
         return unknown("incompatible source unit")
     if len(values) != 1:
         return unknown("conflicting applicable readings")
+    exact = values.pop()
     return Decision(
         State.PASS,
-        values.pop(),
+        decimal_view(exact),
         tuple(r.source.id for r in current),
         "explicit issue precedence" if len(current) != len(rows) else "uncontested primary reading",
         len({r.source.lineage for r in current}),
+        exact,
     )
 
 
@@ -663,8 +667,8 @@ def verify_source(
     choice = resolve(readings, q.unit, q.frame, incomplete=incomplete)
     checked = (
         None
-        if choice.value is None or q.value is None
-        else abs(q.value - choice.value) <= (q.uncertainty or 0)
+        if choice.exact is None or q.value is None
+        else abs(Fraction(q.value) - choice.exact) <= (q.uncertainty or 0)
     )
     if q.revisions and checked is not None:
         issues = issue_ids(readings, choice.proven)
@@ -683,7 +687,7 @@ def verify_source(
         "source/" + q.id,
         checked,
         q.value,
-        choice.value,
+        describe(choice.exact) if choice.exact is not None else None,
         unit=q.unit,
         start=start,
         tolerance=str(q.uncertainty or 0),

@@ -14,8 +14,9 @@ from ..evidence import (
     Deliverable,
     Graph,
     Quantity,
-    convert,
-    evaluate,
+    describe,
+    evaluate_exact,
+    exact_convert,
     expression,
     key_name,
     number,
@@ -84,11 +85,15 @@ async def audit_claim(
             )
             if expected.state != State.PASS:
                 return unknown(expected.reason)
+            # The binding's dimensions and every active issue were checked
+            # above. Evaluate from the original printed value so a repeating
+            # unit ratio is never truncated before a later multiplication.
+            primary = next(r for r in readings if r.source.id == expected.proven[0])
             q = Quantity(
                 name,
-                expected.value,
-                field["unit"],
-                unit(field["unit"])[2],
+                primary.value,
+                primary.unit,
+                unit(primary.unit)[2],
                 frame=field.get("frame", frame),
                 kind="observed",
                 lineage=expected.proven,
@@ -100,7 +105,7 @@ async def audit_claim(
             evidence.extend(expected.proven)
         if set(names) != facts.keys():
             return unknown("operand list does not match calculation")
-        calculated = evaluate(formula, facts, unit_label)
+        calculated = evaluate_exact(formula, facts, unit_label)
         calc = graph.put(Calculation(stable("calc", formula), formula, names, 10, (), (key,)))
         for name in names:
             graph.link(calc, "derived-from", name)
@@ -109,7 +114,7 @@ async def audit_claim(
             return unknown("output reuses the same source lineage")
         if frame and actual.source.frame != frame:
             return unknown("output frame mismatch")
-        value = convert(actual.value, actual.unit, unit_label)
+        value = exact_convert(actual.value, actual.unit, unit_label)
         dest = graph.put(
             Deliverable(
                 key,
@@ -126,8 +131,8 @@ async def audit_claim(
             compare(
                 key,
                 abs(value - calculated) <= number(tolerance),
-                value,
-                calculated,
+                describe(value),
+                describe(calculated),
                 evidence=tuple(evidence),
                 tolerance=str(tolerance),
                 **meta,

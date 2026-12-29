@@ -24,7 +24,7 @@ from .checks.ramps import bind_ramps
 from .checks.relations import ASSUMPTION, BeamResult, rectangle, simple_supports
 from .checks.sources import ACTIVE, SUBJECTS, TITLE_FIELDS, issue_ids, read_series, resolve, subject
 from .checks.steady import bind_steady
-from .evidence import Deliverable, Graph, convert, expression, key_name, stable, unit
+from .evidence import Deliverable, Graph, exact_convert, expression, key_name, stable, unit
 from .io import sha
 from .render import display
 from .requirements import EXAMPLE, FILE, Contracts, destination, extract_paths, prohibited
@@ -665,7 +665,7 @@ def discrepancy(c, blocks):
     if len({r.source.path for r in rows}) != 2 or len({r.source.frame for r in rows}) != 1:
         return None
     a, b = rows
-    if convert(a.value, a.unit, b.unit) == b.value or resolve(rows, a.unit).value is not None:
+    if exact_convert(a.value, a.unit, b.unit) == b.value or resolve(rows, a.unit).value is not None:
         return None
     ids = tuple(v for k, v in entity if k in ENTITY)
     sources = tuple(r.source.id for r in rows)

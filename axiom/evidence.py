@@ -12,7 +12,7 @@ import json
 import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, Inexact, InvalidOperation
 from fractions import Fraction
 from typing import Literal
 
@@ -240,6 +240,20 @@ _units(
     {"N": "1", "kN": "1000", "MN": "1e6", "lbf": "4.4482216152605", "kip": "4448.2216152605"},
 )
 _units((0, 1, -2, 0, 0), "N/m", {"N/m": "1", "kN/m": "1000", "N/mm": "1000"})
+
+# Compute the two nonterminating catalogue entries without changing the
+# importing task's precision flags or depending on its rounding context.
+_RATIOS = {
+    "psi": Fraction(UNITS["lbf"][0]) / Fraction(UNITS["in"][0]) ** 2,
+    "m3/h": Fraction(1, 3600),
+}
+
+
+def _catalogue(label: str) -> str:
+    r = _RATIOS[label]
+    return str(Context(prec=28).divide(Decimal(r.numerator), Decimal(r.denominator)))
+
+
 _units(
     (-1, 1, -2, 0, 0),
     "Pa",
@@ -251,7 +265,7 @@ _units(
         "N/m2": "1",
         "kN/m2": "1000",
         "N/mm2": "1e6",
-        "psi": str(UNITS["lbf"][0] / UNITS["in"][0] ** 2),
+        "psi": _catalogue("psi"),
     },
 )
 _units(
@@ -268,7 +282,7 @@ _units(
     {"ohm/m": "1", "Ω/m": "1", "ohm/km": ".001", "Ω/km": ".001", "mΩ/m": ".001"},
 )
 _units((1, 0, -1, 0, 0), "m/s", {"m/s": "1", "mm/s": ".001"})
-_units((3, 0, -1, 0, 0), "m3/s", {"m3/s": "1", "L/s": ".001", "m3/h": str(Decimal(1) / 3600)})
+_units((3, 0, -1, 0, 0), "m3/s", {"m3/s": "1", "L/s": ".001", "m3/h": _catalogue("m3/h")})
 _units((0, 1, -1, 0, 0), "kg/s", {"kg/s": "1", "g/s": ".001"})
 _units((-3, 1, 0, 0, 0), "kg/m3", {"kg/m3": "1"})
 _units((2, 0, -2, 0, -1), "J/kg/K", {"J/kg/K": "1", "kJ/kg/K": "1000"})
@@ -284,14 +298,10 @@ CANONICAL = {dim: canonical for _, dim, canonical in UNITS.values()}
 
 def _exact_scale(key: str) -> Fraction:
     # The decimal catalogue necessarily approximates repeating quotients.
-    if key == "m3/h":
-        return Fraction(1, 3600)
-    if key == "psi":
-        return Fraction(UNITS["lbf"][0]) / Fraction(UNITS["in"][0]) ** 2
-    return Fraction(UNITS[key][0])
+    return _RATIOS[key] if key in _RATIOS else Fraction(UNITS[key][0])
 
 
-def _compound(key: str, *, exact=False):
+def _compound(key: str) -> tuple[Fraction, Dimension, str]:
     """Explicit products, powers and one ratio of known dimensional units.
 
     A grouped denominator removes ambiguity in labels such as W/(m*K).
@@ -306,7 +316,7 @@ def _compound(key: str, *, exact=False):
             raise ValueError("group a product in the denominator")
         if not denominator or "/" in denominator:
             raise ValueError("invalid unit ratio")
-    scale = Fraction(1) if exact else Decimal(1)
+    scale = Fraction(1)
     dimension = list(ZERO)
     groups = [(numerator, 1)]
     if slash:
@@ -322,12 +332,10 @@ def _compound(key: str, *, exact=False):
                 if not raised:
                     raise ValueError(f"unsupported unit {term!r}")
                 term, power = raised[1], int(raised[2])
-            factor, exponents, _ = UNITS[term]
-            if exact:
-                factor = _exact_scale(term)
+            exponents = UNITS[term][1]
             if exponents == ZERO and not (sign == 1 and numerator == "1" and slash):
                 raise ValueError("unexpected dimensionless factor")
-            scale *= factor ** (power * sign)
+            scale *= _exact_scale(term) ** (power * sign)
             for i, exponent in enumerate(exponents):
                 dimension[i] += sign * power * exponent
     dim = tuple(dimension)
@@ -356,7 +364,8 @@ def unit(label: str) -> tuple[Decimal, Dimension, str]:
     key = _unit_key(label)
     if key in UNITS:
         return UNITS[key]
-    return _compound(key)
+    scale, dim, canonical = _compound(key)
+    return decimal_view(scale), dim, canonical
 
 
 def exact_unit(label: str) -> tuple[Fraction, Dimension, str]:
@@ -364,7 +373,7 @@ def exact_unit(label: str) -> tuple[Fraction, Dimension, str]:
     key = _unit_key(label)
     if key in UNITS:
         return _exact_scale(key), UNITS[key][1], UNITS[key][2]
-    return _compound(key, exact=True)
+    return _compound(key)
 
 
 def number(value: object) -> Decimal:
@@ -380,12 +389,35 @@ def number(value: object) -> Decimal:
     return d
 
 
-def convert(value: object, original: str, target: str) -> Decimal:
-    scale, dim, _ = unit(original)
-    other, wanted, _ = unit(target)
+def exact_convert(value: object, original: str, target: str) -> Fraction:
+    """Compare primary readings before any decimal rendering or tolerance."""
+    scale, dim, _ = exact_unit(original)
+    other, wanted, _ = exact_unit(target)
     if dim != wanted:
         raise ValueError("incompatible dimensions")
-    return number(value) * scale / other
+    return Fraction(number(value)) * scale / other
+
+
+def decimal_view(value: Fraction) -> Decimal:
+    """Retain terminating readings up to the input precision.
+
+    Preserve the ordinary 28-digit display for recurring quotients. Neither
+    evidence resolution nor a zero-tolerance check relies on that display.
+    """
+    n, d = Decimal(value.numerator), Decimal(value.denominator)
+    ctx = Context(prec=100)
+    v = ctx.divide(n, d)
+    return Context(prec=28).divide(n, d) if ctx.flags[Inexact] else v
+
+
+def describe(value: Fraction) -> Decimal | Fraction:
+    """Never display two unequal claims as if they were identical."""
+    v = decimal_view(value)
+    return v if v == value else value
+
+
+def convert(value: object, original: str, target: str) -> Decimal:
+    return decimal_view(exact_convert(value, original, target))
 
 
 def expression(text: str) -> tuple[ast.AST, tuple[str, ...]]:
@@ -417,25 +449,36 @@ def expression(text: str) -> tuple[ast.AST, tuple[str, ...]]:
     return node, tuple(sorted({n.id for n in nodes if isinstance(n, ast.Name)}))
 
 
-def evaluate(text: str, facts: dict[str, Quantity], target: str) -> Decimal:
-    """Arithmetical expressions with unit checking. No Python eval or calls."""
+def _bounded(v: Fraction) -> Fraction:
+    # Enforce the original magnitude range. In addition, nested powers of
+    # values close to 1 must not create arbitrarily large integers.
+    n, d = abs(v.numerator), v.denominator
+    if n.bit_length() > 4096 or d.bit_length() > 4096:
+        raise ValueError("excessive arithmetic precision")
+    if n and (n * 10**90 < d or n >= 10**91 * d):
+        raise ValueError("non-finite or extreme number")
+    return v
+
+
+def evaluate_exact(text: str, facts: dict[str, Quantity], target: str) -> Fraction:
+    """Dimension-checked arithmetic. Retain the residual until the final test."""
     tree, names = expression(text)
     if any(k not in facts or facts[k].value is None for k in names):
         raise ValueError("unknown operand")
     if len({facts[k].frame for k in names if facts[k].frame}) > 1:
         raise ValueError("different coordinate frames")
 
-    def visit(n: ast.AST) -> tuple[Decimal, Dimension]:
+    def visit(n: ast.AST) -> tuple[Fraction, Dimension]:
         match n:
             case ast.Name(id=k):
                 q = facts[k]
-                scale, dim, _ = unit(q.unit)
-                return number(q.value) * scale, dim
+                scale, dim, _ = exact_unit(q.unit)
+                return Fraction(number(q.value)) * scale, dim
             case ast.Constant(value=v) if type(v) in (int, float):
                 # Python converts floating literals to binary before building
                 # the AST. Read the authored decimal spelling for arithmetic.
                 literal = ast.get_source_segment(text, n) if isinstance(v, float) else v
-                return number(literal), ZERO
+                return Fraction(number(literal)), ZERO
             case ast.UnaryOp(operand=a, op=op):
                 x, dx = visit(a)
                 return (-x if isinstance(op, ast.USub) else x), dx
@@ -445,25 +488,29 @@ def evaluate(text: str, facts: dict[str, Quantity], target: str) -> Decimal:
                 if isinstance(op, (ast.Add, ast.Sub)):
                     if dx != dy:
                         raise ValueError("addition needs matching dimensions")
-                    return number(x + y if isinstance(op, ast.Add) else x - y), dx
+                    return _bounded(x + y if isinstance(op, ast.Add) else x - y), dx
                 if isinstance(op, ast.Pow):
                     if dy != ZERO or y != int(y) or abs(y) > 4 or (not x and y <= 0):
                         raise ValueError("invalid power")
-                    return number(x ** int(y)), tuple(t * int(y) for t in dx)
+                    return _bounded(x ** int(y)), tuple(t * int(y) for t in dx)
                 div = isinstance(op, ast.Div)
                 if div and not y:
                     raise ValueError("zero denominator")
-                return number(x / y if div else x * y), tuple(
+                return _bounded(x / y if div else x * y), tuple(
                     t - u if div else t + u for t, u in zip(dx, dy, strict=True)
                 )
             case _:
                 raise ValueError("unsupported term")
 
     result, dim = visit(tree)
-    scale, wanted, _ = unit(target)
+    scale, wanted, _ = exact_unit(target)
     if dim != wanted:
         raise ValueError("result dimensions do not match requested unit")
-    return number(result / scale)
+    return _bounded(result / scale)
+
+
+def evaluate(text: str, facts: dict[str, Quantity], target: str) -> Decimal:
+    return number(decimal_view(evaluate_exact(text, facts, target)))
 
 
 def key_name(name: str) -> str:

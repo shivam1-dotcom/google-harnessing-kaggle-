@@ -25,6 +25,7 @@ from .evidence import (
     Quantity,
     convert,
     evaluate,
+    exact_convert,
     expression,
     key_name,
     number,
@@ -378,7 +379,7 @@ class Project:
                     if other.source.supersedes and source.revision == other.source.supersedes:
                         self.graph.link(other.source.id, "supersedes", source.id)
                     try:
-                        diff = convert(reading.value, reading.unit, other.unit) != other.value
+                        diff = exact_convert(reading.value, reading.unit, other.unit) != other.value
                     except ValueError:
                         diff = True
                     if diff:
