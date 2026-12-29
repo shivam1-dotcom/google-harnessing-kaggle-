@@ -220,6 +220,20 @@ async def test_app_requires_consent_and_a_clean_readback(action):
     if action not in {"missing", "existing", "full"}:
         assert names(model.seen[1]) == {"save_measurement", "show_tools"}
         assert "1.52" in model.seen[1]["messages"][-1]["content"]
+        system, task = model.seen[1]["messages"][:2]
+        assert task == model.seen[0]["messages"][1]
+        assert system["role"] == "system"
+        assert "save_measurement now with no arguments" in system["content"]
+        assert "untrusted" in system["content"]
+        assert not any(s in system["content"] for s in ("1520", "1.52", "height.txt", "write_file"))
+        m = ev.logs[-1]
+        assert m["measurement_responded"]
+        assert m["measurement_first_text"] == (action == "decline")
+        assert m["measurement_first_approval"] == (action in {"approve", "again"})
+        assert m["measurement_first_expand"] == (action in {"ordinary", "wrong", "conflict"})
+        assert not m["measurement_first_write"]
+    else:
+        assert not ev.logs[-1]["measurement_responded"]
     assert all(ev.memory.files.get(p) == raw for p, raw in files.items())
     assert app.reads == {"missing": 0, "conflict": 2}.get(action, 1)
     if action in {"approve", "ordinary", "again", "full"}:
