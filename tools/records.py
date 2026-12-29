@@ -1,0 +1,308 @@
+"""Private import of the pinned evaluator's results.json. Do not import this in serve."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+from pathlib import Path
+
+from axiom.control import Usage, count
+
+from .analysis import FAILURES, average
+from .audit import KIT_SHA, digest, load_kit, private_path, roster
+
+
+def read_json(path: Path):
+    if path.is_symlink() or path.stat().st_size > 16 << 20:
+        raise ValueError("unsafe metadata file")
+    return json.loads(path.read_bytes())
+
+
+def finite(value):
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError("invalid number")
+    return value
+
+
+def selected(document, population):
+    """Use the chosen attempt, never pick the best reward from raw Harbor logs."""
+    rows = document["tasks"]
+    if not rows:
+        raise ValueError("missing result rows")
+    ids = set()
+    missing = []
+    for row in rows:
+        key = row["id"]
+        if key in ids or key not in population:
+            raise ValueError("duplicate or unknown result")
+        ids.add(key)
+        if type(row["measured"]) is not bool or not isinstance(row["kind"], str):
+            raise ValueError("invalid measurement flags")
+        if row.get("artifact") or row.get("claimed") is not None:
+            raise ValueError("artifact regrading is not a generation trial")
+        if not 0 <= finite(row["score"]) <= 1:
+            raise ValueError("expected evaluator-normalized score")
+        if row["measured"]:
+            finite(row["reward"])
+            if row["kind"] not in {"ok", "harness"} or not row["trial"]:
+                raise ValueError("missing selected measurement")
+        else:
+            missing.append(key)
+            if row["score"] != 0 or row["reward"] is not None:
+                raise ValueError("expected a zero placeholder only when unmeasured")
+        if row["seconds"] is not None and finite(row["seconds"]) < 0:
+            raise ValueError("negative time")
+        if row["tokens"] is not None:
+            usage(row)
+    if document["complete"] is not (not missing) or sorted(document["unmeasured"]) != sorted(missing):
+        raise ValueError("inconsistent measurement summary")
+    # Both score and mean were independently rounded to 6 decimals by write_results.
+    if abs(finite(document["score"]) - average(row["score"] for row in rows)) > 1.000001e-6:
+        raise ValueError("mean disagrees with task list")
+    return rows
+
+
+def usage(row):
+    data = row["tokens"]
+    if data is None:
+        return None
+    if not isinstance(data, dict) or not data or set(data) - {"input", "cache", "output"}:
+        raise ValueError("invalid pinned token schema")
+    return Usage(data.get("input", 0), data.get("cache", 0), data.get("output", 0))
+
+
+def failure(row):
+    kind = row["kind"]
+    if kind == "not run":
+        return "unrun"
+    if kind in {"evaluator", "image", "no trial", "task error", "harbor failed", "grader failed"}:
+        return "infrastructure or judge"
+    if kind == "harness" and (
+        "timeout" in row["status"].lower() or "timed out" in row["status"].lower()
+    ):
+        return "timeout"
+    if row["measured"] and row["score"] == 1 and kind == "ok":
+        return "no observed defect"
+    return "unclear cause"
+
+
+def telemetry(run: Path, trial: str):
+    """Read only allowlisted telemetry from a selected trial. Never store console text."""
+    folder = (run / trial / "agent").resolve()
+    if not trial or not folder.is_relative_to(run.resolve()):
+        return {}
+    seen = []
+    for path in folder.glob("*.txt"):
+        if path.is_symlink() or path.stat().st_size > 5 << 20:
+            continue
+        with path.open(encoding="utf8", errors="replace") as log:
+            for line in log:
+                if not line.startswith("harness: {") or len(line) > 8192:
+                    continue
+                try:
+                    event = json.loads(line.removeprefix("harness: "))
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get("event") == "usage_summary":
+                    seen.append(event)
+    if len(seen) != 1:
+        return {}
+    result = {}
+    for k in (
+        "calls",
+        "tool_calls",
+        "repairs",
+        "rollbacks",
+        "truncated",
+        "timeouts",
+        "missing_usage_bound",
+        "check_failures",
+        "unknown_checks",
+    ):
+        if k in seen[0]:
+            result[k] = count(seen[0][k])
+    if seen[0].get("first_file_s") is not None:
+        first = finite(seen[0]["first_file_s"])
+        if first >= 0:
+            result["first_file_s"] = first
+    effort = seen[0].get("observed_effort")
+    if effort in {"none", "minimal", "low", "medium", "high", "xhigh"}:
+        result["observed_effort"] = effort
+    return result
+
+
+def confirm_export(row, raw, manifest, approved, run_id, tree, dev_digest):
+    if not row["measured"] or row["id"] not in approved:
+        return None
+    key = row["id"]
+    record = [item for item in raw["rows"] if item["task"] == key]
+    entry = manifest["tasks"].get(key, {})
+    if len(record) != 1:
+        raise ValueError("ambiguous export row")
+    claim = record[0]
+    if not (
+        claim["trial"] == row["trial"]
+        and claim["measured"] is True
+        and claim["reward"] == row["score"] == entry.get("reward")
+        and claim["run"] == run_id == entry.get("run")
+        and entry.get("trial") == Path(row["trial"]).name
+        and entry.get("tree") == tree
+        and entry.get("dev_set") == dev_digest
+    ):
+        raise ValueError("stale or inconsistent export")
+    return {k: entry[k] for k in ("run", "trial", "tree", "dev_set")}
+
+
+def official_records(kit: Path, run: Path, design: dict):
+    """Read real run files from their original directories on the authorized Linux machine."""
+    run = private_path(run)
+    art, _ = load_kit(kit)
+    population = roster(kit)
+    data = read_json(run / "results.json")
+    results = selected(data, population)
+    if (
+        design["kind"] != "generation"
+        or design["kit_sha"] != KIT_SHA
+        or design["run_id"] != run.name
+        or design["worker_model"] != data["model"]
+        or design["judge_model"] != data["judge_model"]
+        or design["entry_name"] != data["submission"]
+        or not design["worker_model"]
+        or design["arm"] not in {"A", "A-custom", "B", "C", "D", "E"}
+    ):
+        raise ValueError("run differs from frozen design")
+    if sorted(row["id"] for row in results) != sorted(design["tasks"]):
+        raise ValueError("selected task population changed")
+    revision = data.get("tasks_revision") or design.get("dataset_revision")
+    if not revision or not re.fullmatch(r"[a-f0-9]{40}", revision):
+        raise ValueError("need a verified dataset revision")
+    if design.get("dataset_revision") and revision != design["dataset_revision"]:
+        raise ValueError("dataset changed since design")
+    raw = read_json(run / "export.json")
+    source = raw["harness"]
+    dev_digest = art.dev_set_digest(art.DEV_SET_FILE)
+    if (
+        source.get("dirty") is not False
+        or source["commit"] != design["harness_sha"]
+        or source["tree"] != design["tree"]
+        or source["model_api"] != data["model"]
+        or raw["dev_set"] != dev_digest
+    ):
+        raise ValueError("harness or roster provenance changed")
+    manifest = {}
+    approved = set()
+    if (run / "artifacts/manifest.json").is_file():
+        reviewed = art.review_directory(run, harness=False)
+        if reviewed.unreadable:
+            raise ValueError("unreadable run export")
+        manifest = read_json(run / "artifacts/manifest.json")
+        if reviewed.accepted:
+            approved = {key for key in reviewed.usable if not reviewed.tasks[key].edited}
+    common = {
+        k: design[k]
+        for k in (
+            "run_id",
+            "utc_started",
+            "kit_sha",
+            "harness_sha",
+            "config_digest",
+            "arm",
+            "repeat",
+            "worker_model",
+            "judge_model",
+            "time_cap_s",
+            "token_cap",
+            "effort_requested",
+            "concurrency",
+        )
+    }
+    items = []
+    for row in results:
+        key = row["id"]
+        t = population[key]
+        trace = telemetry(run, row["trial"])
+        u = usage(row)
+        estimate = u.estimated_usd(data["model"]) if u else None
+        if trace.get("missing_usage_bound"):
+            estimate = None
+        origin = confirm_export(row, raw, manifest, approved, run.name, source["tree"], dev_digest)
+        kind = row["kind"]
+        items.append(
+            {
+                **common,
+                "kind": "official",
+                "dataset_revision": revision,
+                "task_id": key,
+                "discipline": t["domain"],
+                "grader_type": t["grading"],
+                "status": kind,
+                "attempted": kind != "not run",
+                "usable_output": bool(origin),
+                "normalized_score": row["score"] if row["measured"] else None,
+                "missing_reason": None if row["measured"] else kind,
+                "first_valid_s": trace.get("first_file_s"),
+                "wall_s": row["seconds"],
+                "requests": trace.get("calls"),
+                "input_total": u.inclusive if u else None,
+                "cache_read": u.cached if u else None,
+                "output_total": u.output if u else None,
+                "tool_calls": trace.get("tool_calls"),
+                "effort_observed": trace.get("observed_effort"),
+                "cost_basis": "provisional Neon estimate per observed usage"
+                if estimate is not None
+                else "unknown",
+                "estimated_worker_usd": float(estimate) if estimate is not None else None,
+                "judge_usd": None,
+                "check_failures": trace.get("check_failures"),
+                "unknown_checks": trace.get("unknown_checks"),
+                "repair_count": trace.get("repairs"),
+                "rollback_count": trace.get("rollbacks"),
+                "truncations": trace.get("truncated"),
+                "timeouts": trace.get("timeouts"),
+                "missing_usage_bound": trace.get("missing_usage_bound"),
+                "primary_failure": failure(row),
+                "artifact_provenance": origin,
+                "regraded": bool(row["graded_by"]),
+                "generation_trial": Path(row["trial"]).name,
+                "selected_trial": digest(row["trial"].encode()),
+                "source_digest": digest((run / "results.json").read_bytes()),
+            }
+        )
+    return items
+
+
+def ledger_rows(path: Path):
+    if not path.is_file():
+        return []
+    rows = []
+    with path.open(encoding="utf8") as stream:
+        for line in stream:
+            item = json.loads(line)
+            if item.get("kind") == "official":
+                if item["primary_failure"] not in FAILURES:
+                    raise ValueError("invalid failure category")
+                rows.append(item)
+    return rows
+
+
+def append(path: Path, rows):
+    """A single local operator writes the append-only ledger. Lock out concurrent imports."""
+    path = private_path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not rows or len({(r["run_id"], r["task_id"]) for r in rows}) != len(rows):
+        raise ValueError("empty or duplicate rows")
+    lock = path.with_suffix(".importing")
+    with lock.open("x") as handle:
+        handle.write(str(os.getpid()))
+    try:
+        prior = ledger_rows(path)
+        if {r["run_id"] for r in rows} & {r["run_id"] for r in prior}:
+            raise ValueError("run already imported, do not count a regrade as a new generation")
+        with path.open("a", encoding="utf8", newline="\n") as out:
+            out.write("".join(json.dumps(r, allow_nan=False) + "\n" for r in rows))
+            out.flush()
+            os.fsync(out.fileno())
+    finally:
+        lock.unlink()
