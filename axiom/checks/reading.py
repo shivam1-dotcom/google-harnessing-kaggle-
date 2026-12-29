@@ -11,7 +11,7 @@ import taskbridge
 
 from ..control import Action, Budget, Exhausted, Scheduler
 from ..io import MAX_PROJECT, TaskIO
-from .sources import ACTIVE, DRAFT, STALE, NoMatch, read_series
+from .sources import ACTIVE, DRAFT, INTERMEDIATE, STALE, NoMatch, read_series
 
 
 def primary_path(io: TaskIO, path: str, output: str = "") -> str:
@@ -137,7 +137,7 @@ class Reader:
                 continue
             finally:
                 self.schedule.observe(check, perf_counter() - start)
-            extra.extend(r for r in options if r.source.status not in STALE | DRAFT)
+            extra.extend(r for r in options if r.source.status not in (STALE - INTERMEDIATE) | DRAFT)
             if len(extra) + len(readings) > 64:
                 return readings, True
         # Reach a fixed point before choosing. A later file may link via a
@@ -147,7 +147,9 @@ class Reader:
             found = [
                 r
                 for r in extra
-                if r.source.supersedes in issued and r.source.revision and r.source.status in ACTIVE
+                if r.source.supersedes in issued
+                and r.source.revision
+                and r.source.status in ACTIVE | INTERMEDIATE
             ]
             if not found:
                 break
@@ -157,6 +159,7 @@ class Reader:
         # A disconnected record cannot replace a stale issue. It can still
         # contradict a live issue for the exact same entity. Let resolution
         # compare units, frames, revision metadata and values in that case.
+        extra = [r for r in extra if r.source.status not in STALE]
         if any(r.source.status not in STALE | DRAFT for r in readings):
             readings.extend(extra)
         elif extra:

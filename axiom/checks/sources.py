@@ -19,6 +19,7 @@ from . import Check, State, compare
 
 ACTIVE = {"approved", "governing", "issued for construction", "current", "final", "ifc"}
 STALE = {"superseded", "obsolete", "withdrawn", "void", "cancelled", "replaced"}
+INTERMEDIATE = {"superseded", "replaced"}
 DRAFT = {"draft", "preliminary", "unapproved", "for review"}
 MAX_BYTES = 10_000_000
 MAX_CELLS = 100_000
@@ -33,6 +34,8 @@ class Reading:
     source: Source
     value: Decimal
     unit: str
+    field: str
+    entity: tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True)
@@ -170,7 +173,7 @@ def read_primary(raw: bytes, location: dict[str, Any], *, cache: dict | None = N
     return found[0]
 
 
-def _measurement(digest, path, row, selector, method, raw_value, label) -> Reading:
+def _measurement(digest, path, row, selector, method, raw_value, label, field, match) -> Reading:
     unit(label)
     status = _metadata(row, "status").casefold()
     revision = _metadata(row, "revision")
@@ -190,7 +193,15 @@ def _measurement(digest, path, row, selector, method, raw_value, label) -> Readi
         supersedes,
         frame,
     )
-    return Reading(source, number(raw_value), label)
+    # A printed unit can change with the issue. The measured quantity and
+    # physical asset cannot. Keep identifiers case-sensitive, including zeros.
+    metric = field.strip().casefold()
+    if method != "labelled text":
+        metric = re.sub(r"\s*(?:\[[^\]]+\]|\([^()]+\))\s*$", "", metric).strip()
+    if not metric:
+        raise ValueError("missing measurement name")
+    entity = tuple(sorted((k.strip().casefold(), str(v).strip()) for k, v in match.items()))
+    return Reading(source, number(raw_value), label, metric, entity)
 
 
 def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = None) -> list[Reading]:
@@ -261,8 +272,18 @@ def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = No
             "frame",
             "lineage",
         }
-        if not isinstance(match, dict) or any(
-            not isinstance(k, str) or k.strip().casefold() in protected for k in match
+        if (
+            not isinstance(match, dict)
+            or any(
+                not isinstance(k, str)
+                or not k.strip()
+                or k.strip().casefold() in protected
+                or not isinstance(v, (str, int, float))
+                or isinstance(v, bool)
+                or not str(v).strip()
+                for k, v in match.items()
+            )
+            or len({k.strip().casefold() for k in match}) != len(match)
         ):
             raise ValueError("selector must identify the entity independently")
         hits = [
@@ -298,7 +319,9 @@ def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = No
             if not label:
                 raise ValueError("unit missing")
             address = selector + f" record {index + 1} {json.dumps(match, sort_keys=True)} {field}"
-            series.append(_measurement(digest, path, row, address, method, raw_value, label))
+            series.append(
+                _measurement(digest, path, row, address, method, raw_value, label, field, match)
+            )
         return series
     else:
         page = int(location.get("page", 1))
@@ -323,7 +346,9 @@ def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = No
             if values:
                 row[key] = values[0]
     return [
-        _measurement(hashlib.sha256(raw).hexdigest(), path, row, selector, method, raw_value, label)
+        _measurement(
+            hashlib.sha256(raw).hexdigest(), path, row, selector, method, raw_value, label, field, match
+        )
     ]
 
 
@@ -338,6 +363,8 @@ def resolve(
 
     if not rows or incomplete:
         return unknown("missing, unreadable or truncated evidence")
+    if len({(r.field, r.entity) for r in rows}) > 1:
+        return unknown("asset or measurement selector changed across evidence")
     if len({r.source.frame for r in rows if r.source.frame} | ({frame} if frame else set())) > 1:
         return unknown("coordinate frame conflict")
     if frame and any(not r.source.frame for r in rows):
@@ -351,14 +378,11 @@ def resolve(
         if s.revision and revisions.setdefault(s.revision, metadata) != metadata:
             return unknown("conflicting metadata for same revision")
     candidates = [r for r in rows if r.source.status not in STALE | DRAFT]
-    superseded = {
-        r.source.supersedes for r in candidates if r.source.supersedes and r.source.status in ACTIVE
-    }
-    if any(r.source.revision and r.source.revision == r.source.supersedes for r in candidates):
+    if any(r.source.revision and r.source.revision == r.source.supersedes for r in rows):
         return unknown("self-supersession")
     by_rev = {
         r.source.revision: r.source.supersedes
-        for r in candidates
+        for r in rows
         if r.source.revision and r.source.supersedes
     }
     for start in by_rev:
@@ -368,6 +392,18 @@ def resolve(
                 return unknown("circular revision references")
             seen.add(start)
             start = by_rev[start]
+    # Traverse only from explicitly live issues. A superseded intermediate
+    # can connect the chain. A draft, void or withdrawn issue cannot.
+    superseded = set()
+    for r in candidates:
+        if r.source.status not in ACTIVE:
+            continue
+        previous = r.source.supersedes
+        while previous and previous not in superseded:
+            superseded.add(previous)
+            if previous not in revisions or revisions[previous][0] not in ACTIVE | INTERMEDIATE:
+                break
+            previous = by_rev.get(previous)
     current = [r for r in candidates if r.source.revision not in superseded]
     if not current:
         return unknown("no applicable issue")
