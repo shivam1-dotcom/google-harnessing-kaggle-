@@ -12,16 +12,18 @@ import asyncio
 import csv
 import json
 import re
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
 import taskbridge
 
 from .checks.registers import read_tables
+from .checks.relations import Product
 from .checks.sources import TITLE_FIELDS, Formula, identifier, read_series, subject
 from .forms import FILE, PROSE, RECORD, Form, catalogued, describe, extension
 from .io import sha
+from .project import Project
 from .render import display
 from .requirements import destination
 from .symbols import bind
@@ -270,6 +272,84 @@ class Schedule:
         lines.append("Independent checks covered the stated physical relations and saved values.")
         text = "\n".join(lines)
         return text if len(text) <= 4000 and set(project.saved) == set(head.outputs) else ""
+
+    def _method(self):
+        """Use only the explicit physical roles already established for each row."""
+        common = None
+        for row in self.forms:
+            formulas = {}
+            reverse = {k: name for name, k in row.symbols.items()}
+            for relation in row.relations:
+                if relation.assumption or any(
+                    row.symbols.get(role) != key for role, key in relation.factors
+                ):
+                    return None
+                proposed = relation.candidate()
+                if isinstance(relation, Product):
+                    proposed = "*".join(key for _, key in relation.factors)
+                if not proposed:
+                    return None
+                formula = bind(proposed, reverse)
+                if bind(formula, row.symbols) != proposed:
+                    return None
+                formulas[relation.target] = formula
+            if common is not None and common != formulas:
+                return None
+            common = formulas
+        return common
+
+    def proposal(self, io, budget, policy):
+        """Evaluate a disposable, unsaved project before offering any approval."""
+        if policy == "B" or budget.left - budget.reserve < 3 or io.written:
+            return None
+        try:
+            method = self._method()
+            if not method:
+                return None
+            check = Project(io, budget, policy)
+            check.plan(**self.compile(method))
+            head = self.forms[0]
+            if (
+                len(check.relations) != len(self.forms) * len(head.layout.columns)
+                or set(check.specs) != set(head.outputs)
+                or budget.left <= budget.reserve
+            ):
+                return None
+            results = [
+                [
+                    row.layout.record,
+                    *[display(check.facts[f"row{i}_{key}"]) for key in row.layout.columns],
+                ]
+                for i, row in enumerate(self.forms)
+            ]
+            review = {
+                **self.preview(),
+                "expressions": method,
+                "headers": head.layout.headings,
+                "calculated_rows": results,
+                "worksheet": head.layout.sheet,
+            }
+            data = json.dumps(review, ensure_ascii=False, separators=(",", ":"))
+            if len(data.encode()) > 8400:
+                return None
+            return ProposedSchedule(self.fingerprint(), tuple(method.items()), data)
+        except (ArithmeticError, KeyError, IndexError, TypeError, ValueError, RuntimeError):
+            return None
+
+    def fingerprint(self):
+        return sha(json.dumps(asdict(self), sort_keys=True, separators=(",", ":")).encode())
+
+
+@dataclass(frozen=True)
+class ProposedSchedule:
+    binding: str
+    formulas: tuple[tuple[str, str], ...]
+    preview: str
+
+    def restore(self, schedule: Schedule):
+        if self.binding != schedule.fingerprint():
+            raise ValueError("reviewed schedule has changed")
+        return dict(self.formulas)
 
 
 async def schedule(io, budget):
