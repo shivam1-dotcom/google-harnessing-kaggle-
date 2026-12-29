@@ -186,9 +186,25 @@ class Project:
             if check.state != State.PASS:
                 raise RejectedMethod(check)
 
+    def contributing(self, relation):
+        """Replay only the target's transitive inputs, in original calculation order."""
+        if any(key in self.calcs for _, key in relation.factors):
+            # Let the independent check report an unbound physical reference.
+            return self.calcs
+        needed = {relation.target}
+        for key in reversed(self.calcs):
+            if key in needed:
+                needed.update(self.graph.nodes["calc/" + key].inputs)
+        return {k: v for k, v in self.calcs.items() if k in needed}
+
     def physical(self, *, probe=False):
         return [
-            relation.inspect(self.facts, self.calcs, self.graph.outputs(relation.target), probe=probe)
+            relation.inspect(
+                self.facts,
+                self.contributing(relation) if probe else self.calcs,
+                self.graph.outputs(relation.target),
+                probe=probe,
+            )
             for relation in self.relations
         ]
 
@@ -552,6 +568,8 @@ class Project:
                     self.calculate(key)
                     self.graph.confirm(key)
                     self.recomputed.append(key)
+            if any(c.state != State.PASS for c in self.physical(probe=True)):
+                raise Regression("method is unreliable at the corrected operating point")
             new = dict(self.saved)
             for path, spec in self.specs.items():
                 if path in affected or self.policy == "C":

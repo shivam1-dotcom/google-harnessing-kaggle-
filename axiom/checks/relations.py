@@ -1,6 +1,6 @@
 """Physical identities independent of the proposed arithmetic expression.
 
-Compare in canonical units, then perturb one observation at a time in memory.
+Compare in canonical units, then perturb single and joint observations in memory.
 This distinguishes repeated use of a coincident dimension from a legitimate
 dependency. The tests are necessary conditions under explicit assumptions,
 not proofs of the full method.
@@ -54,6 +54,27 @@ class PhysicalRelation(ABC):
         q = facts[self.target]
         return convert(q.value, q.unit, self.unit)
 
+    def challenges(self):
+        """Axial probes do not expose a missing mixed term in a product."""
+        for role, key in self.factors:
+            yield f"an independent change in {role}", ((key, Decimal("1.013")),)
+        if len(self.factors) >= 2:
+            # Distinct, bounded directions preserve sign, frame and dimension.
+            # Neither test changes a primary observation or an output file.
+            for alternating in (True, False):
+                yield (
+                    "a joint change in governing factors",
+                    tuple(
+                        (
+                            key,
+                            Decimal(1)
+                            + Decimal((-1) ** i * (11 + 2 * i) if alternating else -(17 + 3 * i))
+                            / 1000,
+                        )
+                        for i, (_, key) in enumerate(self.factors)
+                    ),
+                )
+
     def inspect(
         self, facts: dict[str, Quantity], calculations: dict, outputs: tuple[str, ...], *, probe=False
     ) -> Check:
@@ -64,25 +85,26 @@ class PhysicalRelation(ABC):
             if self.target not in calculations or any(k in calculations for k in evidence):
                 return result(self.key, State.UNKNOWN, "unbound relation", self.caption, **meta)
             first = (self.observe(facts), self.expected(facts))
-            comparisons = [first]
+            comparisons = [(*first, "")]
             if probe:
                 # Calculations have already been topologically ordered. Reuse the
                 # submitted program, never its previous intermediate answers.
-                for key in evidence:
+                for description, changes in self.challenges():
                     variant = dict(facts)
-                    q = variant[key]
-                    variant[key] = replace(q, value=number(q.value) * Decimal("1.013"))
+                    for key, factor in changes:
+                        q = variant[key]
+                        variant[key] = replace(q, value=number(q.value) * factor)
                     for target, spec in calculations.items():
                         value = evaluate(spec["expression"], variant, spec["unit"])
                         variant[target] = replace(variant[target], value=value)
                         if target == self.target:
                             break
-                    comparisons.append((self.observe(variant), self.expected(variant)))
-            for i, (seen, expected) in enumerate(comparisons):
+                    comparisons.append((self.observe(variant), self.expected(variant), description))
+            for seen, expected, challenge in comparisons:
                 tolerance = abs(expected) * Decimal("1e-12")
                 if abs(seen - expected) > tolerance:
-                    if i:
-                        meta["reason"] += ". Fails an independent change in " + self.factors[i - 1][0]
+                    if challenge:
+                        meta["reason"] += ". Fails " + challenge
                     return compare(self.key, False, seen, expected, tolerance=str(tolerance), **meta)
             return compare(
                 self.key, True, *first, tolerance=str(abs(first[1]) * Decimal("1e-12")), **meta
