@@ -20,6 +20,7 @@ from pathlib import PurePosixPath
 import taskbridge
 
 from .checks import State, result
+from .checks.relations import rectangle
 from .checks.sources import ACTIVE, TITLE_FIELDS, issue_ids, read_series, resolve
 from .evidence import Deliverable, Graph, convert, expression, key_name, stable, unit
 from .io import sha
@@ -250,6 +251,10 @@ class Form:
     def symbols(self):
         return symbols(self.catalog, self.layout.columns, self.layout.record, ENTITY, ATTRIBUTE)
 
+    @cached_property
+    def relations(self):
+        return rectangle(self.instructions, self.layout, self.catalog, self.symbols)
+
     def preview(self):
         """Lead with the variables so formulas stay linked to future readings."""
         data = {}
@@ -273,10 +278,13 @@ class Form:
                 "description": "Exact ID for this row as stated by the task.",
             }
         available = {name: self.catalog[k]["unit"] for name, k in self.symbols.items()}
+        constrained = {r.target: r for r in self.relations}
         for key, (name, label) in self.layout.columns.items():
             examples = choices(available, label)
             hint = ""
-            if examples:
+            if key in constrained:
+                hint = " Check " + constrained[key].reason + "."
+            elif examples:
                 hint = " Same dimensions: " + ", ".join(examples) + ". Check the method and factors."
             props[key] = {
                 "type": "string",
@@ -319,6 +327,8 @@ class Form:
             lines.append(name + " = " + cells[-1] + " " + label)
         if not used:
             raise ValueError("include a primary source variable")
+        for relation in self.relations:
+            used.update(k for _, k in relation.factors)
         for k in sorted(used):
             item = self.catalog[k]
             ids = {v for col, v in item["match"].items() if col.casefold() in ENTITY}
@@ -336,7 +346,10 @@ class Form:
                     record["sheet"] = self.layout.sheet
                 outputs.append(record)
         return dict(
-            inputs=[self.inputs[k] for k in sorted(used)], calculations=calculations, outputs=outputs
+            inputs=[self.inputs[k] for k in sorted(used)],
+            calculations=calculations,
+            outputs=outputs,
+            relations=self.relations,
         )
 
 

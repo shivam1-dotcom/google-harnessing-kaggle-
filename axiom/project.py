@@ -12,6 +12,7 @@ from . import render
 from .archive import names_unique
 from .checks import Check, State, compare, result
 from .checks.reading import Reader, primary_path
+from .checks.relations import Product
 from .checks.sources import Reading, issue_ids, verify_source
 from .control import Action, Budget, Scheduler, StopRule
 from .evidence import (
@@ -58,6 +59,7 @@ class Project:
     regenerated: list[str] = field(default_factory=list)
     changed: list[str] = field(default_factory=list)
     stop: StopRule = field(default_factory=StopRule)
+    relations: tuple[Product, ...] = ()
 
     def __post_init__(self):
         if self.policy not in {"B", "C", "D", "E"}:
@@ -66,12 +68,19 @@ class Project:
         self.tx = Transaction(self.io, self.budget)
 
     def plan(
-        self, inputs: list[dict], calculations: list[dict], outputs: list[dict], archive: str = ""
+        self,
+        inputs: list[dict],
+        calculations: list[dict],
+        outputs: list[dict],
+        archive: str = "",
+        *,
+        relations: tuple[Product, ...] = (),
     ) -> None:
         if not 0 < len(inputs) <= 100 or len(calculations) > 200 or not 0 < len(outputs) <= 32:
             raise ValueError("invalid project dimensions")
         if self.specs or self.facts:
             raise ValueError("new plans require a fresh project")
+        self.relations = relations if self.policy != "B" else ()
         # A proposed plan is speculative. Keep its paths local until the first
         # version survives promotion. Check every path against the same permissions.
         prospective = copy.deepcopy(self.io.contracts)
@@ -129,7 +138,8 @@ class Project:
                     int(spec.get("precision", 6)),
                     tuple(spec.get("assumptions", ())),
                     (key,),
-                    tuple([spec["check"]] if spec.get("check") else ()),
+                    tuple([spec["check"]] if spec.get("check") else ())
+                    + tuple(r.key for r in self.relations if r.target == key),
                 )
                 self.graph.put(calc)
                 for k in deps:
@@ -161,11 +171,23 @@ class Project:
             self.graph.link(d.id, "satisfies", req.id)
             for k in deps:
                 self.graph.link(k, "written-to", d.id)
+        for check in self.physical(probe=True):
+            if check.state != State.PASS:
+                raise ValueError(check.reason)
+
+    def physical(self, *, probe=False):
+        return [
+            relation.inspect(self.facts, self.calcs, self.graph.outputs(relation.target), probe=probe)
+            for relation in self.relations
+        ]
 
     def calculate(self, key: str) -> None:
         spec = self.calcs[key]
         label = spec["unit"]
-        value = evaluate(spec["expression"], self.facts, label)
+        try:
+            value = evaluate(spec["expression"], self.facts, label)
+        except ValueError as exc:
+            raise ValueError(f"{key} ({label}): {exc}") from exc
         deps = self.graph.nodes["calc/" + key].inputs
         frame = next((self.facts[k].frame for k in deps if self.facts[k].frame), "")
         q = Quantity(key, value, label, unit(label)[2], frame=frame, kind="inferred", lineage=deps)
@@ -173,7 +195,7 @@ class Project:
         self.facts[key] = q
 
     def validate(self, files: dict[str, bytes]) -> list[Check]:
-        checks = []
+        checks = self.physical()
         for path, spec in self.specs.items():
             checks.extend(render.verify(spec, files.get(path), self.facts))
         for key, spec in self.calcs.items():
