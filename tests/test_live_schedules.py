@@ -156,14 +156,31 @@ async def test_printed_input_unit_separate_from_internal_unit(unit, ok):
 
 
 @pytest.mark.asyncio
-async def test_disk_wire_requires_approval_and_includes_headers():
+@pytest.mark.parametrize("choice", ["manual", "unoffered", "decline", "unsupported"])
+async def test_editable_sheet_requires_an_explicit_method_on_disk_wire(choice):
+    attempts = {
+        "manual": [[call("fill_table", CORRECT, "method")], [call("finish_table", {}, "done")]],
+        "unoffered": [[call("approve_schedule", {}, "bad")]],
+        "decline": [[call("show_tools", {}, "abstain")]],
+        "unsupported": [[call("fill_table", {"power": "voltage*current*2"}, "wrong")]],
+    }[choice]
     async with (
-        Model([[call("approve_schedule", {}, "ok")], [call("finish_table", {}, "done")]]) as model,
+        Model([*attempts, "No more operations.", "Nothing else.", "End."]) as model,
         server(model, "E") as url,
     ):
         ev = Evaluator(sources(), PROMPT, model, real_storage=True)
         await ev.run(url)
-    assert "worksheet_headers" in model.seen[0]["messages"][1]["content"]
+    prompt = model.seen[0]["messages"][1]["content"]
+    assert "worksheet_headers" in prompt and "live_formulas" in prompt
+    assert "calculated_rows" not in prompt
+    assert {t["function"]["name"] for t in model.seen[0]["tools"]} == {"fill_table", "show_tools"}
+    metrics = next(r for r in ev.logs if "tool_calls" in r)
+    assert not metrics["schedule_offered"] and not metrics["schedule_accepted"]
+    assert all(ev.memory.files[k] == v for k, v in sources().items())
+    if choice != "manual":
+        assert not ev.memory.promoted
+        return
+    assert metrics["confirmed_relations"] == 3 and len(ev.memory.promoted) == 3
     assert ev.memory.files["/app/values.csv"] == EXPECTED
     b = load_workbook(BytesIO(ev.memory.files[DEST]))
     assert b.active["C3"].data_type == "f" and "B3" in b.active["C3"].value

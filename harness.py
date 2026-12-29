@@ -1573,9 +1573,14 @@ class Worker:
                 system = FORM_SYSTEM
                 if isinstance(self.form, Schedule):
                     system = SCHEDULE_SYSTEM
-                    proposal = await asyncio.to_thread(
-                        self.form.proposal, self.io, self.budget, self.policy
-                    )
+                    # For editable sheets the worker supplies the equations
+                    # explicitly. Keep the same compiler, source rechecks,
+                    # formula verification and option to use the full catalog.
+                    proposal = None
+                    if self.form.columns is None:
+                        proposal = await asyncio.to_thread(
+                            self.form.proposal, self.io, self.budget, self.policy
+                        )
                     if (
                         proposal is not None
                         and self.gateway.clean(proposal.preview) == proposal.preview
