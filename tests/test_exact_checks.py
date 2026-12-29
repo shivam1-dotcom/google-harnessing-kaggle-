@@ -109,3 +109,52 @@ def test_distinct_coordinate_frame_is_required(axis, name):
 def test_rational_checks_keep_the_input_bounds(column):
     r = check("mass_balance", {"test": [0, 0, 11, 8, column]})
     assert any(c.state == State.UNKNOWN for c in r)
+
+
+def test_scale_reuse_is_local_to_one_audit_and_never_reuses_an_observation(monkeypatch):
+    from axiom.checks import engineering
+
+    prior = engineering._scale
+    requests = []
+
+    def record(*key):
+        requests.append(key)
+        return prior(*key)
+
+    monkeypatch.setattr(engineering, "_scale", record)
+    rows = {str(i): [i, i, 10 + i, i, 10] for i in range(40)}
+    assert all(c.state == State.PASS for c in check("mass_balance", rows))
+    assert len(requests) == 5
+    rows["39"][-1] = 11
+    checks = check("mass_balance", rows)
+    assert len(requests) == 10
+    assert [c.key.rsplit("/", 2)[1] for c in checks if c.state == State.FAIL] == ["39"]
+
+
+def test_companion_scale_must_still_be_read_for_each_record():
+    head = b"id,t [s],sample [s],a,a_unit,b [kg/s],net [kg/s]\n"
+    first = b"x,1,1,1000,g/s,0.25,0.75\n"
+    second = b"y,2,2,1,kg/s,0.75,0.25\n"
+    columns = {
+        "time": "t [s]",
+        "sample_time": "sample [s]",
+        "inflow": "a",
+        "outflow": "b [kg/s]",
+        "storage_rate": "net [kg/s]",
+    }
+
+    def read(line):
+        return invariant(
+            head + first + line,
+            "apply.csv",
+            "mass_balance",
+            columns,
+            applicable=True,
+            id_column="id",
+            expected_ids=["x", "y"],
+        )
+
+    assert all(c.state == State.PASS for c in read(second))
+    assert read(second.replace(b"kg/s", b"g/s"))[-1].state == State.FAIL
+    for bad in (b"", b"0", b"mm/s", b"nan"):
+        assert read(second.replace(b"kg/s", bad))[-1].state == State.UNKNOWN

@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import re
 from fractions import Fraction
+from functools import lru_cache
 from time import perf_counter
 
 from ..evidence import exact_unit, number, unit
@@ -81,32 +82,46 @@ EXPLANATIONS = {
 }
 
 
-def label(row: dict, column: str, *, scalar: bool = False) -> str:
-    """Require printed units in the header (or an adjacent explicit unit column)."""
+def printed_unit(row: dict, column: str) -> str:
+    value = row.get(column + "_unit")
+    return "" if value is None else str(value).strip()
+
+
+def _label(column: str, printed: str, scalar: bool) -> str:
     matches = re.findall(r"\[([^\]]+)\]|\(([^()]+)\)", column)
     caption = next((a or b for a, b in reversed(matches)), None)
     for a, b in matches[:-1]:
         try:
-            prior = unit(a or b)
+            prior = exact_unit(a or b)
         except ValueError:
             continue
-        if prior != unit(caption):
+        if prior != exact_unit(caption):
             raise ValueError("ambiguously scaled column")
-    printed = str(row.get(column + "_unit") or "").strip()
-    if printed and caption and unit(printed) != unit(caption):
+    if printed and caption and exact_unit(printed) != exact_unit(caption):
         raise ValueError("unit labels disagree")
     if not printed and not caption and not scalar:
         raise ValueError("missing dimensional label")
     return printed or caption or "1"
 
 
-def measure(row: dict, column: str, target: str) -> Fraction:
-    measured = label(row, column, scalar=target == "1")
+def label(row: dict, column: str, *, scalar: bool = False) -> str:
+    """Require printed units in the header (or an adjacent explicit unit column)."""
+    return _label(column, printed_unit(row, column), scalar)
+
+
+def _scale(column: str, printed: str, target: str) -> Fraction:
+    measured = _label(column, printed, target == "1")
     scale, dim, _ = exact_unit(measured)
     wanted, required, _ = exact_unit(target)
     if dim != required:
         raise ValueError("incompatible dimensions")
-    return Fraction(number(row[column])) * scale / wanted
+    return scale / wanted
+
+
+def measure(row: dict, column: str, target: str, *, scale_for=_scale) -> Fraction:
+    ratio = scale_for(column, printed_unit(row, column), target)
+    value = Fraction(number(row[column]))
+    return value if ratio == 1 else value * ratio
 
 
 def invariant(
@@ -204,7 +219,13 @@ def invariant(
             required = dict(zip(keys, axes, strict=True))
         # Derive exact ratios from the supplied decimal lexemes. Neither measuring
         # a small difference nor comparing a hard limit may round a reading.
-        data = [{k: measure(r, columns[k], u) for k, u in required.items()} for r in records]
+        # Only repeated unit metadata can be reused. Include the row's own
+        # companion unit in the key and discard the cache with this one audit.
+        scale_for = lru_cache(maxsize=128)(_scale)
+        data = [
+            {k: measure(r, columns[k], u, scale_for=scale_for) for k, u in required.items()}
+            for r in records
+        ]
 
         def test(name, ok, obs, exp, unit="", allowed=0):
             outcomes.append(
