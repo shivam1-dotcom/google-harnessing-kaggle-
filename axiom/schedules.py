@@ -21,6 +21,7 @@ import taskbridge
 from .checks.registers import read_tables
 from .checks.relations import Product
 from .checks.sources import TITLE_FIELDS, Formula, identifier, read_series, subject
+from .columns import Columns, separate
 from .forms import FILE, PROSE, RECORD, Form, catalogued, describe, extension
 from .io import sha
 from .project import Project
@@ -109,7 +110,7 @@ def collect(path, raw, identity):
     return list(addresses), locators
 
 
-def assemble_schedule(c, layout, origin, blocks):
+def assemble_schedule(c, layout, origin, blocks, headings=()):
     target = subject(layout.headings[0])
     order, locators = collect(origin, blocks[origin], target)
     if len(order) < 2 or len(order) * len(layout.columns) > 200:
@@ -174,7 +175,10 @@ def assemble_schedule(c, layout, origin, blocks):
         if not next(iter(issues)) and re.search(r"\b(?:issues?|revisions?)\b", c.instruction, re.I):
             return None
         forms.append(form)
-    result = Schedule(tuple(forms), versions)
+    columns = Columns.resolve(forms[0], headings)
+    if columns and len(forms) * len(layout.columns) > 128:
+        return None
+    result = Schedule(tuple(forms), versions, columns)
     if len(json.dumps(result.preview())) > 6400:
         return None
     return result
@@ -184,6 +188,7 @@ def assemble_schedule(c, layout, origin, blocks):
 class Schedule:
     forms: tuple[Form, ...]
     versions: dict[str, str]
+    columns: Columns | None = None
 
     @property
     def schema(self):
@@ -196,7 +201,7 @@ class Schedule:
 
     def preview(self):
         head = self.forms[0]
-        return dict(
+        view = dict(
             id_field=head.layout.headings[0],
             symbols={n: head.catalog[key]["unit"] for n, key in head.symbols.items()},
             rows=[
@@ -211,6 +216,10 @@ class Schedule:
             deliverables=head.outputs,
             sources=list(self.versions),
         )
+        if self.columns:
+            view["worksheet_headers"] = self.columns.headers
+            view["live_formulas"] = [key for key, label in self.columns.entries if not label]
+        return view
 
     def replacement(self, args, failed):
         # An amendment across several records needs the worker to resubmit
@@ -223,6 +232,7 @@ class Schedule:
             raise ValueError("provide one expression for each requested result column")
         inputs, calculations, relations, lines, common = [], [], [], [], []
         table = [head.layout.headings]
+        active = [list(self.columns.headers)] if self.columns else []
         for i, form in enumerate(self.forms):
             program, used = form.program(args)
             if used != form.inputs.keys():
@@ -244,13 +254,15 @@ class Schedule:
                 common.append(tuple(form.catalog))
                 lines.append("Revision = {{" + first + ":revision}}")
             table.append(cells)
+            if self.columns:
+                active.append(self.columns.row(form, names))
         outputs = []
         for path in head.outputs:
             ext = extension(path)
             if ext in {".txt", ".md"}:
                 outputs.append(dict(path=path, text="\n".join(lines) + "\n", common_issues=common))
             elif ext == ".xlsx":
-                outputs.append(dict(path=path, rows=table, sheet=head.layout.sheet))
+                outputs.append(dict(path=path, rows=active or table, sheet=head.layout.sheet))
             else:
                 outputs.append(dict(path=path, rows=table))
         return dict(
@@ -355,8 +367,9 @@ class ProposedSchedule:
 async def schedule(io, budget):
     """Preflight only explicitly requested schedules. The ordinary tools remain available."""
     try:
-        layout = describe(io.contracts, schedule=True)
-        if not layout or not (origin := ordered_file(io.contracts, layout)):
+        scope, headings = separate(io.contracts)
+        layout = describe(scope, schedule=True)
+        if not layout or not (origin := ordered_file(scope, layout)):
             return None
         if any(len(k) > 39 for k in layout.columns):
             return None
@@ -371,7 +384,9 @@ async def schedule(io, budget):
             if not raw or len(raw) > 1_000_000:
                 return None
             blocks[path] = raw
-        prepared = await asyncio.to_thread(assemble_schedule, io.contracts, layout, origin, blocks)
+        # "Each row" in a sheet directive does not add a physical factor.
+        # Bind the verified layout separately from the engineering scope.
+        prepared = await asyncio.to_thread(assemble_schedule, scope, layout, origin, blocks, headings)
         return prepared if budget.left > budget.reserve else None
     except (
         ValueError,

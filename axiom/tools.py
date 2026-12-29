@@ -15,6 +15,7 @@ STATIC = "No formulas in spreadsheet cells."
 LIVE = (
     "For live XLSX formulas put each input once in a numeric {{input}} cell and "
     "use {{result:formula}} as a whole cell for each calculated quantity. "
+    "For a different input unit use e.g. {{length:as(mm)}} in the input cell. "
     "Use distinct keys for different rows. No raw Excel formulas. "
     "The tool converts units, verifies arithmetic and stores numeric caches."
 )

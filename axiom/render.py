@@ -14,9 +14,11 @@ from .archive import pack, unpack
 from .checks import State, result
 from .checks.files import TABLE, inspect_file
 from .checks.sources import Formula
-from .evidence import Quantity, number
+from .evidence import Quantity, convert, number
 
-TOKEN = re.compile(r"\{\{([A-Za-z][A-Za-z0-9_]*)(?::(unit|revision|formula|(?:fixed)?[0-9]))?\}\}")
+TOKEN = re.compile(
+    r"\{\{([A-Za-z][A-Za-z0-9_]*)(?::(unit|revision|formula|as\([^(){}\r\n]{1,96}\)|(?:fixed)?[0-9]))?\}\}"
+)
 
 
 def citations(spec: dict) -> set[str]:
@@ -74,6 +76,10 @@ def material(spec: dict, facts: dict[str, Quantity]):
             fmt = m[2] or ""
             if fmt == "formula":
                 raise ValueError("use {{result:formula}} as a whole linked XLSX cell")
+            if fmt.startswith("as("):
+                if ext != ".xlsx" or not TOKEN.fullmatch(value):
+                    raise ValueError("use a converted variable as a whole numeric XLSX cell")
+                return format(convert(q.value, q.unit, fmt[3:-1]), "f")
             if fmt == "unit":
                 return q.unit
             if fmt == "revision":

@@ -106,15 +106,21 @@ def bind(spec, facts, calcs, token):
                         refs = positions.get(name)
                         if not refs and name in calcs:
                             return method(name, depth + 1)
-                        if (
-                            not refs
-                            or len(refs) != 1
-                            or refs[0][1] != ("formula" if name in calcs else None)
-                        ):
+                        if not refs or len(refs) != 1:
                             raise ValueError(
                                 f"show one exact numeric input or linked result for {name}"
                             )
-                        return scaled(refs[0][0], scale_of(name), "*")
+                        at, fmt = refs[0]
+                        if name not in calcs and fmt and fmt.startswith("as("):
+                            scale, dim, _ = unit(fmt[3:-1])
+                            if dim != unit(facts[name].unit)[1]:
+                                raise ValueError("worksheet input has an incompatible unit")
+                            return scaled(at, scale, "*")
+                        if fmt != ("formula" if name in calcs else None):
+                            raise ValueError(
+                                f"show one exact numeric input or linked result for {name}"
+                            )
+                        return scaled(at, scale_of(name), "*")
                     case ast.Constant(value=v) if type(v) in (int, float):
                         return str(
                             number(ast.get_source_segment(source, node) if isinstance(v, float) else v)
