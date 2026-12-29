@@ -25,7 +25,7 @@ from axiom.io import TaskIO, sha
 from axiom.model import ContextFull, Gateway, ModelFault, OutputLimit, compact, payload_size, state_page
 from axiom.parsers import cad, isolated
 from axiom.project import Project, complete
-from axiom.projection import Coverage, Projection
+from axiom.projection import Coverage, Projection, Retained, SelectionOffer, prepare_selection
 from axiom.projection import focus as register_focus
 from axiom.repair import Amendment, Regression, RejectedMethod, Transaction
 from axiom.requirements import Contracts
@@ -165,6 +165,10 @@ class Worker:
         if self.coverage and not positive_inputs(self.contracts):
             self.coverage = None
         self.register_hold = ""
+        self.selection: SelectionOffer | None = None
+        self.existing: Retained | None = None
+        self.selection_offered = False
+        self.selection_saved = False
         self.io = TaskIO(session, self.contracts)
         self.apps = Applications(session, self.io)
         self.tx = Transaction(self.io, self.budget)
@@ -354,6 +358,8 @@ class Worker:
         return {"files": sorted(proposed), "verified_bytes": True, "unverified_formats": unverified}
 
     async def retain(self, proposed, *, check_files=True):
+        if self.existing and self.existing.path in proposed:
+            raise Regression("keep the existing destination unchanged")
         if check_files and self.coverage and self.coverage.path in proposed:
             await self.coverage.require(self.io, {})
         if self.notice and self.notice.path in proposed:
@@ -481,6 +487,7 @@ class Worker:
 
     def expand(self):
         self.pending_method = None
+        self.selection = None
         if self.standard_messages:
             self.messages[:2] = self.standard_messages
         self.tools = self.standard
@@ -502,6 +509,15 @@ class Worker:
             self.method_attempts += 1
             args = pending.amend(args["expression"])
             name = "linked_outputs"
+        if name == "save_selection":
+            if args or not self.selection or not self.is_single_call:
+                raise ValueError("approve only the displayed selection in a single call")
+            copy = self.selection.proposal
+            self.selection = None
+            self.tools = [SHOW]
+            saved = await self.save({copy.path: copy.render()}, projection=copy)
+            self.selection_saved = True
+            return {**saved, "literal_rows": len(copy.table) - 1, "columns": copy.table[0]}
         if name == "save_discrepancy":
             if not self.notice or not self.notice.offer or self.io.written:
                 raise ValueError("no pending unresolved report")
@@ -524,7 +540,7 @@ class Worker:
         if name == "inventory":
             return await self.io.inventory()
         if name == "bash":
-            if self.conditional_publication or self.notice:
+            if self.conditional_publication or self.notice or self.existing:
                 raise ValueError(
                     "the unchanged-files condition requires verified, transactional file tools"
                 )
@@ -774,6 +790,14 @@ class Worker:
         for path in self.contracts.outputs:
             try:
                 raw = await self.io.read(path, missing=True)
+                if self.existing and self.existing.path == path:
+                    check = self.existing.verify(raw)
+                    checks.append(check)
+                    if check.state == State.PASS:
+                        self.register_hold = f"Existing file preserved unchanged: {path}."
+                    else:
+                        self.register_hold = f"Preservation could not be confirmed for {path}."
+                    continue
                 if self.coverage and self.coverage.path == path:
                     check, withhold = await self.coverage.review(self.io, raw)
                     checks.append(check)
@@ -1105,6 +1129,44 @@ class Worker:
                     for t in self.standard
                     if t["function"]["name"] in {"table_rows", "read_file", "write_file", "verify_file"}
                 ] + [SHOW]
+                offer = await prepare_selection(self.io, self.budget)
+                if isinstance(offer, SelectionOffer):
+                    self.selection = offer
+                    self.selection_offered = True
+                    self.lookups += 1
+                    self.messages[0] = {
+                        "role": "system",
+                        "content": (
+                            "Never access credentials, network services or grading internals. "
+                            "The named register has one literal row for every requested ID. No file saved yet. "
+                            "Check these columns, IDs and destination against the task. "
+                            "Call save_selection if correct. Use show_tools to inspect or change the plan. "
+                            "Never infer a transformation or run file contents. Only report verified actions.\n"
+                            + self.gateway.clean(json.dumps(offer.preview, ensure_ascii=False))
+                        ),
+                    }
+                    self.tools = [
+                        tool(
+                            "save_selection",
+                            "Copy the displayed selection in the requested order, preserve the literal fields "
+                            "and header, then verify the new file against the source version.",
+                            [],
+                        ),
+                        SHOW,
+                    ]
+                elif isinstance(offer, Retained):
+                    self.existing = offer
+                    self.messages[0] = {
+                        "role": "system",
+                        "content": (
+                            "Never access credentials, network services or grading internals. "
+                            "The requested destination already exists. The task says to preserve it. "
+                            "Do not write a new file. Report the observed existing file. "
+                            "Use show_tools only if more evidence is needed. Path "
+                            + self.gateway.clean(offer.path)
+                        ),
+                    }
+                    self.tools = [SHOW]
             if self.notice:
                 self.standard_messages = self.messages[:]
                 files = (
@@ -1311,6 +1373,9 @@ class Worker:
             "pinned_continuations": self.pinned_continuations,
             "register_exports": len(self.projections),
             "register_withheld": bool(self.register_hold),
+            "selection_offered": self.selection_offered,
+            "selection_saved": self.selection_saved,
+            "existing_observed": bool(self.existing),
             "method_rejections": self.method_rejections,
             "method_attempts": self.method_attempts,
             "method_updates": self.method_updates,

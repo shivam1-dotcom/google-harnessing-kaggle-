@@ -16,7 +16,7 @@ from .checks import Check, State, compare, result
 from .checks.files import select_rows
 from .checks.sources import ACTIVE, MAX_BYTES
 from .evidence import Deliverable, Graph, Source, stable
-from .io import sha
+from .io import TaskIO, sha
 from .requirements import Contracts
 
 DELIMITERS = {".csv": ",", ".tsv": "\t"}
@@ -344,3 +344,168 @@ class Projection:
             evidence=self.graph.nodes[self.node].dependencies,
             reason="Check the original register again if the version has changed.",
         )
+
+
+FIELDS = re.compile(
+    r"\b(?i:columns|fields)(?:[ \t]*[:=][ \t]*|[ \t]+)"
+    r"(?P<names>[\w-]+(?:[ \t]*,[ \t]*[\w-]+){1,79})"
+    r"(?:[ \t]+(?i:in (?:this|that|the given|the listed) order))?[ \t]*(?:[.!?\n]|$)"
+)
+KEEP = re.compile(
+    r"\b(?:if|when) (?:the )?(?:destination|target|output(?: file)?) (?:already )?exists,? "
+    r"(?:do not|never|don't) (?:replace|overwrite|change|modify) (?:it|the (?:file|destination|target))\b",
+    re.I,
+)
+VERBATIM = re.compile(
+    r"\b(?:literal (?:text|spelling|values?|strings?|cells?)|verbatim|"
+    r"(?:copy|transfer|reproduce) (?:the |all )?(?:printed |selected )?(?:cells?|values?|text) exactly)\b",
+    re.I,
+)
+QUALIFIER = re.compile(
+    r"\b(?:if|unless|before|after|until|only when|only if|when|except|without|instead|never|"
+    r"do not|don't|cannot|must not|should not|avoid|ignore|skip|omit|excluding|exclude|"
+    r"optional\w*|sample|example|reverse\w*|partial\w*|latest|earliest|previous|"
+    r"filter\w*|combine\w*|merge\w*|map\w*|translate\w*|group by|deduplicat\w*|"
+    r"unique only|derive\w*|change\w*|reformat\w*|trim\w*|anonymi\w*|mask\w*|"
+    r"uppercase|lowercase|percent\w*|scale\w*|subtotal\w*|add\w*|remove\w*|"
+    r"only(?!\s+(?:the\s+)?(?:columns|fields)\b)|meeting|greater|less than|nonzero|where|matching|threshold\w*|"
+    r"first|last|top|bottom|maximum|minimum|highest|lowest|limit|subset|between|"
+    r"delimiter|semicolon|preamble|header (?:on )?(?:line|row)|no (?:file|output|copy))\b",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class RegisterRequest:
+    """Exact selection from explicit instructions, with no inferred transforms."""
+
+    source: str
+    target: str
+    field: str
+    ids: tuple[str, ...]
+    columns: tuple[str, ...]
+    sheet: str = ""
+    keep: bool = False
+
+    @classmethod
+    def bind(cls, c: Contracts):
+        text = c.instruction
+        if len(text) > 8000 or c.conditions or not focus(c) or not VERBATIM.search(text):
+            return None
+        source = next(iter(c.sources))
+        dest = next(iter(c.outputs))
+        if PurePosixPath(dest).suffix.lower() not in DELIMITERS:
+            return None
+        try:
+            ref = PurePosixPath(source).relative_to(c.workdir).as_posix()
+        except ValueError:
+            return None
+        # Prefetch only a simple affirmative source sentence. Do not collect
+        # evidence from a negated example or from a file merely mentioned.
+        opened = re.match(
+            r"\s*(?i:(?:please\s+)?(?:read|use|open|consult))\s+(?:"
+            + re.escape(ref)
+            + "|"
+            + re.escape(source)
+            + r")(?:(?i: (?:on )?(?:sheet|worksheet|tab) (?:named )?)(?P<sheet>[\w-]{1,31}))?"
+            r"[ \t]*(?:\.(?=\s)|\n)",
+            text,
+        )
+        if not opened or (PurePosixPath(source).suffix.lower() == ".xlsx") != bool(opened["sheet"]):
+            return None
+        ids = list(ID_LIST.finditer(text))
+        columns = list(FIELDS.finditer(text))
+        if len(ids) != 1 or len(columns) != 1 or len(list(KEEP.finditer(text))) > 1:
+            return None
+        remaining = KEEP.sub("", text)
+        if QUALIFIER.search(remaining) or TRANSFORM.search(text):
+            return None
+        if not re.search(r"\b(?:copy|extract|look up|select|find|retrieve|transfer)\b", text, re.I):
+            return None
+        # A second, differently worded list is ambiguous even if it did
+        # not fit the grammar of the first one.
+        if (
+            len(re.findall(r"\bIDs\b", text, re.I)) != 1
+            or len(re.findall(r"\b(?:columns|fields)\b", text, re.I)) != 1
+        ):
+            return None
+        keys = tuple(t.strip() for t in ids[0]["values"].split(","))
+        fields = tuple(t.strip() for t in columns[0]["names"].split(","))
+        if (
+            len(set(keys)) != len(keys)
+            or len(set(fields)) != len(fields)
+            or max(map(len, keys + fields)) > 80
+            or ids[0]["field"] not in fields
+            or sum(map(len, keys + fields)) > 1200
+        ):
+            return None
+        return cls(
+            source, dest, ids[0]["field"], keys, fields, opened["sheet"] or "", bool(KEEP.search(text))
+        )
+
+
+@dataclass(frozen=True)
+class Retained:
+    path: str
+    version: str
+
+    def verify(self, data: bytes | None) -> Check:
+        observed = sha(data)
+        return result(
+            "preserved/" + self.path,
+            State.PASS if observed == self.version else State.FAIL if observed else State.UNKNOWN,
+            observed or "unavailable",
+            self.version,
+            evidence=(self.path,),
+            outputs=(self.path,),
+            reason="The user requires this existing file to remain unchanged.",
+        )
+
+
+@dataclass(frozen=True)
+class SelectionOffer:
+    request: RegisterRequest
+    proposal: Projection
+
+    @property
+    def preview(self):
+        # No source cell contents in the controller instructions.
+        return dict(
+            source=self.request.source,
+            sheet=self.request.sheet,
+            matching_field=self.request.field,
+            requested_ids=self.request.ids,
+            columns=self.request.columns,
+            destination=self.request.target,
+            unique_records=len(self.proposal.table) - 1,
+        )
+
+
+async def prepare_selection(io: TaskIO, budget) -> SelectionOffer | Retained | None:
+    query = RegisterRequest.bind(io.contracts)
+    if not query or budget.left - budget.reserve < 5:
+        return None
+    try:
+        async with asyncio.timeout(min(10.0, budget.left - budget.reserve)):
+            prior = await io.read(query.target, missing=True)
+            if prior is not None:
+                return Retained(query.target, sha(prior)) if query.keep else None
+            raw = await io.read(query.source)
+            rows = await asyncio.to_thread(
+                select_rows,
+                raw,
+                query.source,
+                id_field=query.field,
+                ids=list(query.ids),
+                columns=list(query.columns),
+                sheet=query.sheet,
+                literal=True,
+            )
+            proposal = Projection.bind(
+                io.contracts, rows, query.target, list(query.columns), list(query.ids)
+            )
+            return SelectionOffer(query, proposal)
+    except (ValueError, KeyError, TypeError, ImportError, OSError, taskbridge.TaskError):
+        # Unsupported formats, unavailable or ambiguous rows and malformed
+        # requests stay on the ordinary review path. Never infer an approval.
+        return None
