@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 from .checks import Check, State
 from .control import Budget, Exhausted
-from .io import MAX_PROJECT, TaskIO, sha
+from .io import MAX_PROJECT, TaskIO, batches, sha
 
 
 def prefer(before: list[Check], after: list[Check], *, improved: bool = False) -> bool:
@@ -89,9 +89,10 @@ class Transaction:
         if self.budget.left < min(2, self.budget.seconds * 0.1):
             raise Exhausted("insufficient commit margin")
         prefix = self.io.scratch + "/" + secrets.token_hex(8)
-        records = []
-        staged = {}
-        for n, path in enumerate(changed):
+        order = {path: n for n, path in enumerate(changed)}
+
+        async def prepare(path):
+            n = order[path]
             if (
                 self.io.contracts.permit(path, scratch=self.io.scratch, explicit_update=explicit_update)
                 != path
@@ -102,12 +103,16 @@ class Transaction:
                 raise Regression("stale snapshot or conflicting writer")
             newpath = f"{prefix}.{n}.next"
             oldpath = f"{prefix}.{n}.prev" if old is not None else None
-            staged[path] = await self.io.stage(newpath, proposed[path])
+            data = await self.io.stage(newpath, proposed[path])
             # The helper copies and checks every backup locally, against
             # these snapshot digests, before touching the first destination.
-            records.append(
-                dict(path=path, new=newpath, old=oldpath, before=sha(old), after=sha(proposed[path]))
+            return data, dict(
+                path=path, new=newpath, old=oldpath, before=sha(old), after=sha(proposed[path])
             )
+
+        prepared = await batches(changed, prepare)
+        staged = {k: pair[0] for k, pair in prepared.items()}
+        records = [pair[1] for pair in prepared.values()]
         if not validate({**proposed, **staged}):
             raise Regression("candidate rejected after staging")
         payload = {
@@ -125,7 +130,7 @@ class Transaction:
         try:
             await self.io.action(payload)
             acknowledged = True
-            actual = {path: await self.io.read(path) for path in proposed}
+            actual = await self.io.read_set(proposed)
             if actual != proposed or not validate(actual):
                 raise Regression("final verification failed")
         except (Exception, asyncio.CancelledError) as original:

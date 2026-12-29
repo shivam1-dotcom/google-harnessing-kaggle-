@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
 import re
 import secrets
 import shlex
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 import taskbridge
@@ -36,6 +38,26 @@ def safe_command(command: str) -> str:
 
 def sha(raw: bytes | None) -> str | None:
     return hashlib.sha256(raw).hexdigest() if raw is not None else None
+
+
+async def batches[T](paths: Iterable[str], action: Callable[[str], Awaitable[T]]) -> dict[str, T]:
+    """Run independent file operations four at a time. Join every task before returning."""
+    names = tuple(paths)
+    if len(names) != len(set(names)):
+        raise ValueError("duplicate path in batch")
+    results = {}
+    for i in range(0, len(names), 4):
+        window = names[i : i + 4]
+        tasks = [asyncio.create_task(action(path)) for path in window]
+        try:
+            values = await asyncio.gather(*tasks)
+        except BaseException:
+            for job in tasks:
+                job.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        results.update(zip(window, values, strict=True))
+    return results
 
 
 def checks_exec(reply: dict) -> str:
@@ -90,6 +112,19 @@ class TaskIO:
         if len(raw) > MAX_READ or len(raw) != reply.get("size"):
             raise taskbridge.TaskError("incorrect or excessive file size")
         return raw
+
+    async def read_set(self, paths: Iterable[str], *, missing: bool = False) -> dict[str, bytes | None]:
+        used = 0
+
+        async def capture(path: str):
+            nonlocal used
+            value = await self.read(path, missing=missing)
+            used += len(value or b"")
+            if used > MAX_PROJECT:
+                raise ValueError("read set exceeds project budget")
+            return value
+
+        return await batches(paths, capture)
 
     async def stage(self, path: str, raw: bytes) -> bytes:
         if self.path(path) != path or not path.startswith(self.scratch + "/") or len(raw) > MAX_READ:

@@ -212,12 +212,10 @@ class Project:
         return checks
 
     async def first_save(self, guard=None) -> None:
-        before = {}
-        for path in self.specs:
-            old = await self.io.read(path, missing=True)
+        before = await self.io.read_set(self.specs, missing=True)
+        for path, old in before.items():
             if old is not None or path in self.io.written:
                 raise Regression("initial output already exists. Preserve original")
-            before[path] = old
         proposed = {}
         for p, spec in self.specs.items():
             proposed[p] = await asyncio.to_thread(render.render, spec, self.facts)
@@ -392,7 +390,7 @@ class Project:
         return fork
 
     async def _audit(self, proposals=None, guard=None) -> None:
-        actual = {p: await self.io.read(p, missing=True) for p in self.specs}
+        actual = await self.io.read_set(self.specs, missing=True)
         saved_checks = self.validate(actual)
         if self.policy == "B" and not proposals:
             self.initial = self.checks = saved_checks
