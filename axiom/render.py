@@ -14,7 +14,14 @@ from .checks import State, result
 from .checks.files import TABLE, inspect_file
 from .evidence import Quantity, number
 
-TOKEN = re.compile(r"\{\{([A-Za-z][A-Za-z0-9_]*)(?::(unit|(?:fixed)?[0-9]))?\}\}")
+TOKEN = re.compile(r"\{\{([A-Za-z][A-Za-z0-9_]*)(?::(unit|revision|(?:fixed)?[0-9]))?\}\}")
+
+
+def citations(spec: dict) -> set[str]:
+    if "members" in spec:
+        return {key for child in spec["members"] for key in citations(child)}
+    fields = TOKEN.findall(json.dumps([spec.get("rows"), spec.get("text")]))
+    return {key for key, fmt in fields if fmt == "revision"}
 
 
 def dependencies(spec: dict) -> tuple[str, ...]:
@@ -52,13 +59,17 @@ def material(spec: dict, facts: dict[str, Quantity]):
             fmt = m[2] or ""
             if fmt == "unit":
                 return q.unit
+            if fmt == "revision":
+                if not q.revisions:
+                    raise ValueError("no verified revision for this input")
+                return ", ".join(q.revisions)
             return display(q, int(fmt[-1]) if fmt else None, fixed=fmt.startswith("fixed"))
 
         text = TOKEN.sub(sub, value)
         if "{{" in text or "}}" in text:
             if ext != ".json":
                 raise ValueError("unresolved template field")
-        if ext == ".xlsx" and TOKEN.fullmatch(value) and ":unit" not in value:
+        if ext == ".xlsx" and TOKEN.fullmatch(value) and not value.endswith((":unit}}", ":revision}}")):
             return float(number(text))
         return text
 

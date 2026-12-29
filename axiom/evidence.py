@@ -64,6 +64,7 @@ class Quantity:
     lineage: tuple[str, ...] = ()
     alternatives: tuple[str, ...] = ()
     kind: Kind = "unknown"
+    revisions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

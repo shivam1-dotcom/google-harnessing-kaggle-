@@ -490,6 +490,18 @@ def resolve(
     )
 
 
+def issue_ids(readings: list[Reading], proof: tuple[str, ...]) -> tuple[str, ...]:
+    """A printed citation must represent every governing issue, without introducing markup."""
+    selected = {r.source.id: r.source.revision for r in readings if r.source.id in proof}
+    if (
+        not selected
+        or selected.keys() != set(proof)
+        or not all(re.fullmatch(r"[\w][\w./ -]{0,63}", rev) for rev in selected.values())
+    ):
+        return ()
+    return tuple(sorted(set(selected.values())))
+
+
 def verify_source(
     q: Quantity, readings: list[Reading], outputs: tuple[str, ...], *, incomplete: bool = False
 ) -> tuple[Check, Decision]:
@@ -500,6 +512,19 @@ def verify_source(
         if choice.value is None or q.value is None
         else abs(q.value - choice.value) <= (q.uncertainty or 0)
     )
+    if q.revisions and checked is not None:
+        issues = issue_ids(readings, choice.proven)
+        if not issues or issues != q.revisions:
+            return compare(
+                "source/" + q.id,
+                False if issues else None,
+                q.revisions,
+                issues,
+                start=start,
+                evidence=choice.proven,
+                outputs=outputs,
+                reason="governing revision changed" if issues else "incomplete citation evidence",
+            ), choice
     return compare(
         "source/" + q.id,
         checked,

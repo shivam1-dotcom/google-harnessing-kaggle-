@@ -12,7 +12,7 @@ from . import render
 from .archive import names_unique
 from .checks import Check, State, compare, result
 from .checks.reading import Reader, primary_path
-from .checks.sources import Reading, verify_source
+from .checks.sources import Reading, issue_ids, verify_source
 from .control import Action, Budget, Scheduler, StopRule
 from .evidence import (
     Calculation,
@@ -211,11 +211,38 @@ class Project:
             )
         return checks
 
-    async def first_save(self, guard=None) -> None:
+    async def bind_citations(self, versions: dict[str, str]) -> None:
+        """Do not let a draft invent a revision or cite a fact it contradicts."""
+        keys = {name for spec in self.specs.values() for name in render.citations(spec)}
+        if not keys:
+            return
+        reader = Reader(self.io, self.budget, self.schedule)
+        for key in sorted(keys):
+            if not self.readings.get(key):
+                raise ValueError("cite a primary input with a printed issue")
+            q = self.facts[key]
+            outputs = self.graph.outputs(key)
+            rows, partial = await reader.gather(self.readings[key], outputs)
+            check, choice = verify_source(q, rows, outputs, incomplete=partial)
+            revisions = issue_ids(rows, choice.proven)
+            if check.state != State.PASS or not revisions:
+                raise ValueError(
+                    "citation requires an exact, governing primary reading with a revision"
+                )
+            self.facts[key] = replace(q, revisions=revisions)
+            self.graph.put(self.facts[key])
+        for path, data in reader.blocks.items():
+            version = sha(data)
+            if versions.setdefault(path, version) != version:
+                raise Regression("evidence changed before citation")
+
+    async def first_save(self, guard=None, *, dependencies=None) -> None:
+        versions = dict(dependencies or {})
         before = await self.io.read_set(self.specs, missing=True)
         for path, old in before.items():
             if old is not None or path in self.io.written:
                 raise Regression("initial output already exists. Preserve original")
+        await self.bind_citations(versions)
         proposed = {}
         for p, spec in self.specs.items():
             proposed[p] = await asyncio.to_thread(render.render, spec, self.facts)
@@ -223,7 +250,9 @@ class Project:
                 raise ValueError("project exceeds memory budget")
         if guard:
             await guard(proposed)
-        self.saved = await self.tx.replace(proposed, before, lambda f: complete(self.validate(f)))
+        self.saved = await self.tx.replace(
+            proposed, before, lambda f: complete(self.validate(f)), dependencies=versions
+        )
         self.io.contracts.sources.update(
             loc["path"] for group in self.readings.values() for loc in group
         )
@@ -455,10 +484,19 @@ class Project:
             affected = set()
             for name in cause:
                 choice = decisions[name]
-                affected.update(self.graph.outputs(name))
+                original = self.facts[name]
+                if choice.value == original.value and original.revisions:
+                    affected.update(
+                        p for p, spec in self.specs.items() if name in render.citations(spec)
+                    )
+                else:
+                    affected.update(self.graph.outputs(name))
                 q = replace(
-                    self.facts[name],
+                    original,
                     value=choice.value,
+                    revisions=issue_ids(self.evidence[name], choice.proven)
+                    if original.revisions
+                    else (),
                     kind="observed",
                     lineage=choice.proven,
                     alternatives=tuple(
