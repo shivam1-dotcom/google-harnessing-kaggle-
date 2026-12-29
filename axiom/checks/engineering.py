@@ -6,16 +6,19 @@ are taken from the rows. Nothing here certifies a standard or a safe design.
 
 from __future__ import annotations
 
+import csv
 import re
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from time import perf_counter
 
 from ..evidence import convert, number, unit
 from . import Check, State, compare, result
-from .sources import rows_from, table_records
+from .accumulation import SIGNALS, segment
+from .sources import Formula, rows_from, table_records
 from .statics import reduce_loads
 
 METHODS = {
+    "linear_accumulation": {"x": "coordinate", "rate": "per x", "total": "accumulated"},
     "vertical_equilibrium": {"x": "m", "force": "N"},
     "two_support_actions": {
         "a": "m",
@@ -68,6 +71,7 @@ METHODS = {
     },
 }
 EXPLANATIONS = {
+    "linear_accumulation": "Signed piecewise linear rate over strictly increasing x. Checks total changes only. Print units. Supply frame for spatial x. Use expected_ids in sequence.",
     "two_support_actions": "Per case supports a < b, reactions left/right. One linear load from start to end, point force at x=at, external couple. Use signed upward forces and CCW moments, zeros for absent loads. Require common frame.",
     "vertical_equilibrium": "signed vertical forces at x positions, including support reactions. Use resultants at centroids for distributed loads. No other applied moments.",
     "rectangular_clearance": "axis-aligned rectangular site and object in the same project frame, uniform setback.",
@@ -77,17 +81,27 @@ EXPLANATIONS = {
 }
 
 
-def measure(row: dict, column: str, target: str) -> Decimal:
+def label(row: dict, column: str, *, scalar: bool = False) -> str:
     """Require printed units in the header (or an adjacent explicit unit column)."""
-    value = row[column]
     matches = re.findall(r"\[([^\]]+)\]|\(([^()]+)\)", column)
     caption = next((a or b for a, b in reversed(matches)), None)
+    for a, b in matches[:-1]:
+        try:
+            prior = unit(a or b)
+        except ValueError:
+            continue
+        if prior != unit(caption):
+            raise ValueError("ambiguously scaled column")
     printed = str(row.get(column + "_unit") or "").strip()
     if printed and caption and unit(printed) != unit(caption):
         raise ValueError("unit labels disagree")
-    if not printed and not caption and target != "1":
+    if not printed and not caption and not scalar:
         raise ValueError("missing dimensional label")
-    return convert(value, printed or caption or "1", target)
+    return printed or caption or "1"
+
+
+def measure(row: dict, column: str, target: str) -> Decimal:
+    return convert(row[column], label(row, column, scalar=target == "1"), target)
 
 
 def invariant(
@@ -123,16 +137,33 @@ def invariant(
         if not 0 <= tol <= Decimal(".01"):
             raise ValueError("tolerance must be a fraction <= 0.01")
         required = METHODS[method]
-        if set(required) - columns.keys() or len({columns[k] for k in required}) != len(required):
+        if (
+            set(required) - columns.keys()
+            or len({columns[k] for k in required}) != len(required)
+            or id_column in columns.values()
+        ):
             return unknown("missing or aliased columns")
         records = table_records(rows_from(raw, path, sheet))
+        if any(
+            isinstance(r.get(id_column), Formula) or str(r.get(id_column, "")).lstrip().startswith("=")
+            for r in records
+        ):
+            return unknown("a calculated ID needs independent evaluation")
         ids = [str(r.get(id_column) if r.get(id_column) is not None else "").strip() for r in records]
         if not records or len(records) > 10000:
             return unknown("empty or excessive rows")
         if (
             not all(ids)
             or len(ids) != len(set(ids))
-            or (expected_ids is not None and set(ids) != set(map(str, expected_ids)))
+            or (
+                expected_ids is not None
+                and (
+                    not isinstance(expected_ids, list)
+                    or len(expected_ids) != len(ids)
+                    or set(ids) != set(map(str, expected_ids))
+                    or (method == "linear_accumulation" and ids != list(map(str, expected_ids)))
+                )
+            )
         ):
             return [result(prefix + "/coverage", State.FAIL, ids, expected_ids or "unique IDs", **base)]
         outcomes.append(
@@ -150,7 +181,24 @@ def invariant(
             return unknown("assert a common project frame")
         if frame and (not frame_column or any(r.get(frame_column) != frame for r in records)):
             return unknown("mixed or unidentified frames")
-        data = [{k: measure(r, columns[k], u) for k, u in required.items()} for r in records]
+        if method == "linear_accumulation":
+            if len(records) < 2:
+                return unknown("need two or more samples")
+            keys = ("x", "rate", "total")
+            axes = tuple(unit(label(records[0], columns[k]))[2] for k in keys)
+            if axes not in SIGNALS:
+                return unknown("unsupported coordinate, rate and total dimensions")
+            if axes[0] != "s" and (
+                not frame or not frame_column or frame_column in {*columns.values(), id_column}
+            ):
+                return unknown("specify a common spatial reference frame")
+            required = dict(zip(keys, axes, strict=True))
+        with localcontext() as ctx:
+            # Preserve the least significant digits of a cumulative counter even
+            # when a small interval is observed on top of a large initial datum.
+            if method == "linear_accumulation":
+                ctx.prec = max(ctx.prec, 340)
+            data = [{k: measure(r, columns[k], u) for k, u in required.items()} for r in records]
 
         def test(name, ok, obs, exp, unit="", allowed=0):
             outcomes.append(
@@ -161,6 +209,29 @@ def invariant(
             bound = tol * (max(abs(a), abs(b), Decimal("1e-9")) if scale is None else scale)
             test(name, abs(a - b) <= bound, a, b, unit, bound)
 
+        if method == "linear_accumulation":
+            for i, next_row in enumerate(data[1:], start=1):
+                prev = data[i - 1]
+                try:
+                    expected = segment(prev["x"], next_row["x"], prev["rate"], next_row["rate"])
+                except ValueError:
+                    test(
+                        "order/" + ids[i],
+                        False,
+                        next_row["x"],
+                        "greater than " + str(prev["x"]),
+                        required["x"],
+                    )
+                    continue
+                change = next_row["total"] - prev["total"]
+                near(
+                    "delta/" + ids[i],
+                    change,
+                    expected,
+                    required["total"],
+                    max(abs(change), abs(expected)),
+                )
+            return outcomes
         if method == "vertical_equilibrium":
             if len(data) < 2 or len({p["x"] for p in data}) < 2:
                 return unknown("insufficient force locations")
@@ -252,6 +323,6 @@ def invariant(
                     )
                 elif method == "mass_balance":
                     near(key + "/mass", row["inflow"] - row["outflow"], row["storage_rate"], "kg/s")
-    except (ValueError, KeyError, TypeError, ArithmeticError, ImportError, OSError) as exc:
+    except (ValueError, KeyError, TypeError, ArithmeticError, ImportError, OSError, csv.Error) as exc:
         return unknown(type(exc).__name__ + " while reading units or quantities")
     return outcomes
