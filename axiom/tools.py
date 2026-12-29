@@ -133,6 +133,15 @@ TOOLS = [
         content=S,
     ),
     tool(
+        "publish_files",
+        "Publish files made in this session's scratch path with staged validation, read-back and rollback. "
+        "files maps exact final destinations to absolute scratch paths. To create a ZIP, provide archive "
+        "as its destination and use relative ZIP member names as keys in files. Never include source inputs.",
+        ["files"],
+        files=OBJ,
+        archive=S,
+    ),
+    tool(
         "verify_file",
         "Reopen a saved file, check its format, mandatory strings, columns, unique IDs and critical SUM formulas. "
         "formulas maps cell to range and independently expected numeric value. For ZIP, required gives "

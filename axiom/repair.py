@@ -58,6 +58,7 @@ class Transaction:
         validate: Callable[[dict[str, bytes]], bool],
         *,
         explicit_update: bool = False,
+        counts_as_delivery: bool = True,
     ) -> dict[str, bytes]:
         if set(proposed) != set(previous) or not proposed or len(proposed) > 40:
             raise ValueError("incomplete snapshot")
@@ -126,6 +127,6 @@ class Transaction:
             raise original
         entry["status"] = "committed"
         self.io.written.update({p: sha(data) for p, data in actual.items()})
-        if self.budget.first_valid is None:
+        if counts_as_delivery and self.budget.first_valid is None:
             self.budget.first_valid = self.budget.elapsed
         return actual

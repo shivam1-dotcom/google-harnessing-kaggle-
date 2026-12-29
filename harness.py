@@ -17,6 +17,7 @@ from axiom.checks.claims import audit_claim
 from axiom.checks.engineering import invariant
 from axiom.checks.files import inspect_file, summary
 from axiom.control import Budget, Exhausted, StopRule
+from axiom.delivery import PendingFiles, collect
 from axiom.evidence import stable
 from axiom.io import TaskIO, sha
 from axiom.model import ContextFull, Gateway, ModelFault, compact, payload_size
@@ -37,7 +38,8 @@ governing issues, scale, legend, IDs, units, coordinate frames and uncertainty. 
 optimizing. Compute with tools. For related numerical deliverables prefer linked_outputs with independent
 primary locators for every governing input, labelled units, a second identity, and explicit assumptions.
 For complex drawings, reports, models and files use the available task-side software via bash. Work in
-scratch before replacing destinations. Preserve originals and unrelated content. Save useful files by
+session scratch and use publish_files to safely commit the resulting binary files. Use linked_outputs
+with archive for related numerical files in a ZIP. Preserve originals and unrelated content. Save files by
 about 30% of the available time. Never install packages at runtime. Read back each actual delivery and
 test a plausible source or unit error. A formula string or agreement between copies is insufficient.
 Use verify_claim for important numeric claims in independently written files, check_table for applicable
@@ -134,16 +136,18 @@ class Worker:
             return checks
         return await asyncio.to_thread(inspect_file, path, raw, missing=raw is None, **options)
 
-    async def review(self, name, args):
+    async def review(self, name, args, view=None):
+        reader = self.io if view is None else view
         path = self.io.path(args["output"]["path"] if name == "verify_claim" else args["path"])
         ident = stable("review", name, args)
         report = {}
         if name == "verify_claim":
-            outcome = await audit_claim(self.io, **args)
-            self.claims[ident] = outcome
+            outcome = await audit_claim(reader, **args)
+            if view is None:
+                self.claims[ident] = outcome
             checks = [outcome.check]
         else:
-            raw = await self.io.read(path, missing=True)
+            raw = await reader.read(path, missing=True)
             opts = {k: v for k, v in args.items() if k != "path"}
             if raw is None:
                 checks = [result("file/" + path, State.FAIL, "missing", "present", outputs=(path,))]
@@ -152,6 +156,62 @@ class Worker:
             else:
                 checks = await asyncio.to_thread(invariant, raw, path, **opts)
         return report, checks
+
+    async def reopen(self, path, raw):
+        """A second, weaker verification request cannot erase a previously checked obligation."""
+        options = list(self.probes.get(path, {}).values()) or [{}]
+        verified = []
+        for spec in options:
+            verified.extend(await self.inspect(path, raw, spec))
+        return verified
+
+    async def save(self, proposed):
+        before = {}
+        unverified = []
+        for path, raw in proposed.items():
+            if any(path in p.specs for p in self.projects):
+                raise ValueError("linked output protected")
+            if not raw.strip():
+                raise ValueError("empty output")
+            old = await self.io.read(path, missing=True)
+            if old is not None and sha(old) != self.io.written.get(path):
+                raise Regression("preserve existing input and use a new path")
+            before[path] = old
+            checks = await self.reopen(path, raw)
+            if not complete(checks):
+                # A new unsupported file may still be useful. Never let it displace
+                # a previous version, earn semantic credit or bypass a stated test.
+                if (
+                    old is None
+                    and not self.probes.get(path)
+                    and checks
+                    and all(c.state == State.UNKNOWN for c in checks)
+                ):
+                    unverified.append(path)
+                else:
+                    raise Regression("output does not pass retained file checks")
+        view = PendingFiles(self.io, proposed)
+        for name, options in self.review_specs.values():
+            target = self.io.path(
+                options["output"]["path"] if name == "verify_claim" else options["path"]
+            )
+            if target not in proposed:
+                continue
+            _, checks = await self.review(name, options, view)
+            if any(c.hard and c.state in (State.UNKNOWN, State.FAIL) for c in checks):
+                raise Regression("retained engineering check not satisfied")
+        delivered = [p for p in proposed if not p.startswith(self.io.scratch + "/")]
+        # Semantic checks above cover a specific byte sequence. Staging and final
+        # read-back must match that same sequence, including arbitrary binary formats.
+        await self.tx.replace(
+            proposed,
+            before,
+            lambda files: files == proposed,
+            counts_as_delivery=bool(set(delivered) - set(unverified)),
+        )
+        for path in delivered:
+            self.contracts.declare(path, "saved and read back")
+        return {"files": sorted(proposed), "verified_bytes": True, "unverified_formats": unverified}
 
     async def dispatch(self, name: str, args: dict):
         if self.gateway.key in json.dumps(args, ensure_ascii=False):
@@ -196,35 +256,20 @@ class Worker:
             return {"report": report, "checks": [c.public() for c in checks]}
         if name == "write_file":
             path = self.contracts.permit(args["path"], scratch=self.io.scratch)
-            if any(path in p.specs for p in self.projects):
-                raise ValueError("linked output protected")
-            old = await self.io.read(path, missing=True)
-            if old is not None and sha(old) != self.io.written.get(path):
-                raise Regression("preserve existing input and use a new path")
             raw = args["content"].encode()
-            if not raw.strip():
-                raise ValueError("empty output")
-            opts = self.probes.get(path, {})
-
-            def valid(files):
-                data = files[path]
-                checks = inspect_file(path, data, **opts)
-                return bool(data.strip()) and (
-                    complete(checks) or (not opts and all(c.state == State.UNKNOWN for c in checks))
-                )
-
-            await self.tx.replace({path: raw}, {path: old}, valid)
-            if not path.startswith(self.io.scratch + "/"):
-                self.contracts.declare(path, "saved and read back")
-            return {"path": path, "bytes": len(raw), "verified_bytes": True}
+            return {**await self.save({path: raw}), "path": path, "bytes": len(raw)}
+        if name == "publish_files":
+            return await self.save(await collect(self.io, **args))
         if name == "verify_file":
             path = self.io.path(args["path"])
             options = {k: v for k, v in args.items() if k != "path"}
             raw = await self.io.read(path, missing=True)
             checks = await self.inspect(path, raw, options)
-            if path not in self.contracts.sources:
+            if path not in self.contracts.sources and not path.startswith(self.io.scratch + "/"):
+                if sum(map(len, self.probes.values())) >= 64:
+                    raise ValueError("file review limit")
                 self.contracts.declare(path, "reopen requested artifact")
-                self.probes[path] = options
+                self.probes.setdefault(path, {})[stable("probe", options)] = options
             if complete(checks) and self.budget.first_valid is None and path in self.contracts.outputs:
                 self.budget.first_valid = self.budget.elapsed
             return [c.public() for c in checks]
@@ -286,7 +331,17 @@ class Worker:
                                 outputs=(path,),
                             )
                         )
-                verified = await self.inspect(path, raw, self.probes.get(path, {}))
+                elif path in self.io.written and sha(raw) != self.io.written[path]:
+                    checks.append(
+                        result(
+                            "changed/" + path,
+                            State.FAIL,
+                            "content changed outside verified promotion",
+                            "last checked bytes",
+                            outputs=(path,),
+                        )
+                    )
+                verified = await self.reopen(path, raw)
                 checks.extend(verified)
             except taskbridge.TaskError:
                 checks.append(
