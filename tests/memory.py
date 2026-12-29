@@ -44,6 +44,11 @@ class Memory:
             raise AssertionError("unexpected command in simulator")
         p = json.loads(args[-1])
         self.step += 1
+        if not p["restore"] and any(
+            sha(self.files.get(path)) != expected
+            for path, expected in p.get("dependencies", {}).items()
+        ):
+            return {"exit_code": 1, "output": "changed dependency"}
         for i, record in enumerate(p["files"]):
             k = record["path"]
             if p["restore"]:

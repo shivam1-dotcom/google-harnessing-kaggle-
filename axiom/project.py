@@ -500,6 +500,10 @@ class Project:
                 changed,
                 {p: self.saved[p] for p in affected},
                 lambda data: accepted({**self.saved, **data}),
+                dependencies={
+                    **self.source_versions,
+                    **{p: sha(raw) for p, raw in self.saved.items() if p not in affected},
+                },
             )
             self.changed = sorted(saved)
             self.saved.update(saved)

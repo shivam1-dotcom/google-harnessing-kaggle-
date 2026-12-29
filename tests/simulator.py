@@ -308,6 +308,7 @@ class Evaluator:
 
         translated = json.loads(json.dumps(p))
         translated["root"] = str(local(p["root"]))
+        translated["dependencies"] = {str(local(k)): v for k, v in p.get("dependencies", {}).items()}
         for orig, r in zip(p["files"], translated["files"], strict=True):
             for field in ("path", "new", "old"):
                 if orig[field]:

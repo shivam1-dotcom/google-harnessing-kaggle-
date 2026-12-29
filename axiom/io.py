@@ -136,6 +136,8 @@ print(json.dumps(dict(files=rows[:200],limit_reached=len(rows)>200,
             + " "
             + shlex.quote(json.dumps(payload, separators=(",", ":")))
         )
+        if len(command.encode()) > 120000:
+            raise ValueError("transaction metadata exceeds single command limit")
         out = checks_exec(await self.session.exec(command, 30))
         if out.strip() != "committed":
             raise taskbridge.TaskError("promotion was not acknowledged")
@@ -172,29 +174,37 @@ def copyatomic(src,dst,expected):
     finally:
         if os.path.exists(t): os.unlink(t)
 def halt(*_): raise InterruptedError()
+def check_dependencies():
+    if p["restore"]: return
+    for path,expected in p.get("dependencies",{}).items():
+        if not expected or digest(safe(path))!=expected:
+            raise ValueError("changed dependency")
 signal.signal(signal.SIGTERM,halt)
 safe(root)
+check_dependencies()
 entries=[]
 for item in p["files"]:
     dest=safe(item["path"])
     new=safe(item["new"])
     old=safe(item["old"]) if item["old"] else None
     if new.parent!=root or (old and old.parent!=root): raise ValueError("outside staging")
-    if digest(new)!=item["after"] or (old and digest(old)!=item["before"]):
-        raise ValueError("staging changed")
     current=digest(dest)
     if not p["restore"] and current!=item["before"]: raise ValueError("concurrent change")
     if p["restore"] and current==item["before"]: continue
     if p["restore"] and current!=item["after"] and not p.get("damaged"):
         raise ValueError("unrelated modification")
+    if old and digest(old)!=item["before"]: raise ValueError("backup changed")
+    if not p["restore"] and digest(new)!=item["after"]: raise ValueError("staging changed")
     entries.append((dest,new,old,item))
 done=[]
 try:
     for dest,new,old,item in entries:
         if p["restore"]: copyatomic(old,dest,item["before"])
         else:
+            if digest(dest)!=item["before"]: raise ValueError("concurrent change")
             done.append((dest,old,item))
             copyatomic(new,dest,item["after"])
+    check_dependencies()
 except BaseException:
     for dest,old,item in reversed(done):
         copyatomic(old,dest,item["before"])

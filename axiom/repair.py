@@ -59,7 +59,15 @@ class Transaction:
         *,
         explicit_update: bool = False,
         counts_as_delivery: bool = True,
+        dependencies: dict[str, str] | None = None,
     ) -> dict[str, bytes]:
+        # Compare the same observed evidence again in the task environment,
+        # across the whole promotion, without sending each file over the wire.
+        dependencies = dict(dependencies or {})
+        if dependencies.keys() & proposed.keys() or any(
+            path != self.io.path(path) or not version for path, version in dependencies.items()
+        ):
+            raise ValueError("invalid promotion dependencies")
         if set(proposed) != set(previous) or not proposed or len(proposed) > 40:
             raise ValueError("incomplete snapshot")
         if (
@@ -71,6 +79,9 @@ class Transaction:
             raise Regression("candidate rejected before staging")
         changed = [k for k in sorted(proposed) if proposed[k] != previous[k]]
         if not changed:
+            for path, version in dependencies.items():
+                if sha(await self.io.read(path, missing=True)) != version:
+                    raise Regression("stale snapshot of a dependency")
             for path, raw in proposed.items():
                 if await self.io.read(path, missing=True) != raw:
                     raise Regression("stale snapshot on unchanged output")
@@ -99,7 +110,12 @@ class Transaction:
             )
         if not validate({**proposed, **staged}):
             raise Regression("candidate rejected after staging")
-        payload = {"root": self.io.scratch, "files": records, "restore": False}
+        payload = {
+            "root": self.io.scratch,
+            "files": records,
+            "restore": False,
+            "dependencies": dependencies,
+        }
         await self.io.stage(prefix + ".journal", json.dumps(payload, sort_keys=True).encode())
         entry = {"files": records, "status": "staged"}
         self.journal.append(entry)
