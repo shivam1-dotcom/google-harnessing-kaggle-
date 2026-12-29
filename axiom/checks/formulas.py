@@ -6,7 +6,7 @@ import re
 from decimal import Decimal
 from time import perf_counter
 
-from ..evidence import Quantity, evaluate, number
+from ..evidence import Quantity, evaluate, number, within
 from . import Check, State, compare, result
 from .sources import MAX_CELLS, Formula, sheet_rows
 
@@ -206,7 +206,9 @@ def check_formulas(
                 raise ValueError("invalid formula obligations")
             if ("expression" in spec) == ("range" in spec):
                 raise ValueError("supply one expression or one range")
-            tolerance = number(spec.get("tolerance", 0))
+            # A generated 1e-12 relative tolerance on a 1e-90 input can be
+            # smaller than the lowest supported measurement.
+            tolerance = number(spec.get("tolerance", 0), min_exponent=-102)
             expected_value = number(spec["value"])
             target = (sheet.home, *address(cell))
             if title:
@@ -226,7 +228,7 @@ def check_formulas(
             checks.append(
                 compare(
                     key,
-                    abs(amount - expected_value) <= tolerance,
+                    within(amount, expected_value, tolerance),
                     amount,
                     expected_value,
                     tolerance=str(tolerance),

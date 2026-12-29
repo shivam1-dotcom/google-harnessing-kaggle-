@@ -376,7 +376,7 @@ def exact_unit(label: str) -> tuple[Fraction, Dimension, str]:
     return _compound(key)
 
 
-def number(value: object) -> Decimal:
+def number(value: object, *, min_exponent: int = -90) -> Decimal:
     try:
         literal = str(value).strip().replace("−", "-")
         if "_" in literal:
@@ -384,9 +384,14 @@ def number(value: object) -> Decimal:
         d = Decimal(literal)
     except (InvalidOperation, TypeError) as exc:
         raise ValueError("invalid number") from exc
-    if not d.is_finite() or abs(d.adjusted()) > 90 or len(d.as_tuple().digits) > 100:
+    if not d.is_finite() or not min_exponent <= d.adjusted() <= 90 or len(d.as_tuple().digits) > 100:
         raise ValueError("non-finite or extreme number")
     return d
+
+
+def within(observed: Decimal | Fraction, expected: Decimal | Fraction, tolerance: Decimal) -> bool:
+    """Compare residuals without rounding an endpoint back onto the boundary."""
+    return abs(Fraction(observed) - Fraction(expected)) <= tolerance
 
 
 def exact_convert(value: object, original: str, target: str) -> Fraction:

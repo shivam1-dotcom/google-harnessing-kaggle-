@@ -21,7 +21,7 @@ from zipfile import ZipFile
 from .checks import State, compare, result
 from .checks.formulas import Sheet, address, tokens
 from .checks.sources import Formula, sheet_rows, spreadsheet, workbook
-from .evidence import expression, number, unit
+from .evidence import expression, number, unit, within
 
 ARITHMETIC = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/"}
 BINARY = {
@@ -155,8 +155,11 @@ def bind(spec, facts, calcs, token):
 
 
 def tolerance(amount):
-    # Keep a relative bound even for very small engineering units.
-    return max(Decimal("1e-80"), abs(amount) * Decimal("1e-12"))
+    """A zero result has zero absolute allowance. Scale the rest exactly."""
+    if not amount:
+        return Decimal(0)
+    _, digits, exponent = amount.as_tuple()
+    return Decimal((0, digits, exponent - 12))
 
 
 def obligations(spec, facts):
@@ -206,7 +209,7 @@ def values(rows, required):
             approx = number(native(ast.Name(id=cell)))
         except (ArithmeticError, RecursionError) as exc:
             raise ValueError("unstable worksheet arithmetic") from exc
-        if any(abs(v - rule["value"]) > rule["tolerance"] for v in (high, approx)):
+        if not all(within(v, rule["value"], rule["tolerance"]) for v in (high, approx)):
             raise ValueError("worksheet precision insufficient for this result")
         cache[cell] = str(approx)
     return cache
@@ -265,8 +268,8 @@ def check_cache(spec, raw, expected, required):
                 at = get_column_letter(j) + str(i)
                 if at in required or type(target) in (int, float):
                     amount = required[at]["value"] if at in required else number(target)
-                    ok = type(value) in (int, float) and abs(number(value) - amount) <= tolerance(
-                        amount
+                    ok = type(value) in (int, float) and within(
+                        number(value), amount, tolerance(amount)
                     )
                 else:
                     ok = value == target or (value is None and target == "")

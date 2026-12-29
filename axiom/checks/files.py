@@ -7,6 +7,7 @@ import csv
 import hashlib
 import io
 import json
+from decimal import Decimal
 from pathlib import PurePosixPath
 from time import perf_counter
 
@@ -28,6 +29,43 @@ from .sources import (
 
 TABLE = {".csv", ".tsv", ".xlsx"}
 TEXT = {".txt", ".md", ".docx", ".html", ".pdf", ".tex", ".rst", ".py"}
+
+
+def _same_json(actual, expected) -> bool:
+    """Compare JSON values without treating true as 1 or losing decimal digits."""
+    if type(expected) in (int, Decimal):
+        return type(actual) in (int, Decimal) and actual == expected
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(
+            _same_json(actual[k], v) for k, v in expected.items()
+        )
+    if isinstance(expected, list):
+        return len(actual) == len(expected) and all(
+            _same_json(a, b) for a, b in zip(actual, expected, strict=True)
+        )
+    return actual == expected
+
+
+def _same_cell(actual, expected, *, workbook: bool) -> bool:
+    if type(expected) in (int, float, Decimal):
+        if workbook and type(actual) not in (int, float, Decimal):
+            return False
+        try:
+            if number(actual) == number(expected):
+                return True
+            # The pinned XLSX writer serializes binary floats with 16
+            # significant digits. Accept only that specific round trip,
+            # never an absolute error floor around zero.
+            return workbook and type(expected) is float and actual == float(format(expected, ".16g"))
+        except ValueError:
+            return False
+    if workbook:
+        if actual is None and expected == "":
+            return True
+        return type(actual) is type(expected) and actual == expected
+    return str(actual if actual is not None else "") == str(expected)
 
 
 def select_rows(
@@ -202,22 +240,13 @@ def inspect_file(
                         ids or "unique IDs",
                     )
             if expected_rows is not None:
-
-                def equal(x, y):
-                    if isinstance(y, (int, float)) and not isinstance(y, bool):
-                        try:
-                            return abs(number(x) - number(y)) <= max(
-                                number("1e-12"), abs(number(y)) * number("1e-14")
-                            )
-                        except ValueError:
-                            return False
-                    return str(x if x is not None else "") == str(y)
-
                 mismatches = []
                 if len(rows) != len(expected_rows):
                     mismatches.append("row count")
                 for i, (a, b) in enumerate(zip(rows, expected_rows, strict=False)):
-                    if len(a) != len(b) or not all(equal(x, y) for x, y in zip(a, b, strict=True)):
+                    if len(a) != len(b) or not all(
+                        _same_cell(x, y, workbook=ext == ".xlsx") for x, y in zip(a, b, strict=True)
+                    ):
                         mismatches.append(i + 1)
                 check("/values", not mismatches, mismatches, "no changed rows")
             checks.extend(checked_formulas)
@@ -243,12 +272,16 @@ def inspect_file(
                     "all versioned claims and surrounding content",
                 )
         elif ext == ".json":
-            obj = json.loads(raw, object_pairs_hook=unique_dict, parse_constant=lambda s: number(s))
+            options = dict(object_pairs_hook=unique_dict, parse_float=Decimal, parse_constant=number)
+            obj = json.loads(raw, **options)
             text = raw.decode("utf-8-sig")
             check("", obj not in (None, {}, [], ""), type(obj).__name__, "populated JSON")
             if expected_text is not None:
                 check(
-                    "/values", obj == json.loads(expected_text), "decoded object", "exact expected data"
+                    "/values",
+                    _same_json(obj, json.loads(expected_text, **options)),
+                    "decoded object",
+                    "exact expected data",
                 )
         elif ext == ".zip":
             files = unpack(raw)
