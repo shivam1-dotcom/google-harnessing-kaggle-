@@ -249,6 +249,7 @@ class Worker:
         self.pending_method = None
         self.is_single_call = False
         self.method_rejections = 0
+        self.method_evidence = 0
         self.method_attempts = 0
         self.method_updates = 0
         self.approved_methods = 0
@@ -1196,6 +1197,22 @@ class Worker:
                 {"error": type(exc).__name__, "detail": self.gateway.clean(str(exc))[:320]}
             )
             signal = stable("failed", name, args, body), False
+            # A rejected write is still an error. A newly checked alternative
+            # also gives the worker information it did not have before. Credit
+            # that observation once, independently of subsequent syntax errors.
+            cause = exc.__cause__
+            choice = self.pending_method
+            if (
+                name == "linked_outputs"
+                and not self.method_evidence
+                and isinstance(cause, RejectedMethod)
+                and choice is not None
+                and choice.manual is not None
+                and choice.manual.check is cause.check
+                and cause.check.state == State.FAIL
+            ):
+                self.method_evidence += 1
+                signal = stable("counterexample", choice.target, choice.expression), True
         remaining = round(self.budget.left, 2)
         cue = " Save a usable first version now." if self.budget.save_due else ""
         message = {
@@ -1606,6 +1623,7 @@ class Worker:
             "selection_saved": self.selection_saved,
             "existing_observed": bool(self.existing),
             "method_rejections": self.method_rejections,
+            "method_evidence": self.method_evidence,
             "method_attempts": self.method_attempts,
             "method_updates": self.method_updates,
             "approved_methods": self.approved_methods,
