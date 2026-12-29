@@ -8,6 +8,7 @@ from pathlib import PurePosixPath
 
 from .archive import names_unique, pack
 from .io import MAX_PROJECT, TaskIO, sha
+from .repair import Regression
 
 
 class PendingFiles:
@@ -18,6 +19,7 @@ class PendingFiles:
         self.contracts = copy.deepcopy(actual.contracts)
         self.scratch = actual.scratch
         self.proposed = proposed
+        self.versions: dict[str, str] = {}
         self.written = {**actual.written, **{p: sha(blob) for p, blob in proposed.items()}}
 
     def path(self, path):
@@ -27,7 +29,14 @@ class PendingFiles:
         path = self.path(path)
         if path in self.proposed:
             return self.proposed[path]
-        return await self.actual.read(path, missing=missing)
+        raw = await self.actual.read(path, missing=missing)
+        if raw is not None:
+            # Even a register with no match can change the governing issue.
+            # Protect every actual read, without retaining another byte cache.
+            version = sha(raw)
+            if self.versions.setdefault(path, version) != version:
+                raise Regression("input changed between retained checks")
+        return raw
 
 
 async def collect(io: TaskIO, files: dict[str, str], archive: str = "") -> dict[str, bytes]:

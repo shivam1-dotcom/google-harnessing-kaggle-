@@ -33,7 +33,7 @@ from .evidence import (
     unit,
 )
 from .io import MAX_PROJECT, TaskIO, sha
-from .repair import Regression, RejectedMethod, Transaction, prefer
+from .repair import Regression, RejectedMethod, Transaction, merge_versions, prefer
 
 
 def complete(checks: list[Check]) -> bool:
@@ -310,7 +310,7 @@ class Project:
             if sum(map(len, proposed.values())) > MAX_PROJECT:
                 raise ValueError("project exceeds memory budget")
         if guard:
-            await guard(proposed)
+            versions = merge_versions(versions, await guard(proposed))
         self.saved = await self.tx.replace(
             proposed, before, lambda f: complete(self.validate(f)), dependencies=versions
         )
@@ -650,16 +650,16 @@ class Project:
             if not accepted(new) or not any(new[p] != self.saved[p] for p in affected):
                 raise Regression("no measurable improvement")
             changed = {p: new[p] for p in affected}
-            if guard:
-                await guard(changed)
+            retained = await guard(changed) if guard else None
             saved = await self.tx.replace(
                 changed,
                 {p: self.saved[p] for p in affected},
                 lambda data: accepted({**self.saved, **data}),
-                dependencies={
-                    **self.source_versions,
-                    **{p: sha(raw) for p, raw in self.saved.items() if p not in affected},
-                },
+                dependencies=merge_versions(
+                    self.source_versions,
+                    {p: sha(raw) for p, raw in self.saved.items() if p not in affected},
+                    retained,
+                ),
             )
             self.changed = sorted(saved)
             self.saved.update(saved)

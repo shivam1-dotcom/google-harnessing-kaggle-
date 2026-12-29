@@ -30,7 +30,14 @@ from axiom.parsers import cad, isolated
 from axiom.project import Project, complete
 from axiom.projection import Coverage, Projection, Retained, SelectionOffer, prepare_selection
 from axiom.projection import focus as register_focus
-from axiom.repair import Amendment, FormulaChoice, Regression, RejectedMethod, Transaction
+from axiom.repair import (
+    Amendment,
+    FormulaChoice,
+    Regression,
+    RejectedMethod,
+    Transaction,
+    merge_versions,
+)
 from axiom.requirements import Contracts
 from axiom.schedules import ProposedSchedule, Schedule
 from axiom.tools import APP_TOOLS, catalog
@@ -367,10 +374,6 @@ class Worker:
         before = {}
         unverified = []
         dependencies = {}
-        if self.notice and self.notice.path in proposed:
-            dependencies.update(self.notice.versions)
-        if self.locations and self.locations.output in proposed:
-            dependencies.update(self.locations.versions)
         if self.field and self.field.path in proposed and self.field.path not in self.projections:
             # Retain the same exact lines if the worker expands and types the output.
             if projection is not None and projection is not self.field:
@@ -413,9 +416,7 @@ class Worker:
                     unverified.append(path)
                 else:
                     raise Regression("output does not pass retained file checks")
-        if self.coverage and self.coverage.path in proposed:
-            await self.coverage.require(self.io, dependencies)
-        await self.retain(proposed, check_files=False)
+        dependencies = merge_versions(dependencies, await self.retain(proposed, check_files=False))
         delivered = [p for p in proposed if not p.startswith(self.io.scratch + "/")]
         # Semantic checks above cover a specific byte sequence. Staging and final
         # read-back must match that same sequence, including arbitrary binary formats.
@@ -437,14 +438,20 @@ class Worker:
             self.contracts.declare(path, "saved and read back")
         return {"files": sorted(proposed), "verified_bytes": True, "unverified_formats": unverified}
 
-    async def retain(self, proposed, *, check_files=True):
+    async def retain(self, proposed, *, check_files=True) -> dict[str, str]:
+        """Recheck prior obligations and return their exact promotion preconditions."""
+        dependencies = merge_versions(
+            self.notice.versions if self.notice and self.notice.path in proposed else None,
+            self.locations.versions if self.locations and self.locations.output in proposed else None,
+        )
         if self.field and self.field.path in proposed:
             if self.field.verify(proposed[self.field.path]).state != State.PASS:
                 raise Regression("preserve the requested field, records and order")
+            dependencies = merge_versions(dependencies, {self.field.source: self.field.version})
         if self.existing and self.existing.path in proposed:
             raise Regression("keep the existing destination unchanged")
-        if check_files and self.coverage and self.coverage.path in proposed:
-            await self.coverage.require(self.io, {})
+        if self.coverage and self.coverage.path in proposed:
+            await self.coverage.require(self.io, dependencies)
         if self.notice and self.notice.path in proposed:
             if self.notice.citations(proposed[self.notice.path]).state != State.PASS:
                 raise ValueError(
@@ -478,6 +485,7 @@ class Worker:
             _, checks = await self.review(name, options, view)
             if any(c.hard and c.state in (State.UNKNOWN, State.FAIL) for c in checks):
                 raise Regression("retained engineering check not satisfied")
+        return merge_versions(dependencies, view.versions)
 
     async def query(self, tool: str, arguments: dict):
         if (

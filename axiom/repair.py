@@ -46,6 +46,18 @@ class Regression(RuntimeError):
     pass
 
 
+def merge_versions(*snapshots: dict[str, str] | None) -> dict[str, str]:
+    """A single promotion cannot rely on two versions of the same input."""
+    versions = {}
+    for group in snapshots:
+        if group is None:
+            continue
+        for path, digest in group.items():
+            if not digest or versions.setdefault(path, digest) != digest:
+                raise Regression("inconsistent source versions before promotion")
+    return versions
+
+
 class RejectedMethod(ValueError):
     """An independent physical law rejected one calculation before any promotion."""
 
@@ -182,6 +194,10 @@ class Transaction:
                 if await self.io.read(path, missing=True) != raw:
                     raise Regression("stale snapshot on unchanged output")
             return proposed
+        # An unchanged member is still part of the verified candidate. Test
+        # it in the same helper as each external input before replacing any
+        # other member. It is never a rollback destination.
+        dependencies.update({k: sha(proposed[k]) for k in proposed.keys() - set(changed)})
         if self.budget.left < min(2, self.budget.seconds * 0.1):
             raise Exhausted("insufficient commit margin")
         prefix = self.io.scratch + "/" + secrets.token_hex(8)
