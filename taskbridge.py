@@ -54,7 +54,7 @@ import urllib.parse
 from websockets.asyncio.server import serve as _ws_serve
 from websockets.exceptions import ConnectionClosed
 
-from axiom.jsondata import decode as decode_json
+from axiom.jsondata import application_data, application_json
 
 # Limits the evaluator enforces (docs/protocol.md). It counts a message past one
 # of them as malformed, or closes the connection.
@@ -1072,7 +1072,7 @@ class MCPClient:
         self.url,
         "POST",
         dict(self.headers),
-        json.dumps(message).encode(),
+        application_json(message).encode(),
         timeout_sec=self.timeout_sec,
     )
     if reply.get("truncated"):
@@ -1086,15 +1086,20 @@ class MCPClient:
       raise MCPError(f"{method}: HTTP {reply['status']}")
     if notify:
       return None
-    body = reply["body"].decode("utf-8")
-    for answer in self.messages(body):
-      if type(answer.get("id")) is int and answer["id"] == message["id"]:
-        if "error" in answer:
-          raise MCPError(f"{method}: {answer['error']}")
-        return (
-            answer["result"] if isinstance(answer.get("result"), dict) else {}
-        )
-    raise MCPError(f"{method}: missing response")
+    try:
+      body = reply["body"].decode("utf-8")
+    except UnicodeDecodeError as exc:
+      raise MCPError(f"{method}: invalid response encoding") from exc
+    matching = [
+        m for m in self.messages(body)
+        if type(m.get("id")) is int and m["id"] == message["id"]
+    ]
+    if len(matching) != 1:
+      raise MCPError(f"{method}: missing or ambiguous response")
+    answer = matching[0]
+    if "error" in answer:
+      raise MCPError(f"{method}: {answer['error']}")
+    return answer["result"] if isinstance(answer.get("result"), dict) else {}
 
   @staticmethod
   def messages(body: str) -> list[dict[str, Any]]:
@@ -1121,7 +1126,7 @@ class MCPClient:
     found = []
     for chunk in filter(None, chunks):
       try:
-        data = decode_json(chunk)
+        data = application_data(chunk)
       except ValueError:
         continue
       found += [

@@ -24,6 +24,7 @@ from axiom.evidence import stable
 from axiom.fields import FieldProjection, field_offer
 from axiom.forms import RECEIPT, SAVE_NOTICE, SHOW, positive_inputs, prepare, prepare_notice
 from axiom.io import TaskIO, sha
+from axiom.jsondata import application_json
 from axiom.locations import prepare_locations
 from axiom.measurement import Measurement
 from axiom.model import ContextFull, Gateway, ModelFault, OutputLimit, compact, payload_size, state_page
@@ -668,7 +669,7 @@ class Worker:
         if name == "show_tools":
             self.expand()
             return {"available": [t["function"]["name"] for t in self.tools]}
-        if self.gateway.key in json.dumps(args, ensure_ascii=False):
+        if self.gateway.key in application_json(args):
             raise ValueError("credential in proposed task action")
         if name == "save_measurement" or (name == "write_file" and self.measurement_offer):
             proof = self.transfer
@@ -1258,6 +1259,8 @@ class Worker:
         )
 
     def observation(self, name: str, args: dict, value: object) -> str:
+        if name.startswith("mcp_") or name in self.queries:
+            return stable("observation", name, application_json([args, value], sort_keys=True))
         if name == "read_file":
             # The view includes the file digest, selected page and position.
             # Normalize path aliases and omit default options already in it.
@@ -1286,7 +1289,11 @@ class Worker:
             self.seen.add(call["id"])
             self.budget.tools += 1
             value = await self.dispatch(name, args)
-            body = json.dumps(value, default=str, ensure_ascii=False)
+            body = (
+                application_json(value)
+                if name.startswith("mcp_") or name in self.queries
+                else json.dumps(value, default=str, ensure_ascii=False)
+            )
             signal = self.observation(name, args, value), True
         except (taskbridge.Cancelled, Exhausted):
             raise

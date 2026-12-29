@@ -65,6 +65,54 @@ def decode(raw: bytes | str, *, parse_float=wire_float):
     return value
 
 
+def _app_float(token):
+    try:
+        return wire_float(token)
+    except InexactNumber:
+        value = Decimal(token)
+        if not value.is_finite():
+            raise ValueError("unsupported JSON number") from None
+        return value
+
+
+def application_data(raw: bytes | str):
+    """Application arguments and observations have a decimal-aware transport."""
+    return decode(raw, parse_float=_app_float)
+
+
+def application_json(value, *, sort_keys=False) -> str:
+    """Serialize JSON numbers without quoting, silently replacing or rounding one.
+
+    Fast path for ordinary calls. On a high precision call, keep the JSON
+    library in charge of all string escaping. Only finite Decimal objects can
+    contribute a numeric token directly. Never interpolate a server string.
+    """
+
+    def standard(v):
+        return json.dumps(v, ensure_ascii=False, allow_nan=False, sort_keys=sort_keys)
+
+    try:
+        return standard(value)
+    except TypeError:
+        pass
+
+    def encode(v):
+        if type(v) is Decimal:
+            if not v.is_finite():
+                raise ValueError("non-finite JSON number")
+            return str(v)
+        if isinstance(v, dict):
+            if not all(type(k) is str for k in v):
+                raise ValueError("non-string JSON key")
+            keys = sorted(v) if sort_keys else v
+            return "{" + ", ".join(standard(k) + ": " + encode(v[k]) for k in keys) + "}"
+        if isinstance(v, (list, tuple)):
+            return "[" + ", ".join(encode(x) for x in v) + "]"
+        return standard(v)
+
+    return encode(value)
+
+
 def same(actual, expected, *, numeric=False) -> bool:
     """Require each value's type recursively. JSON numbers can share one type."""
     if numeric and type(expected) in (int, Decimal, float):

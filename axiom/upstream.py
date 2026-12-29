@@ -19,7 +19,7 @@ import json
 import re
 from typing import Any
 
-from .jsondata import decode
+from .jsondata import application_data, application_json, decode
 
 TOOL_RESULT_CHARS = 16000
 
@@ -103,11 +103,12 @@ def parse_arguments(call: dict[str, Any]) -> dict[str, Any] | str:
   """
 
   try:
-    args = decode(call["arguments"] or "{}")
+    read = application_data if call.get("name") in {"mcp_read", "mcp_preview"} else decode
+    args = read(call["arguments"] or "{}")
     if not isinstance(args, dict):
       raise ValueError("the arguments must be a JSON object")
     call["arguments"] = (
-        json.dumps(args, ensure_ascii=False, allow_nan=False)
+        application_json(args)
         .encode("utf-8")
         .decode("utf-8")
     )

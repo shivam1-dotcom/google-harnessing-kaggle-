@@ -8,12 +8,13 @@ import json
 import re
 from collections import Counter
 from dataclasses import dataclass
+from decimal import Decimal
 
 import taskbridge
 
 from .evidence import stable
 from .io import TaskIO
-from .jsondata import decode, same
+from .jsondata import application_data, application_json, same
 
 READ = re.compile(
     r"^(?:get|list|search|find|read|fetch|inspect|describe|view|query|lookup|show|count|preview)(?:[_A-Z-]|$)"
@@ -101,6 +102,12 @@ def contains_value(obj, value: str) -> bool:
     return type(obj) in (str, int) and str(obj) == value
 
 
+def identity(kind, *parts):
+    # A quoted identifier and a decimal number with the same characters are
+    # different application states. Keep type in the precondition snapshot.
+    return stable(kind, application_json(parts, sort_keys=True))
+
+
 def compatible(value, schema, depth=0):
     """Check the advertised shape before sending. Servers enforce their full schema."""
     if depth > 20 or not isinstance(schema, dict):
@@ -109,7 +116,7 @@ def compatible(value, schema, depth=0):
     types = {
         "object": (dict,),
         "array": (list,),
-        "number": (float, int),
+        "number": (float, int, Decimal),
         "integer": (int,),
         "null": (type(None),),
         "boolean": (bool,),
@@ -266,7 +273,7 @@ class Applications:
                 "schema": tool["inputSchema"],
                 "read_only": self.is_read(key),
             }
-            used = len(json.dumps(row))
+            used = len(application_json(row).encode())
             if size + used > 12000 and shown:
                 break
             shown.append(row)
@@ -375,7 +382,7 @@ class Applications:
             and content[0].lstrip().startswith(("{", "["))
         ):
             try:
-                data = decode(content[0])
+                data = application_data(content[0])
             except json.JSONDecodeError:
                 # Bracketed plain text may be a valid response. Retain it as
                 # text only. It cannot confirm a structured mutation.
@@ -403,7 +410,7 @@ class Applications:
                 "target seen after change"
                 if len(related) == 1
                 and len(item.args) > 1
-                and stable("state", data) != item.before
+                and identity("state", data) != item.before
                 and matches_record(related[0], item.args)
                 else "uncertain"
             )
@@ -428,7 +435,7 @@ class Applications:
             for p in self.actions.values()
         ):
             raise ValueError("ambiguous earlier write. Reconcile by reading, do not retry")
-        token = stable("action", tool, arguments)
+        token = identity("action", tool, arguments)
         if token in self.actions and self.actions[token].state != "preview":
             raise ValueError("already attempted. Reconcile by reading")
         before = await self.read(**readback)
@@ -444,7 +451,7 @@ class Applications:
             name,
             copy.deepcopy(arguments),
             copy.deepcopy(readback),
-            stable("state", before),
+            identity("state", before),
             target,
         )
         return {
@@ -475,7 +482,7 @@ class Applications:
         except BaseException:
             item.state = "precondition unavailable"
             raise
-        if stable("state", current) != item.before:
+        if identity("state", current) != item.before:
             item.state = "changed before commit"
             raise ValueError("state changed. Reconcile first")
         item.state = "uncertain"

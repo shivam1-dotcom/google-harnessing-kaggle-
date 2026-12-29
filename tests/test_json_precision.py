@@ -127,10 +127,20 @@ async def test_app_round_trip_never_replays_unconfirmed_change(reported, confirm
     assert desk.edits == 1
 
 
-@pytest.mark.parametrize("raw", ['"v":1.00000000000000001', '"k":0,"k":0', '"bad":NaN'])
+@pytest.mark.parametrize("raw", ['"k":0,"k":0', '"bad":NaN'])
 @pytest.mark.parametrize("sse", [True, False])
 def test_unsafe_rpc_result_never_supplies_a_record(raw, sse):
     data = '{"jsonrpc":"2.0","id":13,"result":{' + raw + "}}"
     if sse:
         data = "event: message\r\ndata: " + data + "\r\n\r\n"
     assert not taskbridge.MCPClient.messages(data)
+
+
+@pytest.mark.parametrize("sse", [True, False])
+def test_precise_rpc_numbers_pass_only_with_every_digit_intact(sse):
+    data = '{"jsonrpc":"2.0","id":13,"result":{"v":1.00000000000000001}}'
+    if sse:
+        data = "event: message\r\ndata: " + data + "\r\n\r\n"
+    (row,) = taskbridge.MCPClient.messages(data)
+    assert row["result"]["v"] == Decimal("1.00000000000000001")
+    assert type(row["result"]["v"]) is Decimal
