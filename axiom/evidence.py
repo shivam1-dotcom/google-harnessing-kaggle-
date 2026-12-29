@@ -454,13 +454,13 @@ def expression(text: str) -> tuple[ast.AST, tuple[str, ...]]:
     return node, tuple(sorted({n.id for n in nodes if isinstance(n, ast.Name)}))
 
 
-def _bounded(v: Fraction) -> Fraction:
+def bounded_ratio(v: Fraction, *, partial_sum=False) -> Fraction:
     # Enforce the original magnitude range. In addition, nested powers of
     # values close to 1 must not create arbitrarily large integers.
     n, d = abs(v.numerator), v.denominator
     if n.bit_length() > 4096 or d.bit_length() > 4096:
         raise ValueError("excessive arithmetic precision")
-    if n and (n * 10**90 < d or n >= 10**91 * d):
+    if not partial_sum and n and (n * 10**90 < d or n >= 10**91 * d):
         raise ValueError("non-finite or extreme number")
     return v
 
@@ -493,15 +493,15 @@ def evaluate_exact(text: str, facts: dict[str, Quantity], target: str) -> Fracti
                 if isinstance(op, (ast.Add, ast.Sub)):
                     if dx != dy:
                         raise ValueError("addition needs matching dimensions")
-                    return _bounded(x + y if isinstance(op, ast.Add) else x - y), dx
+                    return bounded_ratio(x + y if isinstance(op, ast.Add) else x - y), dx
                 if isinstance(op, ast.Pow):
                     if dy != ZERO or y != int(y) or abs(y) > 4 or (not x and y <= 0):
                         raise ValueError("invalid power")
-                    return _bounded(x ** int(y)), tuple(t * int(y) for t in dx)
+                    return bounded_ratio(x ** int(y)), tuple(t * int(y) for t in dx)
                 div = isinstance(op, ast.Div)
                 if div and not y:
                     raise ValueError("zero denominator")
-                return _bounded(x / y if div else x * y), tuple(
+                return bounded_ratio(x / y if div else x * y), tuple(
                     t - u if div else t + u for t, u in zip(dx, dy, strict=True)
                 )
             case _:
@@ -511,7 +511,7 @@ def evaluate_exact(text: str, facts: dict[str, Quantity], target: str) -> Fracti
     scale, wanted, _ = exact_unit(target)
     if dim != wanted:
         raise ValueError("result dimensions do not match requested unit")
-    return _bounded(result / scale)
+    return bounded_ratio(result / scale)
 
 
 def evaluate(text: str, facts: dict[str, Quantity], target: str) -> Decimal:

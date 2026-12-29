@@ -174,7 +174,7 @@ def obligations(spec, facts):
 
 
 def values(rows, required):
-    """Check decimal arithmetic and simulate binary64 rounding before caching any value."""
+    """Recompute exactly and cross-check an independent binary64 evaluation."""
     sheet = Sheet(rows)
     calculated = {}
 
@@ -202,14 +202,17 @@ def values(rows, required):
 
     cache = {}
     for cell, rule in required.items():
-        # Decimal evaluation detects cycles, missing inputs and excessive depth
-        # even when another engine would consider a blank to be zero.
+        # The saved formula reader detects cycles, blanks and excessive depth.
+        # This second evaluation takes a separate route through the generated
+        # formula text and never receives the reader's intermediate values.
         try:
             high = sheet.value((sheet.home, *address(cell)))
             approx = number(native(ast.Name(id=cell)))
         except (ArithmeticError, RecursionError) as exc:
             raise ValueError("unstable worksheet arithmetic") from exc
-        if not all(within(v, rule["value"], rule["tolerance"]) for v in (high, approx)):
+        if not high.agrees(rule["value"], rule["tolerance"]) or not within(
+            approx, rule["value"], rule["tolerance"]
+        ):
             raise ValueError("worksheet precision insufficient for this result")
         cache[cell] = str(approx)
     return cache

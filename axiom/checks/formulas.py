@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import ast
+import math
+import operator
 import re
+from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
 from time import perf_counter
 
-from ..evidence import Quantity, evaluate, number, within
+from ..evidence import bounded_ratio, describe, expression, number, within
 from . import Check, State, compare, result
 from .sources import MAX_CELLS, Formula, sheet_rows
 
@@ -78,6 +83,61 @@ def tokens(text):
     return parts
 
 
+OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+
+
+@dataclass(frozen=True, slots=True)
+class CellValue:
+    """Keep the mathematical value and a separate binary64 sensitivity check.
+
+    Neither a displayed decimal nor a cached answer becomes an input to the
+    next cell. The floating calculation is a warning about reproducibility,
+    not an assertion about a particular spreadsheet application's algorithm.
+    """
+
+    exact: Fraction
+    floating: float | None
+
+    @classmethod
+    def literal(cls, value):
+        d = number(value)
+        return cls(Fraction(d), float(d))
+
+    def agrees(self, wanted, tolerance) -> bool | None:
+        if not within(self.exact, wanted, tolerance):
+            return False
+        if self.floating is None or not math.isfinite(self.floating):
+            return None
+        return True if within(Decimal(str(self.floating)), wanted, tolerance) else None
+
+
+def arithmetic(tree, atoms):
+    """Evaluate only generated operand names and the four permitted operations."""
+    match tree:
+        case ast.Name(id=name):
+            return atoms[name]
+        case ast.UnaryOp(operand=a, op=op):
+            v = arithmetic(a, atoms)
+            if isinstance(op, ast.USub):
+                return CellValue(-v.exact, None if v.floating is None else -v.floating)
+            return v
+        case ast.BinOp(left=a, right=b, op=op) if type(op) in OPS:
+            x, y = arithmetic(a, atoms), arithmetic(b, atoms)
+            divide = isinstance(op, ast.Div)
+            if divide and not y.exact:
+                raise Broken("zero denominator")
+            apply = OPS[type(op)]
+            exact = bounded_ratio(apply(x.exact, y.exact))
+            # A denominator that vanishes only in binary64 is not proof of a
+            # mathematical singularity. Keep the two paths separate.
+            approx = None
+            if x.floating is not None and y.floating is not None and not (divide and not y.floating):
+                approx = apply(x.floating, y.floating)
+            return CellValue(exact, approx)
+        case _:
+            raise ValueError("unsupported worksheet operation")
+
+
 class Sheet:
     """Bounded evaluation of one set of obligations in a single workbook."""
 
@@ -92,7 +152,7 @@ class Sheet:
                 if name in self.available:
                     raise ValueError("unsupported duplicate sheet names")
                 self.available[name] = ws
-        self.values: dict[Cell, Decimal] = {}
+        self.values: dict[Cell, CellValue] = {}
         self.stack: set[Cell] = set()
         self.fuel = 2 * MAX_CELLS
 
@@ -109,7 +169,7 @@ class Sheet:
             self.views[name] = rows
         return self.views[name][row - 1][col - 1]
 
-    def value(self, at: Cell) -> Decimal:
+    def value(self, at: Cell) -> CellValue:
         self.fuel -= 1
         if self.fuel < 0 or len(self.stack) > 32:
             raise ValueError("dependency budget")
@@ -125,7 +185,7 @@ class Sheet:
             finally:
                 self.stack.remove(at)
         elif type(value) in (float, int, Decimal):
-            out = number(value)
+            out = CellValue.literal(value)
         else:
             # A range containing text such as "10" must not be credited with
             # a contribution of ten. Numeric obligations require numeric cells.
@@ -133,7 +193,7 @@ class Sheet:
         self.values[at] = out
         return out
 
-    def total(self, ref: Reference, current: str) -> Decimal:
+    def total(self, ref: Reference, current: str) -> CellValue:
         title, lo, hi = ref
         if hi is None:
             raise ValueError("expected a rectangular range")
@@ -141,15 +201,16 @@ class Sheet:
         c, d = hi
         if c < a or d < b or (c - a + 1) * (d - b + 1) > MAX_CELLS:
             raise ValueError("unsupported range")
-        return number(
-            sum(
-                self.value((title or current, r, col))
-                for r in range(a, c + 1)
-                for col in range(b, d + 1)
-            )
-        )
+        exact = Fraction()
+        approx = 0.0
+        for r in range(a, c + 1):
+            for col in range(b, d + 1):
+                value = self.value((title or current, r, col))
+                exact = bounded_ratio(exact + value.exact, partial_sum=True)
+                approx = None if approx is None or value.floating is None else approx + value.floating
+        return CellValue(bounded_ratio(exact), approx)
 
-    def calculate(self, text: str, current: str) -> Decimal:
+    def calculate(self, text: str, current: str) -> CellValue:
         """Translate a closed list of Excel tokens into the safe arithmetic evaluator."""
         parts = tokens(text)
         atoms = {}
@@ -166,7 +227,7 @@ class Sheet:
             if kind == "OPERAND" and sub == "RANGE" and value[2] is None:
                 amount = self.value((value[0] or current, *value[1]))
             elif kind == "OPERAND" and sub == "NUMBER" and NUMERIC.fullmatch(value):
-                amount = number(value)
+                amount = CellValue.literal(value)
             elif kind == "OPERAND" and sub == "ERROR":
                 raise Broken("worksheet contains an error reference")
             elif (
@@ -180,14 +241,9 @@ class Sheet:
             else:
                 raise ValueError("unsupported function or operand")
             symbol = f"v{len(atoms)}"
-            atoms[symbol] = Quantity(symbol, amount, "1", "1", kind="observed")
+            atoms[symbol] = amount
             expr.append(symbol)
-        try:
-            return evaluate(" ".join(expr), atoms, "1")
-        except ValueError as exc:
-            if str(exc) == "zero denominator":
-                raise Broken("zero denominator") from exc
-            raise
+        return arithmetic(expression(" ".join(expr))[0], atoms)
 
 
 def check_formulas(
@@ -225,11 +281,18 @@ def check_formulas(
                 checks.append(result(key, State.FAIL, actual, expected, **meta))
                 continue
             amount = sheet.value(target)
+            agrees = amount.agrees(expected_value, tolerance)
+            if agrees is None:
+                estimate = "an undefined result" if amount.floating is None else str(amount.floating)
+                meta["reason"] = (
+                    f"Exact arithmetic agrees but binary64 gives {estimate}. "
+                    "Check numerical stability, units and the required tolerance."
+                )
             checks.append(
                 compare(
                     key,
-                    within(amount, expected_value, tolerance),
-                    amount,
+                    agrees,
+                    describe(amount.exact),
                     expected_value,
                     tolerance=str(tolerance),
                     **meta,
