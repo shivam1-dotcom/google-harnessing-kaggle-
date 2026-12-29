@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
-from .evidence import Requirement, stable
+from .evidence import Requirement, stable, unit
 
 ACTION = re.compile(
     r"(?<!\.)\b(save|write|create|deliver|deliverables?|export|submit|produce|return|attach|provide|update|place|put|outputs?|modify|edit|change|replace|overwrite|generate|pack|package|archive|zip|include)\b",
@@ -21,8 +21,11 @@ HARD = re.compile(r"\b(must|shall|required|exactly|no more than|at least|never|d
 SOFT = re.compile(r"\b(prefer|ideally|if possible|optionally|may)\b", re.I)
 FILE = re.compile(
     r"""(?:"([^"\n]+\.[a-zA-Z0-9]{1,8})"|'([^'\n]+\.[a-zA-Z0-9]{1,8})'|"""
-    r"\x60([^\x60\n]+\.[a-zA-Z0-9]{1,8})\x60|(?<![\w.])((?:/|\.?/)?[\w./+-]+\.[A-Za-z][\w]{0,7}))(?![\w/])"
+    r"\x60([^\x60\n]+\.[a-zA-Z0-9]{1,8})\x60|(?<![\w.])"
+    r"(?!(?i:e\.g|i\.e|u\.k|u\.s)\.(?=[\s,;:]))"
+    r"((?:/|\.?/)?[\w./+-]+\.[A-Za-z][\w]{0,7}))(?![\w/])"
 )
+SENTENCE = re.compile(r"(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\bU\.S\.)(?<!\bU\.K\.)(?<=[.!?])\s+", re.I)
 READ_ONLY = re.compile(
     r"\b(read|given|from|use|using|inputs?|based on|refer to|supplied|provided|sources?|in accordance with)\b",
     re.I,
@@ -155,8 +158,55 @@ def destination(path: str, workdir: str = "/app") -> str:
     return normalized
 
 
+def technical_token(m: re.Match) -> bool:
+    """Separate unquoted unit notation and tagged assets from requested paths."""
+    value = m[4]
+    if not value or len(value) > 80 or "/" in value:
+        return False
+    before = m.string[max(0, m.start() - 180) : m.start()]
+    if re.search(
+        r"\b(?:for|of|at|with|on|by|from|matching)\s+(?:the\s+)?(?:item\s+)?"
+        r"(?:tag|asset|id|identifier|member|circuit|serial number)\s*[:=#]?\s*$",
+        before,
+        re.I,
+    ):
+        return bool(
+            FILE.search(before)
+            and re.fullmatch(r"[A-Z][\w-]*\d[\w-]*\.[A-Z][A-Za-z0-9]{0,5}", value)
+            and not re.search(
+                r"\.(?:XLSX?|DOCX?|PPTX?|CSV|TSV|PDF|PNG|JPE?G|TXT|IFC|DWG|DXF|JSON|ZIP)$", value, re.I
+            )
+        )
+    if not re.fullmatch(r"[A-Za-z]{1,8}\.[A-Za-z]{1,8}", value):
+        return False
+    if not (
+        re.search(r"(?:\[|\bunits?(?:\s+of)?\s+|\d\s+)$", before, re.I)
+        or re.search(r"\bin\s+(?:[A-Za-z]+\.[A-Za-z]+\s*(?:,\s*|and\s+))*$", before, re.I)
+        and FILE.search(before)
+    ):
+        return False
+    try:
+        unit(value.replace(".", "*"))
+        return True
+    except ValueError:
+        return False
+
+
 def extract_paths(line: str) -> list[tuple[int, str]]:
-    return [(m.start(), next(x for x in m.groups() if x is not None)) for m in FILE.finditer(line)]
+    return [
+        (m.start(), next(x for x in m.groups() if x is not None))
+        for m in FILE.finditer(line)
+        if not technical_token(m)
+    ]
+
+
+def example_only(prefix: str) -> bool:
+    start = max((m.end() for m in EXAMPLE.finditer(prefix)), default=0)
+    if not start:
+        return False
+    # A fresh directive after a contrast or semicolon ends the example.
+    end = re.search(r"(?:;|\bbut\b|\binstead\b|\bseparately\b)", prefix[start:], re.I)
+    return not end or not ACTION.search(prefix[start + end.end() :])
 
 
 # A directory is a qualifier for named files, never a new writable subtree.
@@ -208,7 +258,7 @@ def directory_clause(line: str, workdir: str) -> tuple[str, str]:
 # sentence, notably a no-edit clause, is not a reason to discard a primary.
 _ACCESS = (
     r"(?:read(?:ing)?|open(?:ing)?|access(?:ing)?|inspect(?:ing)?|consult(?:ing)?|"
-    r"refer(?:ring)?\s+to|us(?:e|ing)|load(?:ing)?|examin(?:e|ing)|retriev(?:e|ing))"
+    r"refer(?:ring)?\s+to|us(?:e|ing)|load(?:ing)?|examin(?:e|ing)|retriev(?:e|ing)|touch(?:ing)?)"
 )
 _OP = rf"(?:{_ACCESS}|modify|overwrite|edit|change|delete|copy)"
 _THEN = r"(?:\s*,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+)"
@@ -222,7 +272,7 @@ _BAN = re.compile(
 )
 _PASSIVE_BAN = re.compile(
     r"\s+(?:(?:must|shall|may|should)\s+not|must\s+never)\s+be\s+"
-    r"(?:read|opened|accessed|inspected|consulted|used|loaded|examined)\b",
+    r"(?:read|opened|accessed|inspected|consulted|used|loaded|examined|touched)\b",
     re.I,
 )
 _CONTINUATION = re.compile(r"\s*(?:,|(?:,\s*)?(?:and|or|nor)|&)\s*(?:(?:the|file)\s+){0,2}", re.I)
@@ -286,6 +336,8 @@ def file_conditions(
     paths: list[str | None] = []
 
     def mark(m):
+        if technical_token(m):
+            return m[0]
         try:
             name = next(x for x in m.groups() if x)
             value = destination(name, workdir)
@@ -339,7 +391,7 @@ class Contracts:
         lines = (
             (sentence.strip(), bool(LIST_ITEM.match(raw)))
             for raw in text.splitlines()
-            for sentence in re.split(r"(?<=[.!?])\s+", LIST_ITEM.sub("", raw))
+            for sentence in SENTENCE.split(LIST_ITEM.sub("", raw))
         )
         for line, listed in lines:
             if not line:
@@ -403,10 +455,10 @@ class Contracts:
                     and not name.startswith("/")
                     and not re.search(r"\bseparately\b", prefix, re.I)
                 ):
-                    if not SOFT.search(prefix) and not EXAMPLE.search(prefix):
+                    if not SOFT.search(prefix) and not example_only(prefix):
                         result.members.setdefault(package, set()).add(posixpath.normpath(name))
                     continue
-                if EXAMPLE.search(prefix):
+                if example_only(prefix):
                     continue
                 relative = not name.startswith("/")
                 if relative and path in excluded:
