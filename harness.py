@@ -32,7 +32,7 @@ from axiom.projection import focus as register_focus
 from axiom.repair import Amendment, FormulaChoice, Regression, RejectedMethod, Transaction
 from axiom.requirements import Contracts
 from axiom.schedules import ProposedSchedule, Schedule
-from axiom.tools import APP_TOOLS, TOOLS
+from axiom.tools import APP_TOOLS, catalog
 from axiom.transfer import Transfer, agreement_required
 from axiom.upstream import clip, parse_arguments, tool
 
@@ -207,7 +207,7 @@ class Worker:
         self.claims = {}
         self.checks = []
         self.images = []
-        self.tools = TOOLS + (APP_TOOLS if session.mcp_servers else [])
+        self.tools = catalog(session.instruction) + (APP_TOOLS if session.mcp_servers else [])
         if self.contracts.excluded:
             self.tools = [t for t in self.tools if t["function"]["name"] != "bash"]
         self.standard = self.tools

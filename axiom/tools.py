@@ -1,13 +1,37 @@
 """Small function catalog. Schemas are shared by local and sponsored deployments."""
 
+import re
+
 from .checks.engineering import EXPLANATIONS, METHODS
 from .upstream import tool
+from .worksheet import requested as wants_formulas
 
 S = {"type": "string"}
 INTEGER = {"type": "integer"}
 OBJ = {"type": "object"}
 SS = {"type": "array", "items": S}
 OBJECTS = {"type": "array", "items": OBJ}
+STATIC = "No formulas in spreadsheet cells."
+LIVE = (
+    "For live XLSX formulas put each input once in a numeric {{input}} cell and "
+    "use {{result:formula}} as a whole cell for each calculated quantity. "
+    "Use distinct keys for different rows. No raw Excel formulas. "
+    "The tool converts units, verifies arithmetic and stores numeric caches."
+)
+
+
+def catalog(instruction):
+    if not wants_formulas(instruction) or not re.search(
+        r"\b(?:xlsx|workbooks?|worksheets?|excel|spreadsheets?)\b", instruction, re.I
+    ):
+        return TOOLS.copy()
+    items = []
+    for spec in TOOLS:
+        f = spec["function"]
+        if f["name"] == "linked_outputs":
+            spec = {**spec, "function": {**f, "description": f["description"].replace(STATIC, LIVE)}}
+        items.append(spec)
+    return items
 
 
 def obj(required, /, **props):
@@ -235,7 +259,7 @@ TOOLS = [
         "Use rows of strings for CSV/TSV/XLSX or text for MD/TXT/JSON/DOCX, with {{variable}}, {{variable:2}} or {{variable:unit}}. "
         "Use {{input:revision}} for the verified issue IDs of a cited primary input. "
         "A digit sets minimum decimal places without discarding precision. Use {{variable:fixed2}} only to intentionally round to two places. "
-        "Unit 1 means dimensionless. All files need at least one reference. No formulas in spreadsheet cells. "
+        f"Unit 1 means dimensionless. All files need at least one reference. {STATIC} "
         "Optionally set archive to a ZIP destination and use relative member names as output paths. "
         "In that case only the package will be written and all its members are reopened after each revision.",
         ["inputs", "calculations", "outputs"],

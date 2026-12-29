@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from time import perf_counter
 
-from . import render
+from . import render, worksheet
 from .archive import names_unique
 from .checks import Check, State, compare, result
 from .checks.ramps import bind_ramps
@@ -170,6 +170,7 @@ class Project:
                 raise ValueError("unknown output dependency")
             if not deps:
                 raise ValueError("use write_file for an unlinked output")
+            worksheet.bind(spec, self.facts, self.calcs, render.TOKEN)
             self.specs[path] = spec
             d = Deliverable(
                 stable("file", path),

@@ -9,12 +9,14 @@ import re
 from dataclasses import replace
 from pathlib import PurePosixPath
 
+from . import worksheet
 from .archive import pack, unpack
 from .checks import State, result
 from .checks.files import TABLE, inspect_file
+from .checks.sources import Formula
 from .evidence import Quantity, number
 
-TOKEN = re.compile(r"\{\{([A-Za-z][A-Za-z0-9_]*)(?::(unit|revision|(?:fixed)?[0-9]))?\}\}")
+TOKEN = re.compile(r"\{\{([A-Za-z][A-Za-z0-9_]*)(?::(unit|revision|formula|(?:fixed)?[0-9]))?\}\}")
 
 
 def citations(spec: dict) -> set[str]:
@@ -55,16 +57,23 @@ def material(spec: dict, facts: dict[str, Quantity]):
         if len(groups) != 1 or len(next(iter(groups))) != 1:
             raise ValueError("record does not have a single governing issue")
 
-    def fill(value):
+    def fill(value, at=""):
         if type(value) in (int, float):
             number(value)
             return value
         if not isinstance(value, str):
             raise ValueError("templates use strings or numbers")
+        link = spec.get("_links", {}).get(at)
+        if link is not None:
+            if not isinstance(link, worksheet.Link) or value != "{{" + link.key + ":formula}}":
+                raise ValueError("worksheet binding changed")
+            return link.formula
 
         def sub(m):
             q = facts[m[1]]
             fmt = m[2] or ""
+            if fmt == "formula":
+                raise ValueError("use {{result:formula}} as a whole linked XLSX cell")
             if fmt == "unit":
                 return q.unit
             if fmt == "revision":
@@ -91,6 +100,13 @@ def material(spec: dict, facts: dict[str, Quantity]):
             or sum(map(len, rows)) > 50000
         ):
             raise ValueError("empty or oversized table")
+        if "_links" in spec:
+            from openpyxl.utils import get_column_letter
+
+            return [
+                [fill(v, get_column_letter(j) + str(i)) for j, v in enumerate(r, 1)]
+                for i, r in enumerate(rows, 1)
+            ]
         return [[fill(v) for v in r] for r in rows]
     return fill(spec["text"])
 
@@ -123,8 +139,16 @@ def render(spec: dict, facts: dict[str, Quantity], previous: bytes | None = None
         ws = wb.active
         ws.title = spec.get("sheet", "Schedule")
         ws.freeze_panes = "A2"
+        if "_links" in spec:
+            wb.calculation.calcMode = "auto"
+            wb.calculation.fullCalcOnLoad = True
         for row in body:
-            if any(isinstance(x, str) and (x.startswith("=") or len(x) > 32767) for x in row):
+            if any(
+                isinstance(x, str)
+                and not isinstance(x, Formula)
+                and (x.startswith("=") or len(x) > 32767)
+                for x in row
+            ):
                 raise ValueError("use linked calculations for numeric cells")
             ws.append(row)
         for cell in ws[1]:
@@ -137,6 +161,8 @@ def render(spec: dict, facts: dict[str, Quantity], previous: bytes | None = None
         out = io.BytesIO()
         wb.save(out)
         wb.close()
+        if "_links" in spec:
+            return worksheet.cache_new(out.getvalue(), worksheet.obligations(spec, facts))
         return out.getvalue()
     if ext == ".docx":
         from docx import Document
@@ -176,7 +202,8 @@ def verify(spec: dict, raw: bytes | None, facts: dict[str, Quantity]):
         ]
     value = material(spec, facts)
     kwargs = {"expected_rows": value} if isinstance(value, list) else {"expected_text": value}
-    return inspect_file(
+    rules = worksheet.obligations(spec, facts) if "_links" in spec else None
+    checks = inspect_file(
         spec["path"],
         raw,
         headers=spec.get("headers", ()),
@@ -184,5 +211,9 @@ def verify(spec: dict, raw: bytes | None, facts: dict[str, Quantity]):
         sheet=spec.get("sheet", ""),
         id_field=spec.get("id_field", ""),
         ids=spec.get("ids", ()),
+        formulas=rules,
         **kwargs,
     )
+    if rules and raw:
+        checks.append(worksheet.check_cache(spec, raw, value, rules))
+    return checks

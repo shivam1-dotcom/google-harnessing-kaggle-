@@ -69,12 +69,12 @@ class Formula(str):
 
 
 @contextmanager
-def workbook(raw: bytes):
+def workbook(raw: bytes, *, data_only: bool = False):
     """Keep a single, read-only view while resolving internal sheet references."""
     import openpyxl
 
     guard_zip(raw)
-    wb = openpyxl.load_workbook(io.BytesIO(raw), data_only=False, read_only=True, keep_links=False)
+    wb = openpyxl.load_workbook(io.BytesIO(raw), data_only=data_only, read_only=True, keep_links=False)
     try:
         yield wb
     finally:

@@ -30,6 +30,7 @@ from .render import display
 from .requirements import EXAMPLE, FILE, Contracts, destination, extract_paths, prohibited
 from .symbols import bind, choices, symbols
 from .upstream import tool
+from .worksheet import requested as wants_formulas
 
 EXTENSIONS = {".txt", ".md", ".csv", ".tsv"}
 ENTITY = SUBJECTS | {
@@ -178,6 +179,9 @@ def describe(c: Contracts, *, schedule=False) -> Layout | None:
         return None
     sheet = ""
     if ".xlsx" in kinds:
+        if wants_formulas(c.instruction):
+            # The static compact form cannot fulfill a live workbook requirement.
+            return None
         sheets = set(FILENAME.findall(c.instruction))
         if len(sheets) != 1:
             return None
