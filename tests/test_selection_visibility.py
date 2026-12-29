@@ -10,13 +10,13 @@ from axiom.projection import Projection
 from axiom.requirements import Contracts
 
 PATH = "/app/ledger.xlsx"
-TARGET = "/app/sites.tsv"
+TARGET = "/app/summary.tsv"
 COLUMNS = ["Code", "Site"]
 KEYS = ["0005", "R2"]
 QUERY = dict(columns=COLUMNS, ids=KEYS, id_field="Code", sheet="Lines", header_row=3)
 BRIEF = (
     "Read ledger.xlsx sheet Lines. Extract Code IDs 0005, R2 in this order. "
-    "Write sites.tsv with columns Code, Site. Preserve literal values."
+    "Write summary.tsv with columns Code, Site. Preserve literal values."
 )
 
 

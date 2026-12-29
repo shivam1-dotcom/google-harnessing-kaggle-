@@ -18,7 +18,7 @@ from .checks.files import select_rows
 from .checks.sources import ACTIVE, MAX_BYTES
 from .evidence import Deliverable, Graph, Source, stable
 from .io import TaskIO, sha
-from .requirements import Contracts
+from .requirements import FILE, Contracts, destination, technical_token
 
 DELIMITERS = {".csv": ",", ".tsv": "\t"}
 REGISTER = frozenset({*DELIMITERS, ".xlsx"})
@@ -35,6 +35,25 @@ TRANSFORM = re.compile(
 NUMBER = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?")
 
 
+def directions(c: Contracts, source: str, target: str) -> str:
+    """Names carry no instructions, requested values, or selection criteria."""
+
+    def mask(match: re.Match) -> str:
+        if not technical_token(match):
+            name = next(group for group in match.groups() if group)
+            try:
+                path = destination(name, c.workdir)
+            except ValueError:
+                return match[0]
+            if path in (source, target) and PurePosixPath(path).suffix.lower() in REGISTER | REPORTS:
+                # A non-word sentinel keeps words apart without forming a new
+                # phrase or treating the dot in the extension as a sentence end.
+                return "\0"
+        return match[0]
+
+    return FILE.sub(mask, c.instruction)
+
+
 def focus(c: Contracts) -> bool:
     if (
         len(c.sources) != 1
@@ -44,7 +63,6 @@ def focus(c: Contracts) -> bool:
         or c.ambiguous
         or c.denied
         or len(c.instruction) > 1800
-        or not SUBSET.search(c.instruction)
     ):
         return False
     source = next(iter(c.sources))
@@ -54,6 +72,7 @@ def focus(c: Contracts) -> bool:
         and request.strength == "hard"
         and PurePosixPath(source).suffix.lower() in REGISTER
         and PurePosixPath(path).suffix.lower() in REPORTS
+        and SUBSET.search(directions(c, source, path)) is not None
     )
 
 
@@ -117,8 +136,9 @@ class Coverage:
         if not focus(c):
             return None
         origin = next(iter(c.sources))
-        conditions = list(HOLD.finditer(c.instruction))
-        queries = list(ID_LIST.finditer(c.instruction))
+        text = directions(c, origin, next(iter(c.outputs)))
+        conditions = list(HOLD.finditer(text))
+        queries = list(ID_LIST.finditer(text))
         if (
             len(conditions) != 1
             or len(queries) != 1
@@ -234,26 +254,24 @@ class Projection:
             or ext not in DELIMITERS
         ):
             raise ValueError("use a named register and a required new CSV or TSV destination")
+        if len(c.instruction) > 32000:
+            raise ValueError("spell requested IDs and columns exactly as in the task")
+        text = directions(c, origin, path)
         if (
             not columns
             or selection["id_field"] not in columns
-            or TRANSFORM.search(c.instruction)
-            or not SUBSET.search(c.instruction)
+            or TRANSFORM.search(text)
+            or not SUBSET.search(text)
         ):
             raise ValueError("literal copy needs all headings including the ID and no transformations")
         if selection["missing"] or selection["repeated"]:
             raise ValueError("missing or repeated IDs prevent an exact projection")
-        if (
-            len(columns) > 120
-            or len(c.instruction) > 32000
-            or any(
-                not re.search(r"(?<![\w-])" + re.escape(x) + r"(?![\w-])", c.instruction)
-                for x in [*ids, *columns]
-            )
+        if len(columns) > 120 or any(
+            not re.search(r"(?<![\w-])" + re.escape(x) + r"(?![\w-])", text) for x in [*ids, *columns]
         ):
             raise ValueError("spell requested IDs and columns exactly as in the task")
-        check_list(c.instruction, "IDs", ids)
-        check_list(c.instruction, "columns", columns)
+        check_list(text, "IDs", ids)
+        check_list(text, "columns", columns)
         headings = selection["headings"]
         if [row[1] for row in selection["rows"]] != ids:
             raise ValueError("incorrect selection order")
@@ -395,12 +413,12 @@ class RegisterRequest:
 
     @classmethod
     def bind(cls, c: Contracts):
-        text = c.instruction
-        if len(text) > 8000 or c.conditions or not focus(c) or not VERBATIM.search(text):
+        if c.conditions or not focus(c):
             return None
         source = next(iter(c.sources))
         dest = next(iter(c.outputs))
-        if PurePosixPath(dest).suffix.lower() not in DELIMITERS:
+        text = directions(c, source, dest)
+        if PurePosixPath(dest).suffix.lower() not in DELIMITERS or not VERBATIM.search(text):
             return None
         try:
             ref = PurePosixPath(source).relative_to(c.workdir).as_posix()
@@ -415,7 +433,7 @@ class RegisterRequest:
             + re.escape(source)
             + r")(?:(?i: (?:on )?(?:sheet|worksheet|tab) (?:named )?)(?P<sheet>[\w-]{1,31}))?"
             r"[ \t]*(?:\.(?=\s)|\n)",
-            text,
+            c.instruction,
         )
         if not opened or (PurePosixPath(source).suffix.lower() == ".xlsx") != bool(opened["sheet"]):
             return None
