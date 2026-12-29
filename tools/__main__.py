@@ -23,6 +23,8 @@ def arguments():
         ("test", "Run all offline unit, fault and integration tests"),
         ("synthetic", "Run the real entry point with a local scripted model and evaluator"),
         ("experiment", "Register and run matched synthetic trials"),
+        ("transfer", "Test fixed versus selective repair on four artificial engineering families"),
+        ("demo", "Save the synthetic before and after files with their evidence trace"),
         ("stress", "Compare deterministic schedulers at matched read budgets"),
         ("pilot", "Show official launch blockers or run explicitly with a gated local worker"),
         ("ingest", "Import a real generation trial into the private ledger"),
@@ -39,15 +41,17 @@ def arguments():
             p.add_argument("--offline", action="store_true")
         if name in {"test", "synthetic"}:
             p.add_argument("--junit", type=Path)
-        if name in {"experiment", "stress", "pilot", "report", "compare"}:
+        if name in {"experiment", "stress", "pilot", "report", "compare", "demo", "transfer"}:
             p.add_argument(
                 "--output",
                 type=Path,
-                required=name in {"experiment", "stress"},
+                required=name in {"experiment", "stress", "demo", "transfer"},
                 default=WORK / "report" if name == "report" else None,
             )
         if name == "experiment":
-            p.add_argument("--arms", nargs="+", choices=list("BCDE"), default=list("BCD"))
+            p.add_argument("--arms", nargs="+", choices=list("BCDE"), default=list("BCDE"))
+        if name == "transfer":
+            p.add_argument("--seed", type=int, default=610003)
         if name == "pilot":
             p.add_argument("--entry", type=Path, default=audit.ROOT)
             p.add_argument("--split", type=Path, default=WORK / "pilots.json")
@@ -81,6 +85,15 @@ def print_json(data):
 
 def execute(args):
     cmd = args.command
+    if cmd == "demo":
+        from .demo import generate
+
+        print_json(asyncio.run(generate(args.output)))
+        return 0
+    if cmd == "transfer":
+        from .transfer import run
+
+        return asyncio.run(run(args.seed, args.output))
     if cmd == "contract":
         from .contract import check
 
