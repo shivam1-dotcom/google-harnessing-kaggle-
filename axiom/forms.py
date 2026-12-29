@@ -20,7 +20,7 @@ from pathlib import PurePosixPath
 import taskbridge
 
 from .checks import State, result
-from .checks.relations import rectangle
+from .checks.relations import ASSUMPTION, rectangle, simple_supports
 from .checks.sources import ACTIVE, TITLE_FIELDS, issue_ids, read_series, resolve
 from .evidence import Deliverable, Graph, convert, expression, key_name, stable, unit
 from .io import sha
@@ -281,7 +281,13 @@ class Form:
 
     @cached_property
     def relations(self):
-        return rectangle(self.instructions, self.layout, self.catalog, self.symbols)
+        return rectangle(self.instructions, self.layout, self.catalog, self.symbols) or simple_supports(
+            self.instructions, self.layout, self.catalog, self.symbols
+        )
+
+    @property
+    def assumptions(self):
+        return sorted({r.assumption for r in self.relations if r.assumption})
 
     def preview(self):
         """Lead with the variables so formulas stay linked to future readings."""
@@ -309,6 +315,8 @@ class Form:
             return ""
         reverse = {key: name for name, key in self.symbols.items()}
         lines = ["Calculated results"]
+        for assumption in self.assumptions:
+            lines.append("Assumption. " + assumption)
         for key, (name, _) in self.layout.columns.items():
             fact = project.facts[key]
             method = bind(project.calcs[key]["expression"], reverse)
@@ -336,6 +344,13 @@ class Form:
     @property
     def schema(self):
         props = {}
+        if ASSUMPTION in self.assumptions:
+            props["assume_full_span"] = {
+                "type": "boolean",
+                "description": "Set true only if this assumption is justified. "
+                + ASSUMPTION
+                + " Otherwise use show_tools.",
+            }
         if not self.layout.record:
             props["record"] = {
                 "type": "string",
@@ -364,6 +379,10 @@ class Form:
         )
 
     def compile(self, args):
+        if ASSUMPTION in self.assumptions and args.get("assume_full_span") is not True:
+            raise ValueError(
+                "confirm the full-span assumption explicitly or use show_tools for a different load model"
+            )
         row_id = self.layout.record or args.get("record", "")
         if not RECORD.fullmatch(row_id) or not re.search(
             r"(?<![\w-])" + re.escape(row_id) + r"(?![\w-])", self.instructions
@@ -386,7 +405,8 @@ class Form:
                         "use named inputs and small dimensionless factors only. Units convert automatically"
                     )
             used.update(self.inputs.keys() & set(deps))
-            calculations.append(dict(key=key, unit=label, expression=formula))
+            assumptions = [r.assumption for r in self.relations if r.target == key and r.assumption]
+            calculations.append(dict(key=key, unit=label, expression=formula, assumptions=assumptions))
             cells.append("{{" + key + "}}")
             lines.append(name + " = " + cells[-1] + " " + label)
         if not used:

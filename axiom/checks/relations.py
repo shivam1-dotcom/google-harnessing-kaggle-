@@ -9,6 +9,7 @@ not proofs of the full method.
 from __future__ import annotations
 
 import re
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from math import prod
@@ -16,14 +17,16 @@ from time import perf_counter
 
 from ..evidence import Quantity, convert, evaluate, number, unit
 from . import Check, State, compare, result
+from .statics import reduce_loads
 
 
 @dataclass(frozen=True)
-class Product:
+class PhysicalRelation(ABC):
     target: str
     caption: str
     factors: tuple[tuple[str, str], ...]
     unit: str
+    assumption: str = ""
 
     @property
     def key(self):
@@ -36,8 +39,9 @@ class Product:
             + " and ".join(role for role, _ in self.factors)
         )
 
-    def expected(self, facts):
-        return prod(convert(facts[key].value, facts[key].unit, "m") for _, key in self.factors)
+    @abstractmethod
+    def expected(self, facts: dict[str, Quantity]) -> Decimal:
+        """Compute a separate expectation in the displayed check unit."""
 
     def observe(self, facts):
         q = facts[self.target]
@@ -78,6 +82,128 @@ class Product:
             )
         except (KeyError, ValueError, ArithmeticError, TypeError):
             return result(self.key, State.UNKNOWN, "unsupported relation", self.caption, **meta)
+
+
+@dataclass(frozen=True)
+class Product(PhysicalRelation):
+    def expected(self, facts):
+        return prod(convert(facts[key].value, facts[key].unit, "m") for _, key in self.factors)
+
+
+@dataclass(frozen=True)
+class BeamResult(PhysicalRelation):
+    component: str = "total"
+
+    def expected(self, facts):
+        x, w = (facts[key] for _, key in self.factors)
+        span = convert(x.value, x.unit, "m")
+        intensity = convert(w.value, w.unit, "N/m")
+        if span <= 0 or intensity <= 0:
+            raise ValueError("positive span and loading required")
+        zero = Decimal(0)
+        actions = reduce_loads(
+            a=zero, b=span, start=zero, end=span, line_from=-intensity, line_to=-intensity
+        )
+        left, right = actions.reactions()
+        return {"total": -actions.force, "left": left, "right": right}[self.component]
+
+
+SIMPLE = re.compile(r"\bsimply[- ]supported\b", re.I)
+LINE = re.compile(r"\b(?:uniform(?:ly distributed)?\s+(?:line\s+)?load|UDL)\b", re.I)
+ENTIRE = re.compile(
+    r"\b(?:over|across|along|throughout|covering|on)\s+(?:(?:its|the)\s+)?"
+    r"(?:entire|full|whole)\s+(?:span|length|beam)\b|\bfull[- ]span\s+(?:uniform|UDL)\b",
+    re.I,
+)
+COMPLEX = re.compile(
+    r"\b(?:point|moment|overhang\w*|offset\w*|self[- ]?weight|additional|incline\w*|slope\w*|"
+    r"oblique|horizontal|axial|fixed|twist\w*|cantilever\w*|intermediate|continuous|couple|"
+    r"partial\w*|segments?|zones?|portions?|starts?|ends? at|between|quarter|central|middle|third|half|"
+    r"first (?!read|verify|write|open)|last|line load (?:only|restricted)|restricted|west edge|east edge|"
+    r"imposed displacement|separate spans|multi[- ]?span|not loaded|from x|second (?:uniform|load)|"
+    r"concentrated|triangular|trapezoid\w*|vary\w*|vari\w*|non[- ]?uniform|patch|"
+    r"negative|signed|factor\w*|combine\w*|ignore|except|unless|instead|"
+    r"not (?:a |an )?(?:uniform|simply|over|on|fully)|moving|dynam\w*|loaded length|"
+    r"(?:do not|never|don['’]t|without|no|avoid|cannot)\s+(?:make\s+)?(?:any\s+)?assum\w*)\b"
+    r"|\d\s*(?:k?N|m|mm|ft|%)\b|\b(?:from|at)\s+\d",
+    re.I,
+)
+ASSUMPTION = "The uniform line load acts over the full span between supports."
+
+
+def simple_supports(instruction, layout, catalog, aliases) -> tuple[BeamResult, ...]:
+    """A compact schedule is appropriate only under established static assumptions."""
+    if (
+        not layout.record
+        or len(aliases) != 2
+        or "assume_full_span" in layout.columns
+        or not SIMPLE.search(instruction)
+        or not LINE.search(instruction)
+        or COMPLEX.search(instruction)
+        or not re.search(r"\b(?:positive|magnitudes?)\b", instruction, re.I)
+        or not re.search(r"\b(?:reaction\w*|resultant)\b", instruction, re.I)
+    ):
+        return ()
+    by_unit = {catalog[k]["unit"]: (name, k) for name, k in aliases.items()}
+    if set(by_unit) != {"m", "N/m"} or any(number(catalog[k]["value"]) <= 0 for k in aliases.values()):
+        return ()
+    span, load = by_unit["m"], by_unit["N/m"]
+    if span[0] not in {
+        "span",
+        "length",
+        "clear_span",
+        "span_length",
+        "beam_length",
+        "l",
+        "input_span",
+        "input_length",
+    }:
+        return ()
+    if load[0] not in {
+        "line_load",
+        "load",
+        "distributed_load",
+        "uniform_load",
+        "w",
+        "intensity",
+        "udl",
+        "load_intensity",
+        "input_load",
+        "force_per_length",
+    }:
+        return ()
+    if "span" not in span[0] and not re.search(r"\b(?:span|spans|length)\b", instruction, re.I):
+        return ()
+    assumption = "" if ENTIRE.search(instruction) else ASSUMPTION
+    checks = []
+    for key, (name, label) in layout.columns.items():
+        if unit(label)[2] != "N":
+            continue
+        title = re.sub(r"[_-]+", " ", name.casefold())
+        if title in {
+            "left",
+            "right",
+            "left reaction",
+            "right reaction",
+            "left support reaction",
+            "right support reaction",
+        }:
+            component = title.split()[0]
+            caption = "use moments about the opposite support with the resultant at midspan"
+        elif title in {
+            "total",
+            "total force",
+            "total load",
+            "resultant",
+            "resultant force",
+            "total downward force",
+        } or (title == "force" and re.search(r"\btotal\b", instruction, re.I)):
+            component = "total"
+            caption = "integrate the uniform line load along the span"
+        else:
+            return ()
+        checks.append(BeamResult(key, caption, (span, load), "N", assumption, component))
+    return tuple(checks)
 
 
 PLAN = re.compile(

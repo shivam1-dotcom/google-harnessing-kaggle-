@@ -16,6 +16,7 @@ from axiom.checks import State, result
 from axiom.checks.claims import audit_claim
 from axiom.checks.engineering import invariant
 from axiom.checks.files import inspect_file, select_rows, summary
+from axiom.checks.relations import ASSUMPTION
 from axiom.control import Budget, Exhausted, StopRule
 from axiom.delivery import PendingFiles, collect
 from axiom.evidence import stable
@@ -761,6 +762,12 @@ class Worker:
         saved = [p for p in self.io.written if p in self.contracts.outputs]
         if saved:
             pieces.append("Saved during this session: " + ", ".join(sorted(saved)) + ".")
+        if ASSUMPTION not in pieces[0] and any(
+            ASSUMPTION in spec.get("assumptions", ())
+            for p in self.projects
+            for spec in p.calcs.values()
+        ):
+            pieces.append("Assumption. " + ASSUMPTION)
         if self.apps.actions:
             pieces.append(
                 "Application state: "

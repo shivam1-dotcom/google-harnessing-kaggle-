@@ -12,7 +12,7 @@ from . import render
 from .archive import names_unique
 from .checks import Check, State, compare, result
 from .checks.reading import Reader, primary_path
-from .checks.relations import Product
+from .checks.relations import PhysicalRelation
 from .checks.sources import Reading, issue_ids, verify_source
 from .control import Action, Budget, Scheduler, StopRule
 from .evidence import (
@@ -59,7 +59,7 @@ class Project:
     regenerated: list[str] = field(default_factory=list)
     changed: list[str] = field(default_factory=list)
     stop: StopRule = field(default_factory=StopRule)
-    relations: tuple[Product, ...] = ()
+    relations: tuple[PhysicalRelation, ...] = ()
 
     def __post_init__(self):
         if self.policy not in {"B", "C", "D", "E"}:
@@ -74,7 +74,7 @@ class Project:
         outputs: list[dict],
         archive: str = "",
         *,
-        relations: tuple[Product, ...] = (),
+        relations: tuple[PhysicalRelation, ...] = (),
     ) -> None:
         if not 0 < len(inputs) <= 100 or len(calculations) > 200 or not 0 < len(outputs) <= 32:
             raise ValueError("invalid project dimensions")
@@ -594,4 +594,7 @@ class Project:
             "checked": len(self.checks),
             "regenerated": self.regenerated,
             "recomputed": self.recomputed,
+            "calculation_assumptions": sorted(
+                {a for c in self.calcs.values() for a in c.get("assumptions", ())}
+            ),
         }

@@ -13,9 +13,23 @@ from time import perf_counter
 from ..evidence import convert, number, unit
 from . import Check, State, compare, result
 from .sources import rows_from, table_records
+from .statics import reduce_loads
 
 METHODS = {
     "vertical_equilibrium": {"x": "m", "force": "N"},
+    "two_support_actions": {
+        "a": "m",
+        "b": "m",
+        "start": "m",
+        "end": "m",
+        "line_from": "N/m",
+        "line_to": "N/m",
+        "at": "m",
+        "point": "N",
+        "couple": "N*m",
+        "left": "N",
+        "right": "N",
+    },
     "rectangular_clearance": {
         "west": "m",
         "east": "m",
@@ -54,6 +68,7 @@ METHODS = {
     },
 }
 EXPLANATIONS = {
+    "two_support_actions": "Per case supports a < b, reactions left/right. One linear load from start to end, point force at x=at, external couple. Use signed upward forces and CCW moments, zeros for absent loads. Require common frame.",
     "vertical_equilibrium": "signed vertical forces at x positions, including support reactions. Use resultants at centroids for distributed loads. No other applied moments.",
     "rectangular_clearance": "axis-aligned rectangular site and object in the same project frame, uniform setback.",
     "two_wire_dc": "resistive equal outgoing and return conductors. One-way length, single-conductor resistance per length at operating temperature, project-supplied derating and percent limit.",
@@ -129,7 +144,9 @@ def invariant(
                 **base,
             )
         )
-        if method == "rectangular_clearance" and (not frame or not frame_column):
+        if method in {"rectangular_clearance", "two_support_actions"} and (
+            not frame or not frame_column
+        ):
             return unknown("assert a common project frame")
         if frame and (not frame_column or any(r.get(frame_column) != frame for r in records)):
             return unknown("mixed or unidentified frames")
@@ -156,7 +173,36 @@ def invariant(
             near("moment", sum(moments), 0, "N*m", sum(map(abs, moments)))
             return outcomes
         for key, row in zip(ids, data, strict=True):
-            if method == "rectangular_clearance":
+            if method == "two_support_actions":
+                left, right = row["left"], row["right"]
+                try:
+                    actions = reduce_loads(
+                        **{k: v for k, v in row.items() if k not in {"left", "right"}}
+                    )
+                except ValueError:
+                    test(
+                        key + "/range",
+                        False,
+                        "invalid geometry",
+                        "distinct ordered supports and a valid loaded segment",
+                    )
+                    continue
+                moment = right * actions.distance
+                near(
+                    key + "/vertical",
+                    actions.force + left + right,
+                    0,
+                    "N",
+                    actions.force_scale + abs(left) + abs(right),
+                )
+                near(
+                    key + "/moment",
+                    actions.moment + moment,
+                    0,
+                    "N*m",
+                    actions.moment_scale + abs(moment),
+                )
+            elif method == "rectangular_clearance":
                 valid = (
                     row["west"] < row["east"]
                     and row["south"] < row["north"]
