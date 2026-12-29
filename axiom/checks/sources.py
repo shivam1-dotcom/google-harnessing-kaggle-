@@ -597,14 +597,21 @@ def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = No
         )
     else:
         page = location.get("page", 1)
-        text = document(raw, path, page)
+        if ext == ".docx":
+            from .word import evidence_lines
+
+            lines = evidence_lines(raw, cache)
+            text = "\n".join(line for _, line in lines)
+        else:
+            text = document(raw, path, page)
         i, raw_value, label, row = labelled(text, field)
         if not isinstance(match, dict) or any(
             not isinstance(k, str) or not subject(k) or row.get(subject(k)) != identifier(v)
             for k, v in match.items()
         ):
             raise ValueError("expected an exact printed ID for this document")
-        selector, method = f"page {page} line {i} {field}", "labelled text"
+        position = lines[i - 1][0] if ext == ".docx" else f"page {page} line {i}"
+        selector, method = f"{position} {field}", "labelled text"
     return [
         _measurement(
             hashlib.sha256(raw).hexdigest(), path, row, selector, method, raw_value, label, field, match

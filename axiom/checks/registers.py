@@ -124,20 +124,27 @@ def read_tables(raw: bytes, path: str) -> list[Register]:
         book.close()
 
 
-def labelled_peer(raw: bytes, path: str, anchor: Reading) -> list[Reading]:
+def labelled_peer(raw: bytes, path: str, anchor: Reading, *, cache=None) -> list[Reading]:
     """Compare a bounded named text source against a printed, anchored ID."""
     field = anchor.field
     expected = {k: v for k, v in anchor.entity if subject(k)}
     if not expected:
         raise ValueError("no printed subject for document lookup")
-    text = document(raw, path)
+    if PurePosixPath(path).suffix.lower() == ".docx":
+        from .word import evidence_lines
+
+        if cache is None:
+            cache = {}
+        text = "\n".join(line for _, line in evidence_lines(raw, cache))
+    else:
+        text = document(raw, path)
     if not any(
         re.split(r"[:=]", line, maxsplit=1)[0].strip().casefold() == field
         for line in text.splitlines()
         if ":" in line or "=" in line
     ):
         raise NoMatch("different document quantity")
-    entries = read_series(raw, {"path": path, "field": field})
+    entries = read_series(raw, {"path": path, "field": field}, cache=cache)
     identified = dict(entries[0].entity)
     if not expected.keys() <= identified.keys():
         raise ValueError("document lacks identifying fields")

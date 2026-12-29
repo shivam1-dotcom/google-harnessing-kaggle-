@@ -14,7 +14,7 @@ from ..io import MAX_PROJECT, TaskIO
 from .registers import TABLES, discover, labelled_peer
 from .sources import ACTIVE, DRAFT, INTERMEDIATE, STALE, NoMatch, read_series, subject
 
-TEXT = frozenset({".txt", ".md"})
+TEXT = frozenset({".txt", ".md", ".docx"})
 
 
 def primary_path(io: TaskIO, path: str, output: str = "") -> str:
@@ -51,7 +51,9 @@ class Reader:
                 path = primary_path(self.io, path, self.output)
                 raw = await self.block(path)
                 if PurePosixPath(path).suffix.lower() in TEXT:
-                    options = await asyncio.to_thread(labelled_peer, raw, path, selected)
+                    options = await asyncio.to_thread(
+                        labelled_peer, raw, path, selected, cache=self.parsed
+                    )
                 else:
                     options = await asyncio.to_thread(discover, raw, path, locator, cache=self.parsed)
             except (taskbridge.Cancelled, Exhausted):
