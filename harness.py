@@ -1213,6 +1213,20 @@ class Worker:
             ):
                 self.method_evidence += 1
                 signal = stable("counterexample", choice.target, choice.expression), True
+                body = json.dumps(
+                    {
+                        "error": "Physical check failed. Nothing written.",
+                        "check": cause.check.key,
+                        "reason": cause.check.reason,
+                        "replacement": f"{choice.target} = {choice.expression}",
+                        "unit": cause.check.unit,
+                        "decision": (
+                            "The proposed change passed the method check. Verify the premises. "
+                            "If justified, call approve_formula with no arguments to save and check the files. "
+                            "Use revise_formula for a different expression or show_tools to replan."
+                        ),
+                    }
+                )
         remaining = round(self.budget.left, 2)
         cue = " Save a usable first version now." if self.budget.save_due else ""
         message = {

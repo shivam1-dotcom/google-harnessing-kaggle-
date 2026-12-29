@@ -1,5 +1,7 @@
 """Only a new, independently checked alternative is an observation."""
 
+import json
+
 import pytest
 
 from tests.simulator import call
@@ -24,6 +26,13 @@ async def test_one_malformed_correction_can_be_reconsidered(mistake, correct):
     assert len(ev.memory.promoted) == 1 and ev.memory.files[PATH].strip() == b"72 m"
     assert log["method_evidence"] == log["method_updates"] == log["confirmed_relations"] == 1
     assert "Nothing written" in seen[1]["messages"][-1]["content"]
+    prompt = seen[1]["messages"][-1]["content"].split("\nRemaining", 1)[0]
+    data = json.loads(prompt)
+    assert data["check"] == "physical/displacement"
+    assert data["unit"] == "m"
+    assert data["replacement"] == "displacement = acceleration*duration*duration/2"
+    assert "approve_formula with no arguments" in data["decision"]
+    assert "source verified" not in prompt.lower()
 
 
 @pytest.mark.asyncio
