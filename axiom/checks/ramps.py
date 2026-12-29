@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 
-from ..evidence import convert, number, unit
+from ..evidence import number, unit
 from .accumulation import segment
 from .relations import PhysicalRelation
 
@@ -33,8 +33,8 @@ class AccumulatedChange(PhysicalRelation):
         x, y = (facts[k] for _, k in self.factors)
         if x.frame and y.frame and x.frame != y.frame:
             raise ValueError("different coordinate references")
-        extent = convert(x.value, x.unit, self.coordinate)
-        level = convert(y.value, y.unit, self.source_unit)
+        extent = x.in_units(self.coordinate)
+        level = y.in_units(self.source_unit)
         if extent <= 0 or not level or (level < 0 and not self.signed):
             raise ValueError("invalid extent or unsupported sign convention")
         endpoint = level * extent if self.slope else level

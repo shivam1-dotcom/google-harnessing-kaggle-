@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
 from math import prod
 from time import perf_counter
 from typing import ClassVar
 
-from ..evidence import Quantity, convert, evaluate, number, unit
+from ..evidence import Quantity, number, unit
+from ..evidence import evaluate_exact as evaluate
 from . import Check, State, compare, result
 from .statics import reduce_loads
 
@@ -52,7 +54,7 @@ class PhysicalRelation(ABC):
 
     def observe(self, facts):
         q = facts[self.target]
-        return convert(q.value, q.unit, self.unit)
+        return q.in_units(self.unit)
 
     def challenges(self):
         """Axial probes do not expose a missing mixed term in a product."""
@@ -93,10 +95,10 @@ class PhysicalRelation(ABC):
                     variant = dict(facts)
                     for key, factor in changes:
                         q = variant[key]
-                        variant[key] = replace(q, value=number(q.value) * factor)
+                        variant[key] = q.with_exact(q.magnitude * Fraction(factor))
                     for target, spec in calculations.items():
                         value = evaluate(spec["expression"], variant, spec["unit"])
-                        variant[target] = replace(variant[target], value=value)
+                        variant[target] = variant[target].with_exact(value)
                         if target == self.target:
                             break
                     comparisons.append((self.observe(variant), self.expected(variant), description))
@@ -116,7 +118,7 @@ class PhysicalRelation(ABC):
 @dataclass(frozen=True)
 class Product(PhysicalRelation):
     def expected(self, facts):
-        return prod(convert(facts[key].value, facts[key].unit, "m") for _, key in self.factors)
+        return prod(facts[key].in_units("m") for _, key in self.factors)
 
 
 @dataclass(frozen=True)
@@ -133,8 +135,8 @@ class BeamResult(PhysicalRelation):
 
     def expected(self, facts):
         x, w = (facts[key] for _, key in self.factors)
-        span = convert(x.value, x.unit, "m")
-        intensity = convert(w.value, w.unit, "N/m")
+        span = x.in_units("m")
+        intensity = w.in_units("N/m")
         if span <= 0 or intensity <= 0:
             raise ValueError("positive span and loading required")
         zero = Decimal(0)

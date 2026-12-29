@@ -14,7 +14,7 @@ from .archive import pack, unpack
 from .checks import State, result
 from .checks.files import TABLE, inspect_file
 from .checks.sources import Formula
-from .evidence import Quantity, convert, number
+from .evidence import Quantity, number
 
 TOKEN = re.compile(
     r"\{\{([A-Za-z][A-Za-z0-9_]*)(?::(unit|revision|formula|as\([^(){}\r\n]{1,96}\)|(?:fixed)?[0-9]))?\}\}"
@@ -47,6 +47,13 @@ def display(q: Quantity, places: int | None = None, *, fixed: bool = False) -> s
         return plain
     if not fixed:
         places = max(places, len(plain.partition(".")[2]))
+    elif q.exact is not None:
+        # Round once, ties to even. A rounded decimal proxy can sit on the
+        # opposite side of a half-step from the exact value.
+        scale = 10**places
+        whole, tail = divmod(round(abs(q.exact) * scale), scale)
+        sign = "-" if q.exact < 0 else ""
+        return sign + str(whole) + (f".{tail:0{places}d}" if places else "")
     return f"{q.value:.{places}f}"
 
 
@@ -79,7 +86,7 @@ def material(spec: dict, facts: dict[str, Quantity]):
             if fmt.startswith("as("):
                 if ext != ".xlsx" or not TOKEN.fullmatch(value):
                     raise ValueError("use a converted variable as a whole numeric XLSX cell")
-                return format(convert(q.value, q.unit, fmt[3:-1]), "f")
+                return format(q.in_units(fmt[3:-1]), "f")
             if fmt == "unit":
                 return q.unit
             if fmt == "revision":

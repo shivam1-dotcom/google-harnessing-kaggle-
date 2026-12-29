@@ -23,14 +23,15 @@ from .evidence import (
     Finding,
     Graph,
     Quantity,
-    convert,
-    evaluate,
+    describe,
+    evaluate_exact,
     exact_convert,
     expression,
     key_name,
     number,
     stable,
     unit,
+    within,
 )
 from .io import MAX_PROJECT, TaskIO, sha
 from .repair import Regression, RejectedMethod, Transaction, merge_versions, prefer
@@ -279,12 +280,14 @@ class Project:
         spec = self.calcs[key]
         label = spec["unit"]
         try:
-            value = evaluate(spec["expression"], self.facts, label)
+            value = evaluate_exact(spec["expression"], self.facts, label)
         except ValueError as exc:
             raise ValueError(f"{key} ({label}): {exc}") from exc
         deps = self.graph.nodes["calc/" + key].inputs
         frame = next((self.facts[k].frame for k in deps if self.facts[k].frame), "")
-        q = Quantity(key, value, label, unit(label)[2], frame=frame, kind="inferred", lineage=deps)
+        q = Quantity(
+            key, None, label, unit(label)[2], frame=frame, kind="inferred", lineage=deps
+        ).with_exact(value)
         self.graph.put(q)
         self.facts[key] = q
 
@@ -315,16 +318,16 @@ class Project:
                     )
                 )
                 continue
-            v = evaluate(alt, self.facts, q.unit)
+            v = evaluate_exact(alt, self.facts, q.unit)
             tol = number(spec.get("tolerance", "1e-9"))
             if tol < 0:
                 raise ValueError("negative tolerance")
             checks.append(
                 compare(
                     "identity/" + key,
-                    abs(q.value - v) <= tol,
-                    q.value,
-                    v,
+                    within(q.magnitude, v, tol),
+                    describe(q.magnitude),
+                    describe(v),
                     unit=q.unit,
                     outputs=self.graph.outputs(key),
                     start=start,
@@ -564,7 +567,7 @@ class Project:
             q = self.facts[key]
             if change.get("frame", q.frame) != q.frame:
                 raise ValueError("review cannot change the coordinate frame")
-            proposals[key] = convert(change["value"], change["unit"], q.unit)
+            proposals[key] = exact_convert(change["value"], change["unit"], q.unit)
             old = fork.readings[key]
             additions = copy.deepcopy(change["sources"])
             if not additions:
@@ -612,7 +615,7 @@ class Project:
             if any(self.source_versions.get(path) != version for path, version in old_sources.items()):
                 raise Regression("the original evidence has changed")
             for key, proposed in proposals.items():
-                if decisions[key].value != proposed or decisions[key].state != State.PASS:
+                if decisions[key].exact != proposed or decisions[key].state != State.PASS:
                     raise Regression("proposed value lacks governing evidence")
             prior = {c.key: c.state for c in previous}
             for c in sources:
@@ -667,15 +670,16 @@ class Project:
             for name in cause:
                 choice = decisions[name]
                 original = self.facts[name]
-                if choice.value == original.value and original.revisions:
+                if choice.exact is None:
+                    raise Regression("missing exact authority")
+                if choice.exact == original.magnitude and original.revisions:
                     affected.update(
                         p for p, spec in self.specs.items() if name in render.citations(spec)
                     )
                 else:
                     affected.update(self.graph.outputs(name))
                 q = replace(
-                    original,
-                    value=choice.value,
+                    original.with_exact(choice.exact),
                     revisions=issue_ids(self.evidence[name], choice.proven)
                     if original.revisions
                     else (),
@@ -712,7 +716,7 @@ class Project:
 
             if any(new[k] != self.saved[k] for k in new.keys() - affected):
                 raise Regression("unaffected output changed")
-            if not accepted(new) or not any(new[p] != self.saved[p] for p in affected):
+            if not accepted(new) or not affected:
                 raise Regression("no measurable improvement")
             changed = {p: new[p] for p in affected}
             retained = await guard(changed) if guard else None
@@ -726,9 +730,11 @@ class Project:
                     retained,
                 ),
             )
-            self.changed = sorted(saved)
+            # A source check can improve even if fixed-format output is
+            # unchanged. The transaction re-reads those bytes and dependencies.
+            self.changed = sorted(p for p in saved if saved[p] != self.saved[p])
             self.saved.update(saved)
-            self.repairs += 1
+            self.repairs += int(bool(self.changed))
             self.record_files()
             self.checks = self.validate(self.saved) + corrected
             self.findings(self.checks)

@@ -680,7 +680,7 @@ def verify_source(
     checked = (
         None
         if choice.exact is None or q.value is None
-        else abs(Fraction(q.value) - choice.exact) <= (q.uncertainty or 0)
+        else abs(q.magnitude - choice.exact) <= (q.uncertainty or 0)
     )
     if q.revisions and checked is not None:
         issues = issue_ids(readings, choice.proven)
@@ -698,7 +698,7 @@ def verify_source(
     return compare(
         "source/" + q.id,
         checked,
-        q.value,
+        describe(q.magnitude) if q.value is not None else None,
         describe(choice.exact) if choice.exact is not None else None,
         unit=q.unit,
         start=start,

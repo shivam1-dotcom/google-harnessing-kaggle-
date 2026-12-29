@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import ClassVar
 
-from ..evidence import convert, number, unit
+from ..evidence import number, unit
 from .ramps import normal
 from .relations import PhysicalRelation
 
@@ -33,8 +33,7 @@ class SteadyBalance(PhysicalRelation):
         electrical = self.unit in {"W", "J"}
         bases = ("V", "A", "s") if electrical else ("m", "m", "m/s", "kg/m3")
         amount = [
-            convert(q.value, q.unit, label)
-            for q, label in zip(quantities, bases[: len(quantities)], strict=True)
+            q.in_units(label) for q, label in zip(quantities, bases[: len(quantities)], strict=True)
         ]
         if any(x <= 0 for x in amount):
             raise ValueError("positive magnitudes required")

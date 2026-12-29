@@ -11,7 +11,7 @@ import hashlib
 import json
 import re
 from collections import defaultdict, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Context, Decimal, Inexact, InvalidOperation
 from fractions import Fraction
 from typing import Literal
@@ -66,6 +66,27 @@ class Quantity:
     alternatives: tuple[str, ...] = ()
     kind: Kind = "unknown"
     revisions: tuple[str, ...] = ()
+    # Only non-representable results need a separate magnitude. The public
+    # decimal is a display value and must never silently become a new input.
+    exact: Fraction | None = None
+
+    def __post_init__(self) -> None:
+        if self.exact is not None and (
+            not isinstance(self.exact, Fraction)
+            or self.value != number(decimal_view(bounded_ratio(self.exact)))
+        ):
+            raise ValueError("inconsistent exact quantity")
+
+    @property
+    def magnitude(self) -> Fraction:
+        return self.exact if self.exact is not None else Fraction(number(self.value))
+
+    def with_exact(self, amount: Fraction) -> Quantity:
+        value = number(decimal_view(bounded_ratio(amount)))
+        return replace(self, value=value, exact=amount if amount != value else None)
+
+    def in_units(self, label: str) -> Decimal:
+        return decimal_view(exact_convert(self.magnitude, self.unit, label))
 
 
 @dataclass(frozen=True)
@@ -124,8 +145,8 @@ class Graph:
             if not (
                 isinstance(node, Quantity)
                 and isinstance(old, Quantity)
-                and (node.value, node.unit, node.frame, node.uncertainty)
-                == (old.value, old.unit, old.frame, old.uncertainty)
+                and (node.value, node.exact, node.unit, node.frame, node.uncertainty)
+                == (old.value, old.exact, old.unit, old.frame, old.uncertainty)
             ):
                 self.invalidate(node.id)
         self.nodes[node.id] = node
@@ -191,7 +212,7 @@ class Graph:
                     keep[key] = [node.path, node.locator, node.revision, node.status, node.frame]
                 case Quantity():
                     keep[key] = [
-                        str(node.value),
+                        str(node.exact if node.exact is not None else node.value),
                         node.unit,
                         node.kind,
                         node.frame,
@@ -400,7 +421,8 @@ def exact_convert(value: object, original: str, target: str) -> Fraction:
     other, wanted, _ = exact_unit(target)
     if dim != wanted:
         raise ValueError("incompatible dimensions")
-    return Fraction(number(value)) * scale / other
+    amount = bounded_ratio(value) if isinstance(value, Fraction) else Fraction(number(value))
+    return amount * scale / other
 
 
 def decimal_view(value: Fraction) -> Decimal:
@@ -478,7 +500,7 @@ def evaluate_exact(text: str, facts: dict[str, Quantity], target: str) -> Fracti
             case ast.Name(id=k):
                 q = facts[k]
                 scale, dim, _ = exact_unit(q.unit)
-                return Fraction(number(q.value)) * scale, dim
+                return q.magnitude * scale, dim
             case ast.Constant(value=v) if type(v) in (int, float):
                 # Python converts floating literals to binary before building
                 # the AST. Read the authored decimal spelling for arithmetic.
