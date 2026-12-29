@@ -245,7 +245,7 @@ class Project:
             self.graph.put(replace(self.graph.nodes[req], status="PASS"))
 
     async def scan(self) -> None:
-        # A fresh read after saving. Only locators and bytes reach read_primary.
+        # A fresh read after saving. Only locators and bytes reach the primary parser.
         self.incomplete.clear()
         self.evidence.clear()
         reader = Reader(self.io, self.budget, self.schedule)

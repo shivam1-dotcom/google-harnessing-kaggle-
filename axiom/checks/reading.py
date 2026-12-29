@@ -11,7 +11,7 @@ import taskbridge
 
 from ..control import Action, Budget, Exhausted, Scheduler
 from ..io import MAX_PROJECT, TaskIO
-from .sources import ACTIVE, STALE, NoMatch, read_primary
+from .sources import ACTIVE, DRAFT, STALE, NoMatch, read_series
 
 
 def primary_path(io: TaskIO, path: str, output: str = "") -> str:
@@ -52,20 +52,22 @@ class Reader:
     async def read(self, loc):
         path = primary_path(self.io, loc["path"], self.output)
         raw = await self.block(path)
-        return await asyncio.to_thread(read_primary, raw, {**loc, "path": path}, cache=self.parsed)
+        return await asyncio.to_thread(read_series, raw, {**loc, "path": path}, cache=self.parsed)
 
     async def gather(self, locators: list[dict], outputs: tuple[str, ...]):
         explicit = []
         incomplete = False
         for loc in locators:
             try:
-                reading = await self.read(loc)
+                group = await self.read(loc)
             except (taskbridge.Cancelled, Exhausted):
                 raise
             except Exception:
                 incomplete = True
                 continue
-            explicit.append((loc, reading))
+            explicit.extend((loc, reading) for reading in group)
+            if len(explicit) > 64:
+                return [], True
         readings = [r for _, r in explicit]
         if incomplete or not explicit:
             return readings, incomplete
@@ -76,7 +78,6 @@ class Reader:
                 (loc, r)
                 for loc, r in sorted(explicit, key=lambda pair: pair[1].source.id)
                 if loc.get("match")
-                and r.source.revision
                 and not loc.get("cell")
                 and PurePosixPath(r.source.path).suffix.lower() in {".csv", ".tsv", ".xlsx", ".json"}
             ),
@@ -124,7 +125,7 @@ class Reader:
             pending.remove(check)
             start = perf_counter()
             try:
-                option = await self.read({**locator, "path": check.key})
+                options = await self.read({**locator, "path": check.key})
             except (taskbridge.Cancelled, Exhausted):
                 raise
             except NoMatch:
@@ -136,17 +137,28 @@ class Reader:
                 continue
             finally:
                 self.schedule.observe(check, perf_counter() - start)
-            s = option.source
-            if s.revision and s.supersedes and s.status in ACTIVE:
-                extra.append(option)
+            extra.extend(r for r in options if r.source.status not in STALE | DRAFT)
+            if len(extra) + len(readings) > 64:
+                return readings, True
         # Reach a fixed point before choosing. A later file may link via a
         # second intermediate revision found after it in the sort order.
         issued = {r.source.revision for r in readings if r.source.revision}
         while extra:
-            found = [r for r in extra if r.source.supersedes in issued]
+            found = [
+                r
+                for r in extra
+                if r.source.supersedes in issued and r.source.revision and r.source.status in ACTIVE
+            ]
             if not found:
                 break
             readings.extend(found)
             issued.update(r.source.revision for r in found)
             extra = [r for r in extra if r not in found]
+        # A disconnected record cannot replace a stale issue. It can still
+        # contradict a live issue for the exact same entity. Let resolution
+        # compare units, frames, revision metadata and values in that case.
+        if any(r.source.status not in STALE | DRAFT for r in readings):
+            readings.extend(extra)
+        elif extra:
+            incomplete = True
         return readings, incomplete

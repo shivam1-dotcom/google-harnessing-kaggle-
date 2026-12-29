@@ -163,6 +163,37 @@ def _metadata(row: dict, key: str) -> str:
 
 
 def read_primary(raw: bytes, location: dict[str, Any], *, cache: dict | None = None) -> Reading:
+    """Read one exact record for a saved claim. Never collapse multiple outputs."""
+    found = read_series(raw, location, cache=cache)
+    if len(found) != 1:
+        raise ValueError("single record required")
+    return found[0]
+
+
+def _measurement(digest, path, row, selector, method, raw_value, label) -> Reading:
+    unit(label)
+    status = _metadata(row, "status").casefold()
+    revision = _metadata(row, "revision")
+    supersedes = _metadata(row, "supersedes")
+    frame = _metadata(row, "frame")
+    lineage = _metadata(row, "lineage") or digest
+    why = "printed issue status" if status else "no explicit precedence"
+    source = Source(
+        stable("source", path, revision, selector, digest),
+        path,
+        revision,
+        status,
+        selector,
+        method,
+        why,
+        lineage,
+        supersedes,
+        frame,
+    )
+    return Reading(source, number(raw_value), label)
+
+
+def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = None) -> list[Reading]:
     """The caller supplies select-by-ID/path fields. Reject assertions about authority."""
     if not isinstance(location, dict) or set(location) - {
         "path",
@@ -242,21 +273,33 @@ def read_primary(raw: bytes, location: dict[str, Any], *, cache: dict | None = N
         ]
         if not hits:
             raise NoMatch("missing primary record")
-        if len(hits) != 1:
-            raise ValueError("ambiguous or missing primary record")
-        index, row = hits[0]
-        raw_value = row[field]
-        label = str(row.get(location.get("unit_field", "unit"), "")).strip()
-        # A second, contradictory label is a data conflict even for two
-        # units with the same dimensions. Never silently pick one scale.
-        for square, rounded in re.findall(r"\[([^\]]+)\]|\(([^()]+)\)$", field):
-            caption = (square or rounded).strip()
-            if label and unit(label) != unit(caption):
-                raise ValueError("field and row unit labels disagree")
-            label = label or caption
-        if not label:
-            raise ValueError("unit missing")
-        selector += f" record {index + 1} {json.dumps(match, sort_keys=True)} {field}"
+        if len(hits) > 1:
+            # Repeated matches are valid only as a bounded, identified issue
+            # history. Duplicate rows for one issue are never de-duplicated.
+            if not match or len(hits) > 16:
+                raise ValueError("ambiguous or excessive primary records")
+            revisions = [_metadata(item, "revision") for _, item in hits]
+            if not all(revisions) or len(set(revisions)) != len(hits):
+                raise ValueError("repeated record without distinct revision IDs")
+            if any(not _metadata(item, "status") for _, item in hits):
+                raise ValueError("revision status missing")
+        digest = hashlib.sha256(raw).hexdigest()
+        series = []
+        for index, row in hits:
+            raw_value = row[field]
+            label = str(row.get(location.get("unit_field", "unit"), "")).strip()
+            # A second, contradictory label is a data conflict even for two
+            # units with the same dimensions. Never silently pick one scale.
+            for square, rounded in re.findall(r"\[([^\]]+)\]|\(([^()]+)\)$", field):
+                caption = (square or rounded).strip()
+                if label and unit(label) != unit(caption):
+                    raise ValueError("field and row unit labels disagree")
+                label = label or caption
+            if not label:
+                raise ValueError("unit missing")
+            address = selector + f" record {index + 1} {json.dumps(match, sort_keys=True)} {field}"
+            series.append(_measurement(digest, path, row, address, method, raw_value, label))
+        return series
     else:
         page = int(location.get("page", 1))
         text = document(raw, path, page)
@@ -279,27 +322,9 @@ def read_primary(raw: bytes, location: dict[str, Any], *, cache: dict | None = N
                 raise ValueError("conflicting title block")
             if values:
                 row[key] = values[0]
-    unit(label)
-    status = _metadata(row, "status").casefold()
-    revision = _metadata(row, "revision")
-    supersedes = _metadata(row, "supersedes")
-    frame = _metadata(row, "frame")
-    digest = hashlib.sha256(raw).hexdigest()
-    lineage = _metadata(row, "lineage") or digest
-    why = "printed issue status" if status else "no explicit precedence"
-    source = Source(
-        stable("source", path, revision, selector, digest),
-        path,
-        revision,
-        status,
-        selector,
-        method,
-        why,
-        lineage,
-        supersedes,
-        frame,
-    )
-    return Reading(source, number(raw_value), label)
+    return [
+        _measurement(hashlib.sha256(raw).hexdigest(), path, row, selector, method, raw_value, label)
+    ]
 
 
 def resolve(
