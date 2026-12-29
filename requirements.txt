@@ -17,7 +17,9 @@ h11==0.16.0 ; sys_platform != 'emscripten'
 httpcore2==2.18.4 ; sys_platform != 'emscripten'
     # via httpx2
 httpx2==2.18.4
-    # via openai
+    # via
+    #   -r requirements.in
+    #   openai
 httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
     # via httpx2
 idna==3.22

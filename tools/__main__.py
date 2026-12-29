@@ -19,6 +19,7 @@ def arguments():
     cmds = top.add_subparsers(dest="command", required=True)
     for name, description in [
         ("doctor", "Check prerequisites without contacting any service"),
+        ("contract", "Exercise the configured deployment through a scripted local transport"),
         ("test", "Run all offline unit, fault and integration tests"),
         ("synthetic", "Run the real entry point with a local scripted model and evaluator"),
         ("experiment", "Register and run matched synthetic trials"),
@@ -30,7 +31,7 @@ def arguments():
         ("release-check", "Audit committed blobs, provenance and recorded kit stages"),
     ]:
         p = cmds.add_parser(name, help=description)
-        if name in {"doctor", "pilot", "ingest", "report", "compare", "release-check"}:
+        if name in {"doctor", "contract", "pilot", "ingest", "report", "compare", "release-check"}:
             p.add_argument("--kit", type=Path, default=audit.DEFAULT_KIT)
         if name in {"ingest", "compare", "report", "release-check"}:
             p.add_argument("--ledger", type=Path, default=WORK / "experiments.jsonl")
@@ -80,6 +81,11 @@ def print_json(data):
 
 def execute(args):
     cmd = args.command
+    if cmd == "contract":
+        from .contract import check
+
+        print_json(asyncio.run(check(args.kit)))
+        return 0
     if cmd == "doctor":
         data = audit.doctor(args.kit, live=not args.offline)
         print_json(data)

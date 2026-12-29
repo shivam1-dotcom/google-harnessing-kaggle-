@@ -139,6 +139,51 @@ async def test_http_failures_and_opaque_state():
 
 
 @pytest.mark.asyncio
+async def test_no_gateway_redirect_and_no_replay_after_invalid_request():
+    async with Model(["redirect", "not reachable"]) as model, server(model, "E") as url:
+        task = Evaluator({}, "Give a brief answer.", model)
+        assert "ModelFault" in await task.run(url)
+        assert len(model.seen) == 1 and len(model.script) == 1
+        assert task.logs[-1]["missing_usage_bound"] > 0
+        assert task.logs[-1]["model_errors"] == ["model status 307"]
+        model.script = ["broken-response", "recovered"]
+        task = Evaluator({}, "Try again after interrupted transport.", model)
+        assert await task.run(url) == "recovered"
+        usage = task.logs[-1]
+        assert usage["calls"] == 2 and usage["model_errors"] == ["transient"]
+        assert usage["provisional_worker_usd"] is None and usage["policy"] == "E"
+        assert (
+            usage["input_inclusive"] == 110
+            and usage["cache_subset"] == 40
+            and usage["output_tokens"] == 15
+        )
+        assert usage["observed_effort"] is None and usage["requested_effort"] == "xhigh"
+
+
+@pytest.mark.parametrize(
+    ("tool", "raw"),
+    [
+        ("read_file", '{"path":"file.csv","path":"other.csv"}'),
+        ("read_file", '{"path":["file.csv"]}'),
+        ("read_file", '{"path":"file.csv","page":true}'),
+        ("verify_file", '{"path":"a.xlsx","ids":[1,2]}'),
+        ("verify_file", '{"path":"a.xlsx","formulas":{"A1":{"value":1e309}}}'),
+        ("verify_file", '{"path":"a.xlsx","formulas":{"A1":{"value":NaN}}}'),
+        ("view_page", '{"path":"a.pdf","page":1,"box":[0,1,"2",3]}'),
+        ("bash", '{"command":"pwd","timeout_sec":false}'),
+        ("write_file", '{"path":"r.md","content":"\ud800"}'),
+        ("linked_outputs", '{"inputs":[{"key":"x"}],"outputs":[],"calculations":[]}'),
+    ],
+)
+def test_invalid_fields_never_reach_tools(tool, raw):
+    from axiom.tools import TOOLS
+    from harness import arguments
+
+    with pytest.raises(ValueError):
+        arguments({"name": tool, "arguments": raw}, TOOLS)
+
+
+@pytest.mark.asyncio
 async def test_pdf_sent_as_real_multimodal_payload():
     async with (
         Model(

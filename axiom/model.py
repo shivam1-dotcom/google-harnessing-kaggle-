@@ -10,6 +10,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
+import httpx2
 import openai
 
 from .control import Budget, Exhausted, Usage
@@ -61,7 +62,10 @@ def local_fault(exc: Exception) -> str:
         return "invalid request (400)"
     if status in {408, 429} or (isinstance(status, int) and 500 <= status < 600):
         return "transient"
-    if isinstance(exc, (openai.APIConnectionError, Interrupted, TimeoutError, ConnectionError)):
+    if isinstance(
+        exc,
+        (openai.APIConnectionError, Interrupted, TimeoutError, ConnectionError, httpx2.TransportError),
+    ):
         return "transient"
     return f"model status {status}" if isinstance(status, int) else "invalid provider reply"
 
@@ -88,7 +92,15 @@ class Gateway:
         self.output = max(128, min(int(os.getenv("MAX_OUTPUT_TOKENS", "16000")), 64000))
         self.compact_at = max(2048, int(os.getenv("COMPACT_AT_TOKENS", "90000")))
         self.errors = []
-        self.client = openai.AsyncOpenAI(api_key=self.key, base_url=base, max_retries=0, timeout=1500)
+        # Preserve the evaluator's proxy settings, but never follow an endpoint
+        # redirect carrying project evidence to a second destination.
+        self.client = openai.AsyncOpenAI(
+            api_key=self.key,
+            base_url=base,
+            max_retries=0,
+            timeout=1500,
+            http_client=openai.DefaultAsyncHttpxClient(follow_redirects=False, timeout=1500),
+        )
         self.jitter = random.Random(0)
         self.observed_effort = None
 
@@ -147,7 +159,11 @@ class Gateway:
             raise Interrupted("empty response")
         for n, c in reply.calls.items():
             c["id"] = c["id"] or f"call_{self.budget.calls}_{n}"
-            if len(c["id"]) > 256 or not re.fullmatch(r"[-.a-zA-Z0-9_]{1,64}", c["name"]):
+            if (
+                len(c["id"]) > 256
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in c["id"])
+                or not re.fullmatch(r"[-.a-zA-Z0-9_]{1,64}", c["name"])
+            ):
                 raise ModelFault("invalid tool identifier")
         return reply
 
@@ -166,7 +182,14 @@ class Gateway:
             try:
                 async with asyncio.timeout(max(0.001, self.budget.left - self.budget.reserve)):
                     return await self._exchange(messages, tools, output, reply)
-            except (openai.OpenAIError, ModelFault, TimeoutError, ConnectionError) as exc:
+            except (
+                openai.OpenAIError,
+                ModelFault,
+                TimeoutError,
+                ConnectionError,
+                httpx2.HTTPError,
+                ValueError,
+            ) as exc:
                 kind = local_fault(exc)
                 self.errors.append(kind)
                 if kind == "context":

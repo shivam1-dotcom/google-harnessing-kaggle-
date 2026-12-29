@@ -102,17 +102,23 @@ def parse_arguments(call: dict[str, Any]) -> dict[str, Any] | str:
   def reject(constant):
     raise ValueError(f"{constant} is not valid JSON")
 
+  def unique(items):
+    obj = dict(items)
+    if len(obj) != len(items):
+      raise ValueError("duplicate tool argument key")
+    return obj
+
   try:
-    args = json.loads(call["arguments"] or "{}", parse_constant=reject)
+    args = json.loads(call["arguments"] or "{}", parse_constant=reject, object_pairs_hook=unique)
     if not isinstance(args, dict):
       raise ValueError("the arguments must be a JSON object")
     call["arguments"] = (
-        json.dumps(args, ensure_ascii=False)
-        .encode("utf-8", "replace")
+        json.dumps(args, ensure_ascii=False, allow_nan=False)
+        .encode("utf-8")
         .decode("utf-8")
     )
     return args
-  except ValueError as exc:
+  except (ValueError, TypeError, RecursionError) as exc:
     call["arguments"] = "{}"
     return (
         f"error: the arguments are not a valid JSON object ({exc}); send the"

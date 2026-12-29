@@ -36,6 +36,7 @@ class Model:
         self.arrived = asyncio.Event()
         self.closed = asyncio.Event()
         self.connections = set()
+        self.deployment = "test-deployment"
 
     async def __aenter__(self):
         self.server = await asyncio.start_server(self.http, "127.0.0.1", 0, limit=65536)
@@ -71,12 +72,24 @@ class Model:
             self.seen.append(request)
             self.arrived.set()
             assert request.get("stream") is True
-            assert request["model"] == "test-deployment"
+            assert request["model"] == self.deployment
             if not self.script:
                 raise AssertionError("unexpected model call")
             step = self.script.pop(0)
             if callable(step):
                 step = step(request)
+            if step == "redirect":
+                writer.write(
+                    b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /gateway/v1/chat/completions\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                await writer.drain()
+                return
+            if step == "broken-response":
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 500\r\nConnection: close\r\n\r\ndata: {}\n\n"
+                )
+                await writer.drain()
+                return
             if isinstance(step, int) or step == "context":
                 code = 400 if step == "context" else step
                 body = json.dumps(
@@ -107,7 +120,7 @@ class Model:
                     "id": "chatcmpl-test",
                     "created": 1,
                     "object": "chat.completion.chunk",
-                    "model": "test-deployment",
+                    "model": self.deployment,
                     "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]
                     if not usage
                     else [],
@@ -205,7 +218,7 @@ def environment(model, port, policy="D"):
         **inherited,
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONUTF8": "1",
-        "MODEL_NAME": "test-deployment",
+        "MODEL_NAME": model.deployment,
         "MODEL_BASE_URL": model.url,
         "MODEL_API_KEY": model.key,
         "PORT": str(port),
@@ -219,16 +232,26 @@ def environment(model, port, policy="D"):
 
 
 @contextlib.asynccontextmanager
-async def server(model, policy="D", root=HERE):
+async def server(model, policy="D", root=HERE, injected=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     start = time.monotonic()
+    env = environment(model, port, policy)
+    if injected:
+        env.update(injected)
+        if (
+            env["MODEL_BASE_URL"] != model.url
+            or env["MODEL_API_KEY"] != model.key
+            or env["MODEL_NAME"] != model.deployment
+            or env["AXIOM_BIND_LOCAL"] != "1"
+        ):
+            raise ValueError("test endpoint and credentials must belong to the local simulator")
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
         "serve.py",
         cwd=root,
-        env=environment(model, port, policy),
+        env=env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )

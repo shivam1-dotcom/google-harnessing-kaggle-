@@ -66,6 +66,36 @@ def image_payload(raw: bytes) -> dict:
     }
 
 
+def validate_input(value, schema, depth=0):
+    """Validate the small JSON Schema subset used by the runtime tool catalog."""
+    if depth > 20:
+        raise ValueError("tool data too deeply nested")
+    kind = schema.get("type")
+    expected = {
+        "string": (str,),
+        "integer": (int,),
+        "number": (int, float),
+        "boolean": (bool,),
+        "array": (list,),
+        "object": (dict,),
+    }
+    if kind in expected and type(value) not in expected[kind]:
+        raise ValueError("expected tool argument of type " + kind)
+    if "enum" in schema and value not in schema["enum"]:
+        raise ValueError("unsupported tool argument value")
+    if isinstance(value, dict):
+        props = schema.get("properties")
+        if props is not None and (
+            set(value) - props.keys() or not set(schema.get("required", ())) <= value.keys()
+        ):
+            raise ValueError("missing or unsupported arguments")
+        for name, child in value.items():
+            validate_input(child, (props or {}).get(name, {}), depth + 1)
+    elif isinstance(value, list):
+        for child in value:
+            validate_input(child, schema.get("items", {}), depth + 1)
+
+
 def arguments(call: dict, tools) -> dict:
     value = parse_arguments(call)
     if not isinstance(value, dict):
@@ -75,8 +105,7 @@ def arguments(call: dict, tools) -> dict:
     )
     if schema is None:
         raise ValueError("tool is not available")
-    if set(value) - schema["properties"].keys() or not set(schema["required"]) <= value.keys():
-        raise ValueError("missing or unsupported arguments")
+    validate_input(value, schema)
     return value
 
 
@@ -84,9 +113,15 @@ class Worker:
     def __init__(self, session: taskbridge.Session):
         self.session = session
         self.policy = os.getenv("AXIOM_POLICY", "E")
+        if self.policy not in {"B", "C", "D", "E"}:
+            raise ValueError("invalid verification policy")
         cap = int(os.getenv("AXIOM_TOKEN_CAP", "2000000"))
+        left = session.time_left()
         self.budget = Budget(
-            min(float(os.getenv("AXIOM_TIME_CAP", "21600")), session.time_left() or 21600), cap
+            min(
+                float(os.getenv("AXIOM_TIME_CAP", "21600")), 21600 if left is None else max(0.001, left)
+            ),
+            cap,
         )
         self.contracts = Contracts.parse(session.instruction, session.workdir)
         self.io = TaskIO(session, self.contracts)
@@ -537,11 +572,20 @@ class Worker:
         return self.session.final_message
 
     async def finish(self):
+        estimate = self.budget.usage.estimated_usd(os.getenv("MODEL_API", self.gateway.name))
         summary = {
             "event": "usage_summary",
             "calls": self.budget.calls,
             "tool_calls": self.budget.tools,
             "observed_tokens": self.budget.usage.total,
+            "input_inclusive": self.budget.usage.inclusive,
+            "cache_subset": self.budget.usage.cached,
+            "output_tokens": self.budget.usage.output,
+            "provisional_worker_usd": float(estimate)
+            if estimate is not None and not self.budget.unreported
+            else None,
+            "model_errors": sorted(set(self.gateway.errors)),
+            "policy": self.policy,
             "missing_usage_bound": self.budget.unreported,
             "elapsed_s": round(self.budget.elapsed, 4),
             "first_file_s": self.budget.first_valid,
@@ -554,9 +598,11 @@ class Worker:
             "requested_effort": self.gateway.effort,
             "observed_effort": self.gateway.observed_effort,
         }
-        if not self.session.cancelled.is_set():
-            await self.session.log(json.dumps(summary))
-        await self.gateway.close()
+        try:
+            if not self.session.cancelled.is_set():
+                await self.session.log(json.dumps(summary))
+        finally:
+            await self.gateway.close()
 
 
 async def solve(session: taskbridge.Session) -> str:

@@ -40,6 +40,7 @@ httpcore2==2.18.4 ; sys_platform != 'emscripten'
 httpx2==2.18.4
     # via
     #   -c requirements.txt
+    #   -r requirements.in
     #   openai
 httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
     # via
