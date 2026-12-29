@@ -21,7 +21,7 @@ import taskbridge
 
 from .checks import State, result
 from .checks.ramps import bind_ramps
-from .checks.relations import ASSUMPTION, rectangle, simple_supports
+from .checks.relations import ASSUMPTION, BeamResult, rectangle, simple_supports
 from .checks.sources import ACTIVE, TITLE_FIELDS, issue_ids, read_series, resolve
 from .checks.steady import bind_steady
 from .evidence import Deliverable, Graph, convert, expression, key_name, stable, unit
@@ -399,6 +399,29 @@ class Form:
             list(props),
             **props,
         )
+
+    def replacement(self, args, failed):
+        """Return one symbolic change to a previously chosen static model."""
+        options = [r for r in self.relations if r.key == failed.key and isinstance(r, BeamResult)]
+        if failed.state != State.FAIL or not failed.outputs or len(options) != 1:
+            return None
+        law = options[0]
+        if law.assumption and (
+            law.assumption != ASSUMPTION or args.get("assume_full_span") is not True
+        ):
+            return None
+        if tuple(k for _, k in law.factors) != tuple(failed.evidence) or any(
+            self.symbols.get(role) != key for role, key in law.factors
+        ):
+            return None
+        source = law.candidate()
+        if not source or not self.versions or law.target not in args:
+            return None
+        reverse = {k: name for name, k in self.symbols.items()}
+        proposed = bind(source, reverse)
+        if bind(proposed, self.symbols) != source or proposed == args[law.target].strip():
+            return None
+        return law.target, proposed, law.assumption
 
     def compile(self, args):
         if ASSUMPTION in self.assumptions and args.get("assume_full_span") is not True:

@@ -209,6 +209,12 @@ class Project:
         checks = self.physical()
         for path, spec in self.specs.items():
             checks.extend(render.verify(spec, files.get(path), self.facts))
+        checks.extend(self.identities())
+        return checks
+
+    def identities(self) -> list[Check]:
+        """Also usable on an unsaved program before offering a method change."""
+        checks = []
         for key, spec in self.calcs.items():
             alt = spec.get("check")
             if not alt:

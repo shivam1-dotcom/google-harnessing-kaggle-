@@ -28,7 +28,7 @@ from axiom.parsers import cad, isolated
 from axiom.project import Project, complete
 from axiom.projection import Coverage, Projection, Retained, SelectionOffer, prepare_selection
 from axiom.projection import focus as register_focus
-from axiom.repair import Amendment, Regression, RejectedMethod, Transaction
+from axiom.repair import Amendment, FormulaChoice, Regression, RejectedMethod, Transaction
 from axiom.requirements import Contracts
 from axiom.tools import APP_TOOLS, TOOLS
 from axiom.transfer import Transfer, agreement_required
@@ -227,6 +227,7 @@ class Worker:
         self.method_rejections = 0
         self.method_attempts = 0
         self.method_updates = 0
+        self.approved_methods = 0
 
     def state(self):
         unresolved = [*self.checks, *(c for p in self.projects for c in p.checks)]
@@ -514,6 +515,59 @@ class Worker:
         self.form = None
         self.receipt = ""
 
+    def offer_method(self, project, request, exc, *, table):
+        """Preflight a whole new plan without writing or mutating the older one."""
+        if (
+            not self.is_single_call
+            or self.method_rejections > 2
+            or self.budget.left <= self.budget.reserve
+        ):
+            return None
+        if table:
+            option = self.form.replacement(request, exc.check)
+            if not option:
+                return None
+            key, expr, condition = option
+            updated = {**request, key: expr}
+            choice = FormulaChoice(key, expr, json.dumps(updated), condition=condition)
+            other = self.form.schema
+        else:
+            pending = Amendment.bind(request, exc)
+            if pending is None or not (expr := pending.suggestion(project.relations)):
+                return None
+            choice = FormulaChoice(pending.target, expr, json.dumps(pending.amend(expr)), pending)
+            other = tool(
+                "revise_formula",
+                "Provide a different corrected expression for " + pending.target + ".",
+                ["expression"],
+                expression={"type": "string", "description": "Proposed expression: " + expr},
+            )
+        test = Project(self.io, self.budget, self.policy)
+        try:
+            args = choice.restore()
+            test.plan(**(self.form.compile(args) if table else args))
+            if any(c.state != State.PASS for c in test.identities()):
+                return None
+        except (ValueError, ArithmeticError, TypeError, KeyError, IndexError):
+            # A local edit that still violates another check must not be offered.
+            return None
+        if set(project.specs) != set(test.specs) or test.relations != project.relations:
+            return None
+        self.pending_method = choice
+        change = f"{choice.target} = {choice.expression}"
+        if choice.condition:
+            change += ". Conditional on " + choice.condition
+        self.tools = [
+            tool(
+                "approve_formula",
+                "If justified, accept only this change and save the rechecked project. " + change,
+                [],
+            ),
+            other,
+            SHOW,
+        ]
+        return f"Nothing written. Proposed change: {change}. Check the premises. Call approve_formula to accept or show_tools to replan. {exc.check.reason}"
+
     async def dispatch(self, name: str, args: dict):
         if name == "show_tools":
             self.expand()
@@ -536,15 +590,27 @@ class Worker:
             saved = await self.save({proof.path: proof.preview})
             self.measurement_saved = True
             return saved
-        amending = name == "revise_formula"
+        amending = name in {"revise_formula", "approve_formula"}
         if amending:
-            pending = self.pending_method
-            if pending is None:
+            choice = self.pending_method
+            if choice is None or not self.is_single_call:
                 raise ValueError("no rejected method pending")
-            self.expand()
+            if name == "approve_formula":
+                if args or self.budget.left <= self.budget.reserve:
+                    raise ValueError("cannot confirm the displayed change")
+                args = choice.restore()
+                self.approved_methods += 1
+            elif choice.manual:
+                args = choice.manual.amend(args["expression"])
+            else:
+                raise ValueError("replan with the original table")
+            self.pending_method = None
             self.method_attempts += 1
-            args = pending.amend(args["expression"])
-            name = "linked_outputs"
+            if choice.manual:
+                self.expand()
+                name = "linked_outputs"
+            else:
+                name = "fill_table"
         if name == "save_selection":
             if args or not self.selection or not self.is_single_call:
                 raise ValueError("approve only the displayed selection in a single call")
@@ -715,48 +781,23 @@ class Worker:
                 raise ValueError("project limit")
             project = Project(self.io, self.budget, self.policy)
             versions = None
+            request = args
             if name == "fill_table":
                 if not self.form:
                     raise ValueError("no active table")
+                if self.pending_method:
+                    self.pending_method = None
+                    self.tools = [self.form.schema, SHOW]
                 args = self.form.compile(args)
                 versions = self.form.versions
             try:
                 project.plan(**args)
             except RejectedMethod as exc:
                 self.method_rejections += 1
-                if (
-                    name != "linked_outputs"
-                    or not self.is_single_call
-                    or self.method_rejections > 2
-                    or self.budget.left <= self.budget.reserve
-                ):
-                    raise
-                pending = Amendment.bind(args, exc)
-                if pending is None:
-                    raise
-                option = pending.suggestion(project.relations)
-                if not option:
-                    raise
-                self.pending_method = pending
-                message = (
-                    f"Review {pending.target}. If the stated physical model applies, "
-                    f"try {option}. Use only the governing fields. "
-                    "Recheck and save the complete project. Units convert automatically."
-                )
-                self.tools = [
-                    tool(
-                        "revise_formula",
-                        message,
-                        ["expression"],
-                        expression={"type": "string", "description": "Proposed expression: " + option},
-                    ),
-                    SHOW,
-                ]
-                raise ValueError(
-                    f"Nothing written. {exc.check.reason}. "
-                    f"Check the premises. For {pending.target}, consider {option}. "
-                    "Call revise_formula if justified or show_tools to start over."
-                ) from exc
+                message = self.offer_method(project, request, exc, table=name == "fill_table")
+                if message:
+                    raise ValueError(message) from exc
+                raise
             if self.coverage and self.coverage.path in project.specs:
                 versions = dict(versions or {})
                 await self.coverage.require(self.io, versions)
@@ -1132,6 +1173,7 @@ class Worker:
                     "save_discrepancy",
                     "finish_table",
                     "revise_formula",
+                    "approve_formula",
                     "save_measurement",
                     "save_selection",
                 },
@@ -1423,6 +1465,7 @@ class Worker:
             "method_rejections": self.method_rejections,
             "method_attempts": self.method_attempts,
             "method_updates": self.method_updates,
+            "approved_methods": self.approved_methods,
             "confirmed_relations": confirmed if clean else 0,
             "conflicting_issues": bool(self.notice),
             "read_focus": self.read_focus,

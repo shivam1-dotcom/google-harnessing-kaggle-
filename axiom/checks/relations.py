@@ -101,6 +101,14 @@ class Product(PhysicalRelation):
 class BeamResult(PhysicalRelation):
     component: str = "total"
 
+    def candidate(self):
+        # Uniform-load magnitudes only. The verifier instead integrates the
+        # load distribution and balances moments about the actual supports.
+        span, intensity = (key for _, key in self.factors)
+        if self.component not in {"total", "left", "right"}:
+            return None
+        return f"{intensity}*{span}" + ("" if self.component == "total" else "/2")
+
     def expected(self, facts):
         x, w = (facts[key] for _, key in self.factors)
         span = convert(x.value, x.unit, "m")

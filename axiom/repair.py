@@ -126,6 +126,20 @@ class Amendment:
         return args
 
 
+@dataclass(frozen=True)
+class FormulaChoice:
+    """A single, uncommitted repair. Keep a detached snapshot for revalidation."""
+
+    target: str
+    expression: str
+    arguments: str
+    manual: Amendment | None = None
+    condition: str = ""
+
+    def restore(self):
+        return json.loads(self.arguments)
+
+
 @dataclass
 class Transaction:
     io: TaskIO
