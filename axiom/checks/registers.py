@@ -10,7 +10,7 @@ import hashlib
 import io
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import PurePosixPath
 
@@ -19,6 +19,7 @@ from .sources import (
     MAX_CELLS,
     NoMatch,
     Reading,
+    RecordIndex,
     document,
     guard_zip,
     read_series,
@@ -39,6 +40,16 @@ class Register:
     selector: str
     method: str
     rows: list[dict]
+    _aligned_view: dict[tuple, RecordIndex] = field(default_factory=dict, compare=False, repr=False)
+
+    def view(self, match):
+        labels = tuple((subject(k), k) for k in match if subject(k))
+        if labels in self._aligned_view:
+            return self._aligned_view[labels]
+        view = RecordIndex(_aligned(self.rows, match))
+        if not self._aligned_view:
+            self._aligned_view[labels] = view
+        return view
 
 
 def _metric(caption: str) -> str:
@@ -160,23 +171,15 @@ def discover(raw: bytes, path: str, anchor: dict, *, cache: dict) -> list[Readin
     tables = cache.get(cache_key)
     if tables is None:
         tables = _tables(raw, path)
-        if len(cache) < 8 and sum(len(r) for t in tables for r in t.rows) < 20000:
+        if len(cache) < 8 and sum(len(r) for t in tables for r in t.rows) <= MAX_CELLS:
             cache[cache_key] = tables
     expected = _metric(anchor.get("field", "value"))
     found = []
     for table in tables:
-        rows = _aligned(table.rows, anchor["match"])
+        rows = table.view(anchor["match"])
         # Only material columns in rows with the requested entity can bear
         # evidence. A different attribute in a separate table is irrelevant.
-        columns = {
-            k
-            for row in rows
-            if all(
-                k in row and str(row[k]).strip() == str(v).strip() for k, v in anchor["match"].items()
-            )
-            for k in row
-            if _metric(k) == expected
-        }
+        columns = {k for _, row in rows.select(anchor["match"]) for k in row if _metric(k) == expected}
         if not columns:
             continue
         if len(columns) != 1:

@@ -309,8 +309,52 @@ def _measurement(digest, path, row, selector, method, raw_value, label, field, m
     return Reading(source, number(raw_value), label, metric, entity)
 
 
+class RecordIndex:
+    """Exact lookups within one immutable, already decoded register.
+
+    A one-off read pays for a scan only. A second distinct query on the
+    same columns builds one index of original positions, including repeats.
+    Other column sets use the full scan so changing selectors cannot grow
+    memory unboundedly or silently select the first of several matches.
+    """
+
+    def __init__(self, rows: list):
+        self.rows = rows
+        self.columns: tuple[str, ...] | None = None
+        self.positions: dict[tuple, list[int]] | None = None
+        self.last = None
+
+    def select(self, match: dict) -> list[tuple[int, dict]]:
+        columns = tuple(sorted(match))
+        sought = tuple(str(match[k]).strip() for k in columns)
+        if self.last is not None and self.last[:2] == (columns, sought):
+            return self.last[2]
+        repeated = self.columns == columns
+        if self.columns is None and columns:
+            self.columns = columns
+        if repeated and self.positions is None and len(self.rows) * len(columns) <= MAX_CELLS:
+            positions = {}
+            for i, row in enumerate(self.rows):
+                if isinstance(row, dict) and all(k in row for k in columns):
+                    key = tuple(str(row[k]).strip() for k in columns)
+                    positions.setdefault(key, []).append(i)
+            self.positions = positions
+        if repeated and self.positions is not None:
+            hits = [(i, self.rows[i]) for i in self.positions.get(sought, ())]
+        else:
+            hits = [
+                (i, row)
+                for i, row in enumerate(self.rows)
+                if isinstance(row, dict)
+                and all(k in row and str(row[k]).strip() == str(v).strip() for k, v in match.items())
+            ]
+        if len(hits) <= 16:
+            self.last = columns, sought, hits
+        return hits
+
+
 def records_to_readings(
-    records: list,
+    records: list | RecordIndex,
     *,
     path: str,
     digest: str,
@@ -346,12 +390,8 @@ def records_to_readings(
         or len({k.strip().casefold() for k in match}) != len(match)
     ):
         raise ValueError("selector must identify the entity independently")
-    hits = [
-        (i, r)
-        for i, r in enumerate(records)
-        if isinstance(r, dict)
-        and all(k in r and str(r[k]).strip() == str(v).strip() for k, v in match.items())
-    ]
+    index = records if isinstance(records, RecordIndex) else RecordIndex(records)
+    hits = index.select(match)
     if not hits:
         raise NoMatch("missing primary record")
     if len(hits) > 1:
@@ -365,7 +405,7 @@ def records_to_readings(
         if any(not _metadata(item, "status") for _, item in hits):
             raise ValueError("revision status missing")
     series = []
-    for index, row in hits:
+    for position, row in hits:
         raw_value = row[field]
         label = str(row.get(unit_field, "")).strip()
         # A second, contradictory label is a data conflict even for two
@@ -377,7 +417,7 @@ def records_to_readings(
             label = label or caption
         if not label:
             raise ValueError("unit missing")
-        address = selector + f" record {index + 1} {json.dumps(match, sort_keys=True)} {field}"
+        address = selector + f" record {position + 1} {json.dumps(match, sort_keys=True)} {field}"
         series.append(_measurement(digest, path, row, address, method, raw_value, label, field, match))
     return series
 
@@ -448,44 +488,65 @@ def read_series(raw: bytes, location: dict[str, Any], *, cache: dict | None = No
     match = location.get("match", {})
     selector, method = "", ""
     if ext in {".csv", ".tsv", ".xlsx", ".json"}:
+        digest = hashlib.sha256(raw).hexdigest()
+        sheet = location.get("sheet", "")
+        if ext == ".xlsx" and not sheet:
+            raise ValueError("sheet name required")
         if ext == ".json":
-            value = json.loads(raw, object_pairs_hook=unique_dict, parse_float=Decimal)
-            for key in location.get("json_path", []):
-                value = value[key]
-            records = value if isinstance(value, list) else [value]
-            selector, method = str(location.get("json_path", [])), "json"
-        else:
-            sheet = location.get("sheet", "")
-            if ext == ".xlsx" and not sheet:
-                raise ValueError("sheet name required")
-            cache_key = (path, sheet, hashlib.sha256(raw).digest())
+            keys = location.get("json_path", [])
+            if not isinstance(keys, list) or any(type(k) not in (str, int) for k in keys):
+                raise ValueError("invalid JSON path")
+            selector, method = str(keys), "json"
+            cache_key = ("array", path, digest, tuple(keys))
+            records = cache.get(cache_key) if cache is not None else None
+            if records is None:
+                value = json.loads(raw, object_pairs_hook=unique_dict, parse_float=Decimal)
+                for key in keys:
+                    value = value[key]
+                values = value if isinstance(value, list) else [value]
+                records = RecordIndex(values)
+                if (
+                    cache is not None
+                    and len(cache) < 8
+                    and len(values) <= MAX_CELLS
+                    and sum(len(r) if isinstance(r, dict) else 1 for r in values) <= MAX_CELLS
+                ):
+                    cache[cache_key] = records
+        elif "cell" in location and ext == ".xlsx":
+            from openpyxl.utils.cell import coordinate_to_tuple
+
+            cache_key = ("cells", path, digest, sheet)
             rows = cache.get(cache_key) if cache is not None else None
             if rows is None:
                 rows = rows_from(raw, path, sheet)
                 if cache is not None and len(cache) < 8:
                     cache[cache_key] = rows
-            if "cell" in location and ext == ".xlsx":
-                from openpyxl.utils.cell import coordinate_to_tuple
 
-                def at(address):
-                    r, c = coordinate_to_tuple(address)
-                    if r < 1 or c < 1:
-                        raise ValueError("invalid address")
-                    return rows[r - 1][c - 1]
+            def at(address):
+                r, c = coordinate_to_tuple(address)
+                if r < 1 or c < 1:
+                    raise ValueError("invalid address")
+                return rows[r - 1][c - 1]
 
-                records = [{field: at(location["cell"]), "unit": at(location["unit_cell"])}]
-                selector = f"{sheet}!{location['cell']}"
-            else:
-                offset = int(location.get("header_row", 1))
+            records = [{field: at(location["cell"]), "unit": at(location["unit_cell"])}]
+            selector, method = f"{sheet}!{location['cell']}", "worksheet"
+        else:
+            selector = sheet
+            offset = int(location.get("header_row", 1))
+            cache_key = ("table", path, digest, sheet, offset)
+            records = cache.get(cache_key) if cache is not None else None
+            if records is None:
+                rows = rows_from(raw, path, sheet)
                 if not 1 <= offset <= len(rows):
                     raise ValueError("invalid header row")
-                records = table_records(rows[offset - 1 :])
-                selector = sheet
+                records = RecordIndex(table_records(rows[offset - 1 :]))
+                if cache is not None and len(cache) < 8:
+                    cache[cache_key] = records
             method = "worksheet" if ext == ".xlsx" else "delimited"
         return records_to_readings(
             records,
             path=path,
-            digest=hashlib.sha256(raw).hexdigest(),
+            digest=digest,
             field=field,
             match=match,
             selector=selector,
