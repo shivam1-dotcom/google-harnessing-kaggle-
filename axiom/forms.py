@@ -21,6 +21,7 @@ import taskbridge
 
 from .cell_scope import directions, literal_only
 from .checks import State, result
+from .checks.continuity import bind_continuity
 from .checks.disagreement import contradicts
 from .checks.ramps import bind_ramps
 from .checks.relations import ASSUMPTION, BeamResult, rectangle, simple_supports
@@ -349,6 +350,7 @@ class Form:
             or (
                 bind_ramps(self.instructions, self.catalog, self.symbols, self.layout.columns)
                 or bind_steady(self.instructions, self.catalog, self.symbols, self.layout.columns)
+                or bind_continuity(self.instructions, self.catalog, self.symbols, self.layout.columns)
                 if self.layout.record
                 else ()
             )

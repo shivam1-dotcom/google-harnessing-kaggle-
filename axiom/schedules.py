@@ -248,7 +248,10 @@ class Schedule:
                 calculations.append({**calc, "key": names[key], "expression": expression})
                 cells.append("{{" + names[key] + "}}")
                 lines.append(name + " = " + cells[-1] + " " + label)
-            relations.extend(replace(r, target=names[r.target]) for r in form.relations)
+            relations.extend(
+                replace(r, target=names[r.target], related=tuple(names[k] for k in r.related))
+                for r in form.relations
+            )
             first = next(iter(form.catalog))
             if form.catalog[first]["issues"]:
                 common.append(tuple(form.catalog))

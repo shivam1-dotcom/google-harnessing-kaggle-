@@ -1442,6 +1442,9 @@ class Worker:
         saved = [p for p in self.io.written if p in self.contracts.outputs]
         if saved:
             pieces.append("Saved during this session: " + ", ".join(sorted(saved)) + ".")
+        for limit in sorted({s for p in self.projects for s in p.check_limits}):
+            if limit not in pieces[0]:
+                pieces.append(limit)
         if ASSUMPTION not in pieces[0] and any(
             ASSUMPTION in spec.get("assumptions", ())
             for p in self.projects

@@ -203,6 +203,11 @@ def bind_steady(instruction, catalog, aliases, columns) -> tuple[SteadyBalance, 
     )
     if electric == stream:
         return ()
+    return tuple(SteadyBalance(*row) for row in rate_roles(text, catalog, aliases, columns, electric))
+
+
+def rate_roles(text, catalog, aliases, columns, electric):
+    """Resolve the requested rates and their printed operands, independently of direction."""
     if electric:
         roles = [VOLTAGE, CURRENT, TIME]
         rules = (
@@ -270,5 +275,5 @@ def bind_steady(instruction, catalog, aliases, columns) -> tuple[SteadyBalance, 
             factors.append((name, k))
         else:
             if len(set(k for _, k in factors)) == len(factors):
-                hits.append(SteadyBalance(outputs[0], caption, tuple(factors), base))
+                hits.append((outputs[0], caption, tuple(factors), base))
     return tuple(hits)

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
 from math import prod
@@ -32,6 +32,14 @@ class PhysicalRelation(ABC):
     factors: tuple[tuple[str, str], ...]
     unit: str
     assumption: str = ""
+    # Additional calculated quantities compared with this result. They
+    # participate in verification without becoming arithmetic inputs.
+    related: tuple[str, ...] = field(default=(), kw_only=True)
+    limitation: ClassVar[str] = ""
+
+    @property
+    def targets(self):
+        return (self.target, *self.related)
 
     @property
     def key(self):
@@ -45,7 +53,7 @@ class PhysicalRelation(ABC):
         )
 
     @abstractmethod
-    def expected(self, facts: dict[str, Quantity]) -> Decimal:
+    def expected(self, facts: dict[str, Quantity]) -> Decimal | Fraction:
         """Compute a separate expectation in the displayed check unit."""
 
     def candidate(self) -> str | None:
@@ -55,6 +63,11 @@ class PhysicalRelation(ABC):
     def observe(self, facts):
         q = facts[self.target]
         return q.in_units(self.unit)
+
+    def assess(self, facts):
+        observed, expected = self.observe(facts), self.expected(facts)
+        tolerance = abs(expected) * Decimal("1e-12")
+        return abs(observed - expected) <= tolerance, observed, expected, str(tolerance)
 
     def challenges(self):
         """Axial probes do not expose a missing mixed term in a product."""
@@ -81,36 +94,44 @@ class PhysicalRelation(ABC):
         self, facts: dict[str, Quantity], calculations: dict, outputs: tuple[str, ...], *, probe=False
     ) -> Check:
         start = perf_counter()
-        evidence = tuple(k for _, k in self.factors)
-        meta = dict(start=start, unit=self.unit, evidence=evidence, outputs=outputs, reason=self.reason)
+        primary = tuple(k for _, k in self.factors)
+        meta = dict(
+            start=start,
+            unit=self.unit,
+            evidence=primary + self.related,
+            outputs=outputs,
+            reason=self.reason,
+        )
         try:
-            if self.target not in calculations or any(k in calculations for k in evidence):
+            if any(k not in calculations for k in self.targets) or any(
+                k in calculations for k in primary
+            ):
                 return result(self.key, State.UNKNOWN, "unbound relation", self.caption, **meta)
-            first = (self.observe(facts), self.expected(facts))
+            first = self.assess(facts)
             comparisons = [(*first, "")]
             if probe:
-                # Calculations have already been topologically ordered. Reuse the
-                # submitted program, never its previous intermediate answers.
+                # Calculations have already been topologically ordered. Recompute
+                # the entire relevant program, including any paired result.
                 for description, changes in self.challenges():
                     variant = dict(facts)
                     for key, factor in changes:
                         q = variant[key]
                         variant[key] = q.with_exact(q.magnitude * Fraction(factor))
+                    pending = set(self.targets)
                     for target, spec in calculations.items():
                         value = evaluate(spec["expression"], variant, spec["unit"])
                         variant[target] = variant[target].with_exact(value)
-                        if target == self.target:
+                        pending.discard(target)
+                        if not pending:
                             break
-                    comparisons.append((self.observe(variant), self.expected(variant), description))
-            for seen, expected, challenge in comparisons:
-                tolerance = abs(expected) * Decimal("1e-12")
-                if abs(seen - expected) > tolerance:
+                    comparisons.append((*self.assess(variant), description))
+            for good, seen, expected, tolerance, challenge in comparisons:
+                if not good:
                     if challenge:
                         meta["reason"] += ". Fails " + challenge
-                    return compare(self.key, False, seen, expected, tolerance=str(tolerance), **meta)
-            return compare(
-                self.key, True, *first, tolerance=str(abs(first[1]) * Decimal("1e-12")), **meta
-            )
+                    return compare(self.key, False, seen, expected, tolerance=tolerance, **meta)
+            good, seen, expected, tolerance = first
+            return compare(self.key, good, seen, expected, tolerance=tolerance, **meta)
         except (KeyError, ValueError, ArithmeticError, TypeError):
             return result(self.key, State.UNKNOWN, "unsupported relation", self.caption, **meta)
 

@@ -12,6 +12,7 @@ from . import render, worksheet
 from .archive import names_unique
 from .cell_scope import requires_literals
 from .checks import Check, State, compare, result
+from .checks.continuity import bind_continuity
 from .checks.ramps import bind_ramps
 from .checks.reading import Reader, primary_path
 from .checks.relations import PhysicalRelation
@@ -54,7 +55,7 @@ class MethodHolds:
         # The binder recognized the process, units and ordered roles from the
         # brief. Local symbols are replaceable, including the name of the result.
         slots = tuple((str(i), str(i)) for i in range(len(law.factors)))
-        return replace(law, target="", factors=slots)
+        return replace(law, target="", factors=slots, related=("",) * len(law.related))
 
     def remember(self, project: Project, check: Check) -> None:
         if check.state != State.FAIL or not check.outputs:
@@ -77,7 +78,7 @@ class MethodHolds:
             checked = set()
             if project is not None:
                 for law in project.relations:
-                    if path in project.graph.outputs(law.target) and all(
+                    if path in project.relation_outputs(law) and all(
                         project.readings.get(k) for _, k in law.factors
                     ):
                         checked.add(self.identity(law))
@@ -205,7 +206,9 @@ class Project:
                 {key: key for key in primary},
                 {key: (key, spec["unit"]) for key, (spec, _) in pending.items()},
             )
-            self.relations = bind_ramps(*criteria) or bind_steady(*criteria)
+            self.relations = (
+                bind_ramps(*criteria) or bind_steady(*criteria) or bind_continuity(*criteria)
+            )
         while pending:
             ready = sorted(k for k, (_, deps) in pending.items() if set(deps) <= self.facts.keys())
             if not ready:
@@ -221,7 +224,7 @@ class Project:
                     tuple(spec.get("assumptions", ())),
                     (key,),
                     tuple([spec["check"]] if spec.get("check") else ())
-                    + tuple(r.key for r in self.relations if r.target == key),
+                    + tuple(r.key for r in self.relations if key in r.targets),
                 )
                 self.graph.put(calc)
                 for k in deps:
@@ -229,6 +232,20 @@ class Project:
                 self.calculate(key)
                 self.graph.link(key, "derived-from", calc.id)
         self.bind_identities()
+        # Couple the review of a pair without introducing a false arithmetic
+        # dependency. Changes to density recheck both rates but cannot alter
+        # the volume calculation or force its file to be regenerated.
+        for law in self.relations:
+            if law.related:
+                operands = tuple(k for _, k in law.factors) + law.targets
+                proof = Calculation(
+                    "constraint/" + law.target, law.caption, operands, 0, (), law.targets, (law.key,)
+                )
+                self.graph.put(proof)
+                for operand in operands:
+                    self.graph.link(proof.id, "derived-from", operand)
+                for target in law.targets:
+                    self.graph.link(target, "checked-by", proof.id)
         for spec in copy.deepcopy(outputs):
             path = spec["path"] = self.io.contracts.permit(spec["path"])
             if path in self.specs or path in prospective.sources:
@@ -264,12 +281,21 @@ class Project:
             if check.state != State.PASS:
                 raise RejectedMethod(check)
 
+    def relation_outputs(self, relation):
+        if not relation.related:
+            return self.graph.outputs(relation.target)
+        return tuple(sorted({p for k in relation.targets for p in self.graph.outputs(k)}))
+
+    @property
+    def check_limits(self):
+        return sorted({r.limitation for r in self.relations if r.limitation})
+
     def contributing(self, relation):
-        """Replay only the target's transitive inputs, in original calculation order."""
+        """Replay only the compared quantities and their ancestors, in calculation order."""
         if any(key in self.calcs for _, key in relation.factors):
             # Let the independent check report an unbound physical reference.
             return self.calcs
-        needed = {relation.target}
+        needed = set(relation.targets)
         for key in reversed(self.calcs):
             if key in needed:
                 needed.update(self.graph.nodes["calc/" + key].inputs)
@@ -280,7 +306,7 @@ class Project:
             relation.inspect(
                 self.facts,
                 self.contributing(relation) if probe else self.calcs,
-                self.graph.outputs(relation.target),
+                self.relation_outputs(relation),
                 probe=probe,
             )
             for relation in self.relations
@@ -892,6 +918,7 @@ class Project:
             "checked": len(self.checks),
             "regenerated": self.regenerated,
             "recomputed": self.recomputed,
+            **({"verification_limits": self.check_limits} if self.check_limits else {}),
             "calculation_assumptions": sorted(
                 {a for c in self.calcs.values() for a in c.get("assumptions", ())}
             ),
