@@ -158,6 +158,57 @@ def local_fault(exc: Exception) -> str:
     return f"model status {status}" if isinstance(status, int) else "invalid provider reply"
 
 
+def _accept_choice(reply: Reply, choice) -> None:
+    """Collect one coherent choice before making any call eligible for dispatch.
+
+    A finish marker may accompany the last payload. After that, accept
+    usage, opaque metadata and an identical empty confirmation only.
+    """
+    delta = choice.delta
+    index = getattr(choice, "index", None)
+    if index is not None and (type(index) is not int or index != 0):
+        raise ModelFault("unexpected completion choice")
+    if reply.finish is not None and choice.finish_reason not in (None, reply.finish):
+        raise ModelFault("contradictory completion markers")
+    if delta is not None:
+        if getattr(delta, "role", None) not in {None, "", "assistant"}:
+            raise ModelFault("unexpected completion role")
+        reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+        if reply.finish is not None and (
+            delta.content
+            or delta.tool_calls
+            or reasoning
+            or getattr(delta, "function_call", None)
+            or getattr(delta, "refusal", None)
+        ):
+            raise ModelFault("payload after completion")
+        if getattr(delta, "refusal", None) or getattr(delta, "function_call", None):
+            raise ModelFault("unsupported or refused completion")
+        reply.text += delta.content or ""
+        reply.reasoning += reasoning or ""
+        reply.extra = merged(reply.extra, extra_fields(delta, DELTA_FIELDS))
+        for part in delta.tool_calls or []:
+            if getattr(part, "type", None) not in {None, "function"}:
+                raise ModelFault("unsupported tool kind")
+            ordinal = getattr(part, "index", None)
+            if ordinal is not None and (type(ordinal) is not int or ordinal < 0):
+                raise ModelFault("invalid tool index")
+            reply.add_call(part)
+            if len(reply.calls) > 64:
+                raise ModelFault("excessive response")
+            # The starter supports index reuse and ID-only continuation.
+            # A stable explicit ID cannot identify two different functions.
+            call_id = getattr(part, "id", None)
+            name = getattr(getattr(part, "function", None), "name", None)
+            if (
+                call_id
+                and name
+                and any(c["id"] == call_id and c["name"] != name for c in reply.calls.values())
+            ):
+                raise ModelFault("conflicting tool name")
+    reply.finish = choice.finish_reason or reply.finish
+
+
 class Gateway:
     def __init__(self, session, budget: Budget):
         self.session, self.budget = session, budget
@@ -211,6 +262,7 @@ class Gateway:
             **params,
         )
         received = 0
+        invalid = False
         async with stream:
             async for chunk in stream:
                 if chunk.usage:
@@ -221,22 +273,22 @@ class Gateway:
                 if not chunk.choices:
                     continue
                 if len(chunk.choices) != 1:
-                    raise ModelFault("ambiguous choices")
-                first = chunk.choices[0]
-                delta = first.delta
-                reply.finish = first.finish_reason or reply.finish
-                if not delta:
-                    continue
-                reply.text += delta.content or ""
-                reply.reasoning += (
-                    getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None) or ""
-                )
-                reply.extra = merged(reply.extra, extra_fields(delta, DELTA_FIELDS))
-                for part in delta.tool_calls or []:
-                    reply.add_call(part)
-                received += len(delta.model_dump_json(exclude_none=True))
-                if received > 8_000_000 or len(reply.calls) > 64:
+                    invalid = True
+                delta = chunk.choices[0].delta
+                if delta:
+                    received += len(delta.model_dump_json(exclude_none=True))
+                if received > 8_000_000:
                     raise ModelFault("excessive response")
+                if invalid:
+                    continue
+                try:
+                    _accept_choice(reply, chunk.choices[0])
+                except (ModelFault, ValueError, TypeError, AttributeError):
+                    # Drain the bounded response to capture trailing usage.
+                    # Never dispatch a valid prefix of a malformed generation.
+                    invalid = True
+        if invalid:
+            raise ModelFault("inconsistent response stream")
         if reply.finish is None:
             raise Interrupted("missing finish event")
         if reply.finish == "length":
@@ -245,14 +297,19 @@ class Gateway:
             raise ModelFault("unsupported finish event")
         if not reply.calls and not visible(reply.text):
             raise Interrupted("empty response")
+        ids = set()
         for n, c in reply.calls.items():
             c["id"] = c["id"] or f"call_{self.budget.calls}_{n}"
             if (
-                len(c["id"]) > 256
+                not isinstance(c["id"], str)
+                or c["id"] in ids
+                or len(c["id"]) > 256
                 or any(ord(ch) < 32 or ord(ch) == 127 for ch in c["id"])
+                or not isinstance(c["name"], str)
                 or not re.fullmatch(r"[-.a-zA-Z0-9_]{1,64}", c["name"])
             ):
                 raise ModelFault("invalid tool identifier")
+            ids.add(c["id"])
         return reply
 
     async def complete(self, messages: list[dict], tools: list[dict]) -> Reply:
