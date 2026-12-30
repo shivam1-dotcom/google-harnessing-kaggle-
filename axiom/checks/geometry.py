@@ -10,8 +10,9 @@ from time import perf_counter
 
 from . import Check, State, compare, result
 from . import setbacks as site
+from .meshes import survey
 from .model_units import InvalidIFC, check_identities, project_scale
-from .solids import evaluate, extract, selection
+from .solids import evaluate, selection
 from .sources import MAX_BYTES
 
 
@@ -84,7 +85,10 @@ def clearance(
     )
 
 
-def _ifc(data: bytes, *, mesh_limit: int = 8, requested=frozenset()):
+def _ifc(data: bytes, *, mesh_limit: int = 8, requested=frozenset(), full=False):
+    # Finish before the isolated process reaches its 25 s CPU / 30 s wall
+    # ceilings. An incomplete survey still returns any paired evidence.
+    until = perf_counter() + 22
     import ifcopenshell
     import ifcopenshell.geom
     import ifcopenshell.util.placement as placement
@@ -109,10 +113,8 @@ def _ifc(data: bytes, *, mesh_limit: int = 8, requested=frozenset()):
     settings = ifcopenshell.geom.settings()
     settings.set("use-world-coords", True)
     frames = []
-    meshes = []
-    solids = {}
+    eligible = []
     missing = 0
-    attempts = 0
     for obj in products:
         loc = obj.ObjectPlacement
         if loc is None or not loc.is_a("IfcLocalPlacement"):
@@ -124,30 +126,11 @@ def _ifc(data: bytes, *, mesh_limit: int = 8, requested=frozenset()):
             frames.append(
                 {"guid": obj.GlobalId, "type": obj.is_a(), "origin_m": [v * scale for v in origin]}
             )
-        if scale and obj.Representation and (attempts < mesh_limit or obj.GlobalId in requested):
-            attempts += 1
-            try:
-                shape = ifcopenshell.geom.create_shape(settings, obj)
-                coords = shape.geometry.verts
-                if len(coords) > 3_000_000 or len(coords) % 3:
-                    continue
-                low, high = aabb(coords[i : i + 3] for i in range(0, len(coords), 3))
-                meshes.append({"guid": obj.GlobalId, "bounds_m": [low, high]})
-                if obj.GlobalId in requested and len(coords) == 24:
-                    try:
-                        solids[obj.GlobalId] = extract(obj, scale, coords, shape.geometry.faces)
-                    except (
-                        AttributeError,
-                        ArithmeticError,
-                        ValueError,
-                        TypeError,
-                        IndexError,
-                        RuntimeError,
-                    ):
-                        # Retain the mesh as a screening candidate only.
-                        continue
-            except (RuntimeError, ValueError):
-                continue
+        if scale and obj.Representation:
+            eligible.append(obj)
+    report, solids = survey(
+        settings, eligible, requested, scale=scale, limit=mesh_limit, full=full, until=until
+    )
     return {
         "schema": model.schema,
         "products": len(products),
@@ -156,9 +139,7 @@ def _ifc(data: bytes, *, mesh_limit: int = 8, requested=frozenset()):
         "scale_basis": basis,
         "placement_unknown": missing,
         "origins": frames,
-        "mesh_attempted": attempts,
-        "mesh_read": len(meshes),
-        "meshes": meshes,
+        **report,
     }, solids
 
 
@@ -242,7 +223,9 @@ def model_report(
     try:
         requested = {guid for pair in pairs for guid in (pair.first, pair.second)}
         if ext == ".ifc":
-            data, solids = _ifc(raw, requested=requested)
+            if type(require_mesh) is not bool:
+                raise ValueError("require_mesh must be boolean")
+            data, solids = _ifc(raw, requested=requested, full=require_mesh)
         else:
             data, drawing, text = _dxf(raw)
             solids = {}
@@ -304,6 +287,9 @@ def model_report(
                     True if data["products"] and data["products"] == data["mesh_read"] else None,
                     data["mesh_read"],
                     data["products"],
+                    reason="Time limit reached during full mesh review."
+                    if data["mesh_interrupted"]
+                    else "Count of products with finite, nondegenerate triangle meshes. Does not establish a closed solid.",
                     **meta,
                 )
             )
