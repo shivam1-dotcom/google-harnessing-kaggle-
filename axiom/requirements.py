@@ -481,6 +481,101 @@ def excluded_files(line: str, workdir: str, inherited: bool) -> set[str]:
 
 
 @dataclass(frozen=True)
+class SourceList:
+    """One complete opening directive, with its own ordered antecedents."""
+
+    clause: str
+    paths: tuple[str, ...]
+    withheld: tuple[str, ...]
+    automatic: bool
+
+
+_BETWEEN_FILES = re.compile(
+    r"(?:[ \t]*,[ \t]*(?:(?:and|or|nor)[ \t]+)?|[ \t]+(?:and|or|nor)[ \t]+)", re.I
+)
+_END_FILES = re.compile(r"[ \t]*(?:[.!](?=\s|$)|\r?\n|$)")
+_PLURAL = (
+    r"(?:them|(?:these|those|the|both|the two|all|all the|any of the|either of the|either of these) "
+    r"(?:source |input )?(?:files|records|documents|registers)|either of them|"
+    r"either (?:file|record|document|register))"
+)
+_ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth")
+_ORDINAL = rf"the (?:{'|'.join(_ORDINALS)}|last) (?:file|record|document|register)"
+_OBJECT = rf"(?:{_PLURAL}|{_ORDINAL})"
+_ACCESSED = r"(?:read|opened|accessed|inspected|consulted|used|examined|retrieved|loaded)"
+_AFTER_LIST = re.compile(
+    rf"(?:(?:{_NEGATIVE}\s+{_ACCESS}|{_CLEARANCE} is required (?:before|to|for) {_ACCESS}|"
+    rf"(?:wait for|request|obtain|get) {_CLEARANCE} before {_ACCESS}) (?P<direct>{_OBJECT})|"
+    rf"leave (?P<leave>{_OBJECT}) unopened|"
+    rf"neither (?:file|record|document|register) (?:may|must|shall|should|can) be {_ACCESSED}|"
+    rf"(?P<passive>{_OBJECT}) (?:must|may|shall|should) (?:not|never) be {_ACCESSED}|"
+    rf"(?:access to|reading|inspection of) (?P<ban>{_OBJECT}) is "
+    rf"(?:prohibited|forbidden|not permitted|denied))",
+    re.I,
+)
+
+
+def source_list(text: str, workdir: str) -> SourceList | None:
+    """A standalone list is stronger evidence than an isolated word like 'open'."""
+    lead = _OPEN_SOURCE.match(text)
+    if not lead:
+        return None
+    cursor = lead.end()
+    paths = []
+    alternative = False
+    for _ in range(6):
+        token = FILE.match(text, cursor)
+        if not token or technical_token(token):
+            return None
+        try:
+            path = destination(next(x for x in token.groups() if x), workdir)
+        except ValueError:
+            return None
+        if not path.startswith(workdir.rstrip("/") + "/"):
+            return None
+        paths.append(path)
+        end = _END_FILES.match(text, token.end())
+        if end:
+            break
+        join = _BETWEEN_FILES.match(text, token.end())
+        if not join:
+            return None
+        alternative |= bool(re.search(r"\b(?:or|nor)\b", join[0], re.I))
+        cursor = join.end()
+    else:
+        return None
+    if len(paths) < 2:
+        return None
+    after = text[end.end() :].lstrip()
+    clause = re.split(r"[.!?;](?=\s|$)|[\r\n]", after, maxsplit=1)[0]
+    clause = " ".join(clause.split())
+    guard = _AFTER_LIST.fullmatch(clause)
+    withheld = ()
+    if guard:
+        ref = next((x.lower() for x in guard.groups() if x), "")
+        if re.fullmatch(_ORDINAL, ref):
+            which = ref.split()[1]
+            index = _ORDINALS.index(which) if which != "last" else -1
+            if index < len(paths):
+                withheld = (paths[index],)
+        else:
+            withheld = tuple(paths)
+    uncertain = re.match(
+        r"(?:only (?:if|after|once|when|with)|unless|provided that|"
+        r"(?:if|when|once) (?:authorized|authorised|permitted|approved)|"
+        rf"(?:wait for|obtain|request|get) {_CLEARANCE})\b",
+        clause,
+        re.I,
+    )
+    return SourceList(
+        text[: end.end()].strip(),
+        tuple(paths),
+        withheld,
+        not (guard or alternative or uncertain or len(set(paths)) != len(paths)),
+    )
+
+
+@dataclass(frozen=True)
 class FileCondition:
     path: str | None
     exists: bool
@@ -557,10 +652,14 @@ class Contracts:
     excluded: set[str] = field(default_factory=set)
     scoped: set[str] = field(default_factory=set)
     require_issue: bool = False
+    opening_list: SourceList | None = None
 
     @classmethod
     def parse(cls, text: str, workdir: str) -> Contracts:
         result = cls(text, workdir)
+        result.opening_list = source_list(text, workdir)
+        if result.opening_list:
+            result.excluded.update(result.opening_list.withheld)
         result.conditions = file_conditions(text, workdir)
         result.excluded.update(wrapped_restrictions(text, workdir))
         context = ""
@@ -633,6 +732,12 @@ class Contracts:
                     continue
                 prefix = words[:start]
                 last_read = max((m.start() for m in READ_ONLY.finditer(prefix)), default=-1)
+                if (
+                    result.opening_list
+                    and line == result.opening_list.clause
+                    and path in result.opening_list.paths
+                ):
+                    last_read = start
                 last_write = max((m.start() for m in ACTION.finditer(prefix)), default=-1)
                 if potential_zip and MEMBER.search(prefix[zip_start:]):
                     package = potential_zip

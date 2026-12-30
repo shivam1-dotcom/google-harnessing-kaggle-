@@ -131,6 +131,11 @@ def positive_inputs(c: Contracts, *, extensions=EXTENSIONS, direct=DIRECT) -> bo
     ):
         return False
     confirmed = set()
+    if c.opening_list:
+        if not c.opening_list.automatic:
+            return False
+        if direct is DIRECT or direct.match(c.instruction):
+            confirmed.update(c.opening_list.paths)
     for line in re.split(r"(?:\n+|(?<=[.!?])\s+)", c.instruction):
         if not direct.match(line) or re.search(
             r"\b(?:if|unless|after|before|until|except|ignore|only|when|exclude|without|not|avoid|instead|but|never|may|might|could|optional)\b",
