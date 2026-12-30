@@ -201,7 +201,9 @@ def simple_supports(instruction, layout, catalog, aliases) -> tuple[BeamResult, 
         or "assume_full_span" in layout.columns
         or not SIMPLE.search(instruction)
         or not LINE.search(instruction)
-        or COMPLEX.search(instruction)
+        or COMPLEX.search(
+            re.sub(r"\bno additional (?:text|lines?|comments?|words?)\b", "", instruction, flags=re.I)
+        )
         or not re.search(r"\b(?:positive|magnitudes?)\b", instruction, re.I)
         or not re.search(r"\b(?:reaction\w*|resultant)\b", instruction, re.I)
     ):

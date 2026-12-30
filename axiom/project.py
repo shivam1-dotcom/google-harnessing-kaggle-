@@ -334,6 +334,31 @@ class Project:
         checks = self.physical()
         for path, spec in self.specs.items():
             checks.extend(render.verify(spec, files.get(path), self.facts))
+            if PurePosixPath(path).suffix.lower() not in {".txt", ".md"}:
+                continue
+            # Derive the condition from the physics and the dependency graph.
+            # A matching file and template can both omit the qualification.
+            conditions = sorted(
+                {
+                    law.assumption
+                    for law in self.relations
+                    if law.assumption and path in self.relation_outputs(law)
+                }
+            )
+            if conditions:
+                lines = (files.get(path) or b"").decode("utf-8-sig", errors="replace").splitlines()
+                counts = [lines.count("Assumption. " + condition) for condition in conditions]
+                checks.append(
+                    compare(
+                        "assumption/" + path,
+                        all(n == 1 for n in counts),
+                        "one line per applicable assumption",
+                        "counts " + ", ".join(map(str, counts)),
+                        outputs=(path,),
+                        evidence=tuple(conditions),
+                        reason="conditions of the reported calculation",
+                    )
+                )
         checks.extend(self.identities())
         return checks
 

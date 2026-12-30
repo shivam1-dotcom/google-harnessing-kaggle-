@@ -282,6 +282,7 @@ class Worker:
         self.literal_receipt = False
         self.form_errors = 0
         self.form_saved = False
+        self.conditional_outputs = ()
         self.proposed_schedule: ProposedSchedule | None = None
         self.schedule_offered = False
         self.schedule_accepted = False
@@ -1048,6 +1049,8 @@ class Worker:
                 if self.pending_method:
                     self.pending_method = None
                     self.tools = [self.form.schema, SHOW]
+                if getattr(self.form, "assumptions", ()):
+                    self.conditional_outputs = tuple(self.form.outputs)
                 args = self.form.compile(args)
                 versions = self.form.versions
             try:
@@ -1502,6 +1505,13 @@ class Worker:
                 )
         if self.transfer and self.transfer.disagreement:
             pieces = ["The two application readings disagree. Publication is not justified."]
+        if self.conditional_outputs and any(
+            path not in self.io.written for path in self.conditional_outputs
+        ):
+            pieces = [
+                "No complete conditional calculation was verified. Check the load coverage, "
+                "reactions and report constraints before relying on these results."
+            ]
         if self.record_rule:
             if self.register_hold and not self.audit_pending:
                 pieces = []

@@ -127,6 +127,42 @@ SPECIAL_REPORT = re.compile(
 )
 
 
+# A conditional calculation must qualify its figures in a human-readable memo.
+# Keep file- and sheet-only format constraints local to their own instructions.
+FIXED_MEMO = re.compile(
+    r"\b(?:no (?:other|more|extra|additional|further) (?:lines?|text|words?|remarks?|comments?|narrative|notes?|explanations?)"
+    r"|(?:do not|never|must not|without) (?:include |add |append |write )?(?:any )?(?:extra |other |additional )?(?:lines?|text|comments?|notes?|assumptions?|explanations?)"
+    r"|nothing (?:else|more)|verbatim|byte.for.byte|exact (?:format|wording|text)|"
+    r"(?:exactly|only|just|at most|limited to|restricted to) (?:the |these )?(?:(?:listed|specified|following|requested|given) )?"
+    r"(?:(?:\d+|one|two|three|four|five|six|seven|eight) )?(?:lines?|statements?|entries|values?|numbers?|text|results?|fields?|words?)"
+    r"|(?:one|two|three|four|five|six|seven|eight|\d+) lines? (?:total|only))\b",
+    re.I,
+)
+
+
+def fixed_memo(text, path):
+    name = PurePosixPath(path).name.casefold()
+    scoped = False
+    for sentence in re.split(r"(?:\n+|(?<=[.!?])\s+)", text):
+        refs = {PurePosixPath(v).name.casefold() for _, v in extract_paths(sentence)}
+        explicit = bool(
+            re.search(r"\b(?:memo|text report|plain text|note|text file|markdown)\b", sentence, re.I)
+        )
+        if refs:
+            scoped = name in refs or explicit
+        if refs and not scoped:
+            continue
+        if FIXED_MEMO.search(sentence):
+            return True
+        if (scoped or explicit) and re.search(
+            r"\b(?:only|exactly|solely|nothing else|template|fixed format|no commentary|no explanation|no prose)\b",
+            sentence,
+            re.I,
+        ):
+            return True
+    return False
+
+
 def extension(path):
     return PurePosixPath(path).suffix.lower()
 
@@ -498,6 +534,8 @@ class Form:
             raise ValueError(
                 "confirm the full-span assumption explicitly or use show_tools for a different load model"
             )
+        if "assume_full_span" in args and ASSUMPTION not in self.assumptions:
+            raise ValueError("the load coverage must be grounded in this task")
         row_id = self.layout.record or args.get("record", "")
         if not RECORD.fullmatch(row_id) or not re.search(
             r"(?<![\w-])" + re.escape(row_id) + r"(?![\w-])", self.instructions
@@ -517,9 +555,18 @@ class Form:
             if item["issues"]:
                 lines.append(item["field"] + " revision = {{" + k + ":revision}}")
         outputs = []
+        disclosure = ["Assumption. " + condition for condition in self.assumptions]
         for path in self.outputs:
             if extension(path) in {".txt", ".md"}:
-                outputs.append(dict(path=path, text="\n".join(lines) + "\n"))
+                if disclosure and fixed_memo(self.instructions, path):
+                    raise ValueError(
+                        "The required report format might exclude the load assumption. "
+                        "Use show_tools to check the loading before relying on these results."
+                    )
+                report = dict(path=path, text="\n".join([*lines, *disclosure]) + "\n")
+                if disclosure:
+                    report["required"] = disclosure.copy()
+                outputs.append(report)
             else:
                 record = dict(path=path, rows=[self.layout.headings, cells])
                 if extension(path) == ".xlsx":
