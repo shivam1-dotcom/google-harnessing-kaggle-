@@ -364,8 +364,11 @@ _ACCESS = (
 )
 _OP = rf"(?:{_ACCESS}|modify|overwrite|edit|change|delete|copy)"
 _THEN = r"(?:\s*,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+)"
+_NEGATIVE = rf"(?:{NEGATED.pattern}|\bmay not\b|\bforbidden to\b)"
 _BAN = re.compile(
-    rf"(?:{NEGATED.pattern}|\bmay not\b|\bforbidden to\b)\s+(?:ever\s+)?"
+    _NEGATIVE
+    + r"(?:\s*,\s*(?:under (?:any|no) circumstances|even for reference|for any reason)\s*,)?"
+    + r"\s+(?:ever\s+)?"
     + rf"(?:(?:{_OP}){_THEN}){{0,3}}{_ACCESS}(?:{_THEN}{_OP}){{0,3}}\b"
     + r"(?:(?:\s+(?:any|the|these|following|original|supplied|provided|named|source|input|"
     r"files?|documents?|data|contents?|measurements?|values?|readings?|figures?|records?|"
@@ -379,26 +382,101 @@ _PASSIVE_BAN = re.compile(
 )
 _CONTINUATION = re.compile(r"\s*(?:,|(?:,\s*)?(?:and|or|nor)|&)\s*(?:(?:the|file)\s+){0,2}", re.I)
 
+# Approval of a reading is not permission to open a record. Match only
+# explicit access and clearance clauses adjacent to an actual file token.
+_CLEARANCE = (
+    r"(?:(?:my|our|your|the|prior|written|explicit|express|specific|additional|further)\s+){0,4}"
+    r"(?:permission|consent|approval|clearance|authori[sz]ation)"
+)
+_GRANT = (
+    rf"(?:(?:(?:given|receiving|granted|obtaining|getting)\s+)?{_CLEARANCE}"
+    rf"|(?:expressly |explicitly )?(?:allowed|authori[sz]ed|permitted)"
+    rf"|(?:I|we)\s+(?:agree|approve|authori[sz]e\s+it|(?:give|grant)\s+{_CLEARANCE}))"
+)
+_RESTRICTED_PREFIX = re.compile(
+    rf"\b(?:only\s+(?:if|when|after|with|once)\s+{_GRANT}\s*,?\s+"
+    rf"|(?:wait\s+for|(?:must\s+)?(?:obtain|get|request))\s+{_CLEARANCE}\s+before\s+"
+    rf"|{_CLEARANCE}\s+is\s+required\s+(?:before|to|for)\s+"
+    rf"|{_CLEARANCE}\s+is\s+pending\s+for\s+)"
+    rf"(?:please\s+)?{_ACCESS}\s+(?:to\s+)?(?:(?:the|file|files|original)\s+){{0,3}}$",
+    re.I,
+)
+_READ_OBJECT = re.compile(rf"\b{_ACCESS}\s+(?:to\s+)?(?:(?:the|file|files|original)\s+){{0,3}}$", re.I)
+_RESTRICTED_SUFFIX = re.compile(
+    rf"\s+(?:only\s+(?:if|when|after|with|once)\s+{_GRANT}"
+    rf"|(?:requires?|needs?)\s+{_CLEARANCE})\b",
+    re.I,
+)
+_DESTINATION_BAN = re.compile(_NEGATIVE + r"\s+use\s+(?:the\s+file\s+)?$", re.I)
+_AS_OUTPUT = re.compile(
+    r"\s+as\s+(?:(?:the|a|an)\s+)?(?:destination|output(?:\s+file)?|target)\s*[.!]?\s*$", re.I
+)
+
+
+def access_ban(prefix: str, suffix: str) -> bool:
+    if _PASSIVE_BAN.match(suffix) or _RESTRICTED_PREFIX.search(prefix):
+        return True
+    if _BAN.search(prefix):
+        return not (_DESTINATION_BAN.search(prefix) and _AS_OUTPUT.fullmatch(suffix))
+    return False
+
+
+_NEGATIVE_END = re.compile(_NEGATIVE + r"\s*$", re.I)
+
+
+def wrapped_restrictions(text: str, workdir: str) -> set[str]:
+    """Also honor a line break between a negative verb and its object."""
+    protected = set()
+    left = ""
+    for right in text.splitlines():
+        tail = (
+            left
+            and right.strip()
+            and not LIST_ITEM.match(right)
+            and not left.endswith((".", "!", "?", ":", ";"))
+            and (
+                _NEGATIVE_END.search(left) or _BAN.search(left) or _RESTRICTED_PREFIX.search(left + " ")
+            )
+        )
+        if tail:
+            # Carry only the unfinished instruction into the next line.
+            # Several adjacent directives must not grow an unbounded prefix.
+            left = left[tail.start() :] + " " + right.strip()
+            protected.update(excluded_files(left, workdir, False))
+        else:
+            left = right.strip()
+    return protected
+
 
 def excluded_files(line: str, workdir: str, inherited: bool) -> set[str]:
     """Honor direct exclusions and coordinated lists, even after a positive mention."""
     result = set()
     previous = 0
     blocked = False
+    reading = False
+    group = set()
     for m in FILE.finditer(line):
         prefix = line[previous : m.start()]
+        continuation = bool(_CONTINUATION.fullmatch(prefix))
+        if not continuation:
+            group.clear()
+            reading = bool(_READ_OBJECT.search(prefix))
         blocked = bool(
-            _BAN.search(prefix)
-            or _PASSIVE_BAN.match(line, m.end())
-            or (blocked and _CONTINUATION.fullmatch(prefix))
+            access_ban(prefix, line[m.end() :])
+            or (blocked and continuation)
             or (inherited and not previous and not prefix.strip())
         )
         previous = m.end()
+        try:
+            path = destination(next(x for x in m.groups() if x), workdir)
+        except ValueError:
+            continue
+        if reading:
+            group.add(path)
+            if _RESTRICTED_SUFFIX.match(line, m.end()):
+                result.update(group)
         if blocked:
-            try:
-                result.add(destination(next(x for x in m.groups() if x), workdir))
-            except ValueError:
-                continue
+            result.add(path)
     return result
 
 
@@ -484,6 +562,7 @@ class Contracts:
     def parse(cls, text: str, workdir: str) -> Contracts:
         result = cls(text, workdir)
         result.conditions = file_conditions(text, workdir)
+        result.excluded.update(wrapped_restrictions(text, workdir))
         context = ""
         package = ""
         directory = ""
@@ -604,6 +683,10 @@ class Contracts:
                     role == "deny"
                     or (context == "deny" and listed)
                     or (last_write > last_read and prohibited(prefix[:last_write]))
+                    or bool(
+                        _DESTINATION_BAN.search(prefix)
+                        and _AS_OUTPUT.fullmatch(line[FILE.match(line, start).end() :])
+                    )
                 )
                 reading = last_read > last_write or (last_read == last_write and context == "read")
                 writing = last_write > last_read or context in {"write", "optional"}
