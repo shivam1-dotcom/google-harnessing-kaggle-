@@ -16,7 +16,8 @@ from ..evidence import exact_unit, number, unit
 from . import Check, State, compare, feeder, result
 from .accumulation import SIGNALS, segment
 from .recalculation import RecalculationError, recalculate
-from .sources import Formula, rows_from, table_records
+from .sheet_view import StoredNumber
+from .sources import Computed, Formula, measurement_rows, rows_from, table_records, workbook
 from .statics import reduce_loads
 
 METHODS = {
@@ -167,7 +168,13 @@ def invariant(
             or id_column in columns.values()
         ):
             return unknown("missing or aliased columns")
-        records = table_records(rows_from(raw, path, sheet))
+        if path.lower().endswith(".xlsx"):
+            with workbook(raw) as book:
+                sheet = sheet or book.worksheets[0].title
+                rows, _ = measurement_rows(raw, book, sheet)
+            records = table_records(rows)
+        else:
+            records = table_records(rows_from(raw, path, sheet))
         if method == "balanced_three_phase" and any(
             label(row, columns["phases"], scalar=True) != "1" for row in records
         ):
@@ -233,6 +240,12 @@ def invariant(
         mapped = [columns[k] for k in required]
         formulas = [r[key] for r in records for key in mapped if isinstance(r[key], Formula)]
         replay = recalculate(raw, sheet, formulas) if formulas else {}
+        if sheet:
+            for row in records:
+                for key in mapped:
+                    cell = row[key]
+                    if isinstance(cell, StoredNumber):
+                        replay[cell.position] = Computed.literal(cell, sheet)
 
         def measurements(version):
             for original in records:
@@ -241,7 +254,7 @@ def invariant(
                     row = original.copy()
                     for col in mapped:
                         f = original[col]
-                        if isinstance(f, Formula):
+                        if isinstance(f, (Formula, StoredNumber)):
                             value = replay[f.position]
                             observed = getattr(value, version)
                             row[col] = value.exact if observed is None else observed

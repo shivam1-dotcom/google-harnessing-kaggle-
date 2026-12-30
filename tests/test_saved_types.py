@@ -128,4 +128,10 @@ def test_zero_or_opposite_cache_fails_even_if_the_expression_is_intact(x, forged
             out.writestr(member, data)
     checked = render.verify(spec, dst.getvalue(), obj.facts)
     assert any(r.state == State.FAIL and r.key.endswith("/cached") for r in checked)
-    assert any(r.state == State.PASS and "/formula/" in r.key for r in checked)
+    # The independent calculation remains intact. The saved formula check
+    # also covers its displayed value, so it must withhold approval.
+    previous = next(r for r in render.verify(spec, raw, obj.facts) if "/formula/" in r.key)
+    current = next(r for r in checked if "/formula/" in r.key)
+    assert previous.state == State.PASS and previous.observed == current.observed
+    assert current.state == State.UNKNOWN and "cache conflicts" in current.reason
+    assert not complete(checked)

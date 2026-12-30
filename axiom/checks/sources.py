@@ -20,7 +20,7 @@ from typing import Any
 from ..evidence import Quantity, Source, decimal_view, describe, exact_convert, number, stable, unit
 from ..jsondata import decode
 from . import Check, State, compare
-from .sheet_view import ConcealedSheet, SheetVisibility, TablePosition
+from .sheet_view import ConcealedSheet, SheetVisibility, StoredNumber, TablePosition
 
 ACTIVE = {"approved", "governing", "issued for construction", "current", "final", "ifc"}
 STALE = {"superseded", "obsolete", "withdrawn", "void", "cancelled", "replaced"}
@@ -36,12 +36,22 @@ class NoMatch(ValueError):
 
 @dataclass(frozen=True)
 class Computed:
-    """Independent interpretations of one saved formula, never primary evidence."""
+    """Parallel readings of a saved formula or precision-sensitive output cell."""
 
     exact: Fraction
     binary: Fraction
     display: Fraction | None
     address: str
+
+    @classmethod
+    def literal(cls, cell: StoredNumber, sheet: str):
+        from openpyxl.utils.cell import get_column_letter
+
+        row, col = cell.position
+        name = f"{sheet}!" if sheet else ""
+        return cls(
+            Fraction(cell.exact), Fraction(cell.rounded), None, f"{name}{get_column_letter(col)}{row}"
+        )
 
 
 @dataclass(frozen=True)
@@ -125,7 +135,11 @@ def measurement_rows(raw, wb, name, *, inspect_concealed=False):
     rows = sheet_rows(ws)
     try:
         visibility = SheetVisibility.read(
-            raw, ws._worksheet_path, worksheets=(s.title for s in wb.worksheets)
+            raw,
+            ws._worksheet_path,
+            worksheets=(s.title for s in wb.worksheets),
+            measurement_rows=rows,
+            reconcile=True,
         )
     except ConcealedSheet:
         if not inspect_concealed:
@@ -527,7 +541,13 @@ def records_to_readings(
                 ),
             )
         raw_value = row[field]
-        if isinstance(raw_value, Formula):
+        if isinstance(raw_value, StoredNumber):
+            # Without a downstream predicate, neither interpretation alone
+            # can authorize a calculated replacement or an exact citation.
+            if saved_cell is None:
+                raise ValueError("source precision changes under workbook rounding")
+            raw_value = saved_cell(raw_value)
+        elif isinstance(raw_value, Formula):
             if saved_cell is None:
                 raise ValueError("a calculated value is not an independent primary reading")
             raw_value = saved_cell(raw_value)

@@ -9,25 +9,56 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from io import BytesIO
 from math import isfinite
 from zipfile import ZipFile
 
 from defusedxml.ElementTree import iterparse
 
+from ..evidence import number
+
+NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+
+
+@dataclass(frozen=True, slots=True)
+class StoredNumber:
+    """A literal whose original digits do not survive the streaming reader."""
+
+    position: tuple[int, int]
+    exact: Decimal
+    rounded: Decimal
+
+    def __str__(self):
+        return str(self.exact)
+
+
+def literal_number(cell) -> Decimal:
+    """Require one bounded numeric token from the original worksheet XML."""
+    if cell.get("t", "n") != "n" or len(cell) != 1 or cell[0].tag != NS + "v" or len(cell[0]):
+        raise ValueError("ambiguous numeric cell")
+    token = (cell[0].text or "").strip()
+    if len(token) > 128 or not DECIMAL.fullmatch(token):
+        raise ValueError("invalid worksheet number")
+    return number(token)
+
+
+class AmbiguousCell(ValueError):
+    """The saved package does not uniquely locate a worksheet cell."""
+
 
 class ConcealedSheet(ValueError):
     """The package itself rules out every reading from this sheet."""
 
 
-def _physical_number(cell, rows, seen):
+def _physical_number(cell, rows, seen, *, reconcile):
     """Reconcile a numeric cell with the original text before a boundary comparison."""
     from openpyxl.utils.cell import coordinate_to_tuple
 
     ref = cell.get("r", "")
     if not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,6}", ref) or ref in seen:
-        raise ValueError("missing or repeated worksheet address")
+        raise AmbiguousCell("missing or repeated worksheet address")
     seen.add(ref)
     i, j = coordinate_to_tuple(ref)
     if i > len(rows) or j > len(rows[i - 1]):
@@ -35,31 +66,18 @@ def _physical_number(cell, rows, seen):
     previous = rows[i - 1][j - 1]
     if type(previous) not in (float, int):
         return
-    values = [child.text for child in cell if child.tag.rsplit("}", 1)[-1] == "v"]
-    if (
-        cell.get("t", "n") != "n"
-        or len(values) != 1
-        or any(child.tag.rsplit("}", 1)[-1] == "f" for child in cell)
-    ):
-        raise ValueError("ambiguous numeric cell")
-    # Non-default formats can hide a value, rescale it or display a date.
-    if cell.get("s", "0") != "0":
+    # The quantitative-condition reader also requires unformatted numbers.
+    # A style may rescale or conceal the controlling printed quantity.
+    if not reconcile and cell.get("s", "0") != "0":
         rows[i - 1][j - 1] = None
         return
-    token = values[0] or ""
-    if len(token) > 96 or "_" in token:
-        raise ValueError("unsupported numeric cell")
-    try:
-        scalar = Decimal(token)
-    except InvalidOperation as exc:
-        raise ValueError("invalid worksheet number") from exc
-    if (
-        not scalar.is_finite()
-        or abs(scalar.adjusted()) > 90
-        or (float(scalar) if type(previous) is float else scalar) != previous
-    ):
+    scalar = literal_number(cell)
+    if (float(scalar) if type(previous) is float else scalar) != previous:
         raise ValueError("inconsistent worksheet number")
-    rows[i - 1][j - 1] = scalar
+    if not reconcile:
+        rows[i - 1][j - 1] = scalar
+    elif scalar != (rounded := number(previous)):
+        rows[i - 1][j - 1] = StoredNumber((i, j), scalar, rounded)
 
 
 def literal_cells_only(book) -> bool:
@@ -114,7 +132,9 @@ class SheetVisibility:
             raise ValueError("measurement or supporting evidence is concealed on the worksheet")
 
     @classmethod
-    def read(cls, raw: bytes, sheet_path: str, *, worksheets=(), measurement_rows=None):
+    def read(
+        cls, raw: bytes, sheet_path: str, *, worksheets=(), measurement_rows=None, reconcile=False
+    ):
         """One bounded pass per selected worksheet version, after package checks."""
         hidden_rows = set()
         # Excel permits columns 1 through 16384. Use a difference array to
@@ -130,7 +150,7 @@ class SheetVisibility:
                         # Retain the original lexeme until its enclosing cell ends.
                         continue
                     if tag == "c":
-                        _physical_number(item, measurement_rows, seen)
+                        _physical_number(item, measurement_rows, seen, reconcile=reconcile)
                 if tag == "sheetFormatPr":
                     if (
                         item.get("zeroHeight", "0") not in {"0", "false"}

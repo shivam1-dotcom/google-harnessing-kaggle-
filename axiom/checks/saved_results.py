@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from fractions import Fraction
 
 from defusedxml.ElementTree import iterparse
 
 from ..evidence import number
+from .sheet_view import DECIMAL, NS, literal_number
 from .sources import MAX_CELLS
 
-NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
-DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+ORDINARY = object()
 RELATIVE = Fraction(1, 10**12)
 INVALID = object()
 
@@ -57,7 +58,6 @@ class SavedResults:
         from openpyxl.utils.cell import coordinate_to_tuple
 
         results = {}
-        seen = set()
         data = 0
         with self.archive.open(path) as stream:
             for _, element in iterparse(stream, events=("end",), forbid_dtd=True):
@@ -67,11 +67,23 @@ class SavedResults:
                     if self.remaining < 0 or not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,6}", ref):
                         return None
                     position = coordinate_to_tuple(ref)
-                    if position in seen:
+                    if position in results:
                         results[position] = INVALID
                     elif element.find(NS + "f") is not None:
                         results[position] = _stored(element)
-                    seen.add(position)
+                    elif element.get("t", "n") == "n":
+                        # Keep extra digits only where the public float spelling
+                        # loses them. Distinguish ordinary numbers from empty
+                        # formula caches and invalidate duplicate addresses.
+                        try:
+                            scalar = literal_number(element)
+                            results[position] = (
+                                scalar if scalar != Decimal(str(float(scalar))) else ORDINARY
+                            )
+                        except ValueError:
+                            results[position] = INVALID
+                    else:
+                        results[position] = INVALID
                     element.clear()
                 elif element.tag == NS + "row":
                     element.clear()
@@ -80,17 +92,33 @@ class SavedResults:
                     element.clear()
         return results if data == 1 and element.tag == NS + "worksheet" else None
 
-    def compare(self, ws, position, amount):
+    def _entry(self, ws, position):
         path = ws._worksheet_path
         if not self.unique:
-            return None, "ambiguous worksheet relationship"
+            return INVALID
         if path not in self.pages:
-            # Never retry a failed load once per dependent formula.
+            # Never retry a failed load once per dependent cell.
             self.pages[path] = None
             self.pages[path] = self._read(path)
         page = self.pages[path]
-        shown = page.get(position, INVALID) if page is not None else INVALID
-        if shown is INVALID:
+        return page.get(position, INVALID) if page is not None else INVALID
+
+    def literal(self, ws, position, previous):
+        entry = self._entry(ws, position)
+        if entry is ORDINARY:
+            return previous
+        if (
+            not isinstance(entry, Decimal)
+            or (float(entry) if type(previous) is float else entry) != previous
+        ):
+            raise ValueError("ambiguous worksheet operand")
+        return entry
+
+    def compare(self, ws, position, amount):
+        if not self.unique:
+            return None, "ambiguous worksheet relationship"
+        shown = self._entry(ws, position)
+        if shown is not None and not isinstance(shown, Fraction):
             return None, "ambiguous, erroneous or nonnumeric worksheet cache"
         # This screen supplements the caller's actual decision tolerance.
         limit = abs(amount.exact) * RELATIVE

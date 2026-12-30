@@ -7,6 +7,7 @@ from hashlib import sha256
 
 from ..evidence import number
 from .formulas import Sheet
+from .sheet_view import AmbiguousCell, StoredNumber
 from .sources import Computed, Formula, read_primary, sheet_rows, workbook
 
 
@@ -65,6 +66,11 @@ def saved_reading(raw, location, *, cache):
     """Allow formulas only on the output side of an independent claim."""
 
     def calculate(cell):
+        if isinstance(cell, StoredNumber):
+            return Computed.literal(cell, location["sheet"])
         return recalculate(raw, location["sheet"], [cell], cache)[cell.position]
 
-    return read_primary(raw, location, cache=cache, saved_cell=calculate)
+    try:
+        return read_primary(raw, location, cache=cache, saved_cell=calculate)
+    except AmbiguousCell as exc:
+        raise RecalculationError(str(exc)) from exc

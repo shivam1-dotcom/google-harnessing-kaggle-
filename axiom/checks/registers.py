@@ -124,7 +124,9 @@ def read_tables(raw: bytes, path: str) -> list[Register]:
                 raise ValueError("workbook inspection budget")
             if rows and any(any(c is not None for c in r) for r in rows):
                 layout = TablePosition(
-                    SheetVisibility.read(raw, sheet._worksheet_path),
+                    SheetVisibility.read(
+                        raw, sheet._worksheet_path, measurement_rows=rows, reconcile=True
+                    ),
                     1,
                     2,
                     tuple(range(1, len(rows[0]) + 1)),

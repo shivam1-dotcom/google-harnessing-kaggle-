@@ -159,7 +159,21 @@ class Sheet:
         self.saved = SavedResults(workbook) if workbook is not None else None
         self.displays: dict[Cell, Fraction] = {}
         self.issues: dict[Cell, str] = {}
+        self.rounded: set[Cell] = set()
+        self.normalized: Sheet | None = None
         self.fuel = 2 * MAX_CELLS
+
+    def reader_exact(self, at: Cell) -> Fraction:
+        """Isolate lost input digits from cancellation in later float arithmetic.
+
+        Repeat the exact calculation on the reader's decimal spellings only
+        where binary64 alone would change a failure. Reuse already loaded
+        data, with a separate bounded memo table and no further XML reads.
+        """
+        if self.normalized is None:
+            self.normalized = Sheet([])
+            self.normalized.views = self.views
+        return self.normalized.value(at).exact
 
     def cell(self, at: Cell):
         name, row, col = at
@@ -181,6 +195,8 @@ class Sheet:
         # An unrelated formula in the same workbook remains independently testable.
         if self.stack and at in self.issues:
             self.issues.setdefault(self.stack[-1], self.issues[at])
+        if self.stack and at in self.rounded:
+            self.rounded.add(self.stack[-1])
         return amount
 
     def _calculate_cell(self, at: Cell) -> CellValue:
@@ -199,6 +215,11 @@ class Sheet:
             finally:
                 self.stack.pop()
         elif type(value) in (float, int, Decimal):
+            if self.saved is not None:
+                exact = self.saved.literal(self.available[at[0]], at[1:], value)
+                if exact != number(value):
+                    self.rounded.add(at)
+                value = exact
             out = CellValue.literal(value)
         else:
             # A range containing text such as "10" must not be credited with
@@ -367,6 +388,16 @@ def check_formulas(
                     f"Exact arithmetic agrees but binary64 gives {estimate}. "
                     "Check numerical stability, units and the required tolerance."
                 )
+            elif (
+                not agrees
+                and target in sheet.rounded
+                and amount.floating is not None
+                and math.isfinite(amount.floating)
+                and within(Decimal(str(amount.floating)), expected_value, tolerance)
+                and within(sheet.reader_exact(target), expected_value, tolerance)
+            ):
+                agrees = None
+                meta["reason"] = "Workbook rounding would change the verdict on a stored operand."
             elif agrees and target in sheet.issues:
                 agrees = None
                 meta["reason"] = sheet.issues[target]
