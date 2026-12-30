@@ -1435,6 +1435,9 @@ class Worker:
                 "No files published. A verified governing revision is required before release. "
                 "No eligible delivery was confirmed."
             ]
+        if type(self.field) is FieldProjection and self.field.path not in self.io.written:
+            # A rejected manual proposal did not result in a checked delivery.
+            pieces = ["No new file was verified for the requested literal field."]
         if self.printed:
             if self.field.path not in self.io.written:
                 pieces = ["No new converted result was published by this session."]

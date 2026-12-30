@@ -113,7 +113,21 @@ def _meaning(c, loc, source, grid):
     if not src.end() <= term.start() < out.start():
         return None
     lead = text[src.end() : term.start()]
-    lead = PAGE.sub("", SHEET.sub("", lead))
+    if source.lower().endswith(".xlsx"):
+        # The sheet, its relation to the source, and the evidence packet
+        # must agree. A different active worksheet is never a default.
+        (sheet,) = SHEET.finditer(lead)
+        if lead[: sheet.start()].strip(" ,;.").casefold() not in {"", "on", "in", "from"}:
+            return None
+        name = next(value for value in sheet.groups() if value)
+        (register,) = json.loads(loc.packet)["sources"]
+        if register["path"] != source or register.get("sheet") != name:
+            return None
+        lead = lead[sheet.end() :]
+    elif SHEET.search(lead):
+        return None
+    else:
+        lead = PAGE.sub("", lead)
     if not re.fullmatch(
         r"[ ,.;]*(?:for|find|locate|look up)(?: (?:the|asset|part|item))?[ ]*", lead, re.I
     ):
