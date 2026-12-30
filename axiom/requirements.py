@@ -40,6 +40,20 @@ MEMBER = re.compile(
 SEP = re.compile(r"(?:[,;]|\b(?:then|but|instead|separately)\b)", re.I)
 
 
+# The referenced file supplies the order, even when it appears after an
+# output verb. A bare "in order in results.csv" can name a destination.
+ORDER_REFERENCE = re.compile(
+    r"\b(?:"
+    r"(?:in|following|matching|preserving|keeping|using|with)\s+"
+    r"(?:the\s+(?:(?:row|record|entry|source|id)\s+)?|(?:row|record|entry|source|id)\s+)"
+    r"order\s+(?:of|in|from)"
+    r"|(?:in|with|using|following|keeping|preserving)\s+(?:the\s+)?same\s+"
+    r"(?:(?:row|record|entry|source|id)\s+)?order\s+as"
+    r")\s+(?:the\s+(?:(?:source|input)\s+)?file\s+)?$",
+    re.I,
+)
+
+
 def prohibited(prefix: str) -> bool:
     """Is the immediately following verb in a negative clause?"""
     return bool(NEGATED.search(SEP.split(prefix)[-1]))
@@ -780,7 +794,7 @@ class Contracts:
                     if path not in result.sources and path not in result.outputs:
                         result.ambiguous.add(path)
                     continue
-                if role == "source":
+                if role == "source" or (not role and ORDER_REFERENCE.search(prefix[-128:])):
                     last_read = start
                 if role == "target":
                     last_write = start

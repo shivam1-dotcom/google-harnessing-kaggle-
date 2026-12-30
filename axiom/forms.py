@@ -30,7 +30,15 @@ from .checks.steady import bind_steady
 from .evidence import Deliverable, Graph, exact_convert, expression, key_name, stable, unit
 from .io import sha
 from .render import display
-from .requirements import EXAMPLE, FILE, Contracts, destination, extract_paths, prohibited
+from .requirements import (
+    EXAMPLE,
+    FILE,
+    ORDER_REFERENCE,
+    Contracts,
+    destination,
+    extract_paths,
+    prohibited,
+)
 from .symbols import bind, choices, symbols
 from .upstream import tool
 from .worksheet import requested as wants_formulas
@@ -151,7 +159,11 @@ def positive_inputs(c: Contracts, *, extensions=EXTENSIONS, direct=DIRECT) -> bo
             re.I,
         ):
             continue
-        for _, path in extract_paths(line):
+        for start, path in extract_paths(line):
+            # The ordering clause protects its source. It cannot grant an
+            # automatic read by itself, even in a sentence beginning "Use".
+            if ORDER_REFERENCE.search(line[max(0, start - 128) : start]):
+                continue
             try:
                 confirmed.add(destination(path, c.workdir))
             except ValueError:

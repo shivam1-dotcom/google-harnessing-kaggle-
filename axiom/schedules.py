@@ -26,7 +26,7 @@ from .forms import FILE, PROSE, RECORD, Form, catalogued, describe, extension
 from .io import sha
 from .project import Project
 from .render import display
-from .requirements import destination
+from .requirements import ORDER_REFERENCE, destination
 from .symbols import bind
 
 _ROWS = re.compile(
@@ -63,7 +63,8 @@ def ordered_file(c, layout):
         return None
     matches = []
     for m in FILE.finditer(text):
-        if _ORDER.search(text[max(0, m.start() - 64) : m.start()]):
+        before = text[max(0, m.start() - 128) : m.start()]
+        if _ORDER.search(before) or ORDER_REFERENCE.search(before):
             matches.append(destination(next(x for x in m.groups() if x), c.workdir))
     if (
         not matches
