@@ -387,7 +387,7 @@ class Worker:
                 checks = await asyncio.to_thread(invariant, raw, path, **opts)
         return report, checks
 
-    async def reopen(self, path, raw):
+    async def reopen(self, path, raw, *, review=False):
         """A second, weaker verification request cannot erase a previously checked obligation."""
         options = list(self.probes.get(path, {}).values()) or [{}]
         verified = []
@@ -398,7 +398,8 @@ class Worker:
         if self.notice and path == self.notice.path:
             verified.append(self.notice.citations(raw))
         if path in self.projections:
-            verified.append(self.projections[path].verify(raw))
+            proof = self.projections[path]
+            verified.append(proof.replay(raw) if review else proof.verify(raw))
         elif self.field and path == self.field.path:
             verified.append(self.field.verify(raw))
         if self.ordered and path == self.ordered.path:
@@ -1109,6 +1110,11 @@ class Worker:
 
     async def audit(self):
         checks = []
+        # A cancelled review cannot leave earlier confirmations active.
+        self.audit_pending = True
+        reviewed_outputs = {}
+        for proof in self.projections.values():
+            proof.graph.stale.add(proof.node)
         self.register_hold = ""
         if self.conversion_hold:
             checks.append(self.conversion_hold.pending())
@@ -1198,7 +1204,9 @@ class Worker:
                             outputs=(path,),
                         )
                     )
-                verified = await self.reopen(path, raw)
+                verified = await self.reopen(path, raw, review=True)
+                if path in self.projections and complete(verified):
+                    reviewed_outputs[path] = sha(raw)
                 checks.extend(verified)
                 if path in review_paths:
                     view.remember(path, raw)
@@ -1220,7 +1228,6 @@ class Worker:
                     observed_sources[source] = sha(await self.io.read(source, missing=True))
                 except (taskbridge.TaskError, ValueError, OSError):
                     observed_sources[source] = None
-            checks.append(projection.current(observed_sources[source]))
         if self.locations:
             for source in self.locations.versions:
                 if source not in observed_sources:
@@ -1319,6 +1326,17 @@ class Worker:
                     reason="Reconcile the measurement, source and publication before proceeding.",
                 )
             )
+        # No await points between reconciling both halves and recording the review.
+        if self.session.cancelled.is_set():
+            reviewed_outputs.clear()
+        for path, projection in self.projections.items():
+            checks.extend(
+                projection.reconcile(
+                    observed_sources.get(projection.source),
+                    reviewed_outputs.get(path),
+                    self.io.written.get(path),
+                )
+            )
         self.checks = checks
         self.audit_pending = False
         return [c.public() for c in checks if c.state != State.PASS]
@@ -1346,6 +1364,16 @@ class Worker:
 
     def closing(self, text: str = ""):
         pieces = [self.gateway.clean(text)[:24000]]
+        if self.projections and (
+            self.audit_pending
+            or self.faults
+            or not complete(self.checks)
+            or any(
+                p.node in p.graph.stale or not p.committed(self.io.written.get(path))
+                for path, p in self.projections.items()
+            )
+        ):
+            pieces = ["The saved file and its source require another review before use."]
         if self.contracts.require_issue and not any(
             path in self.io.written for path in self.contracts.outputs
         ):
@@ -1688,7 +1716,10 @@ class Worker:
         proof = self.field
         return bool(
             proof
+            and not self.audit_pending
             and self.projections.get(proof.path) is proof
+            and proof.node not in proof.graph.stale
+            and proof.committed(self.io.written.get(proof.path))
             and any(c.key == "field/" + proof.path and c.state == State.PASS for c in self.checks)
             and any(
                 c.key == "literal_source/" + proof.source and c.state == State.PASS for c in self.checks

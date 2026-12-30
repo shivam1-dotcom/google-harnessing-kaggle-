@@ -354,6 +354,20 @@ class Projection:
             reason="Reconcile selected fields against the original source version.",
         )
 
+    def replay(self, raw: bytes | None) -> Check:
+        """Recompute the content check. Only a paired review can confirm freshness."""
+        return self.verify(raw)
+
+    def committed(self, version: str | None) -> bool:
+        node = self.graph.nodes.get(self.node)
+        return bool(
+            version
+            and isinstance(node, Deliverable)
+            and node.path == self.path
+            and node.version == version
+            and node.read_back == "PASS"
+        )
+
     def record(self, raw):
         if self.verify(raw).state != State.PASS:
             raise ValueError("invalid projection readback")
@@ -361,20 +375,48 @@ class Projection:
 
     def current(self, observed: str | None) -> Check:
         ok = observed == self.version
+        node = self.graph.nodes.get(self.node)
+        dependencies = node.dependencies if isinstance(node, Deliverable) else ()
         if not ok:
-            for dep in self.graph.nodes[self.node].dependencies:
+            for dep in dependencies:
                 self.graph.invalidate(dep)
-        else:
-            self.graph.confirm(self.node)
         return result(
             "projection/source/" + self.path,
             State.PASS if ok else (State.FAIL if observed else State.UNKNOWN),
             observed or "unavailable",
             self.version,
             outputs=(self.path,),
-            evidence=self.graph.nodes[self.node].dependencies,
+            evidence=dependencies,
             reason="Check the original register again if the version has changed.",
         )
+
+    def reconcile(
+        self, observed_source: str | None, observed_output: str | None, saved: str | None
+    ) -> list[Check]:
+        """Confirm one pair after all reads finish. A source check alone is insufficient."""
+        self.graph.stale.add(self.node)
+        source = self.current(observed_source)
+        matched = self.committed(saved) and observed_output == saved
+        if matched and source.state == State.PASS:
+            try:
+                self.graph.confirm(self.node)
+            except ValueError:
+                matched = False
+        if matched:
+            return [source]
+        if self.node in self.graph.nodes:
+            self.graph.invalidate(self.node)
+        return [
+            source,
+            result(
+                "projection/receipt/" + self.path,
+                State.FAIL if observed_output and saved and observed_output != saved else State.UNKNOWN,
+                "unchecked or changed",
+                "verified bytes from the original publication and current dependencies",
+                outputs=(self.path,),
+                reason="Recheck the delivery and its source before relying on this file.",
+            ),
+        ]
 
 
 FIELDS = re.compile(

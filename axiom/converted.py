@@ -188,12 +188,15 @@ class Converted(FieldProjection):
         )
 
     def verify(self, raw: bytes | None) -> Check:
+        return self.replay(None if self.node in self.graph.stale else raw)
+
+    def replay(self, raw: bytes | None) -> Check:
         start = perf_counter()
         request = self.request
         op, places = request.operation, request.places
         observed, expected, tolerance = "unavailable", op.formula(), "exact"
         good = False
-        if raw and len(raw) <= 96 and self.node not in self.graph.stale:
+        if raw and len(raw) <= 96:
             try:
                 selector, field, original = _read(self.grid, request)
                 line = raw.decode("ascii").removesuffix("\n")
