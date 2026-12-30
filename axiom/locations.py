@@ -231,6 +231,65 @@ class Columns:
 
 
 @dataclass(frozen=True)
+class LabelledLine:
+    """One literal observation in a homogeneous text log, without a header."""
+
+    selector: str
+    identifier: str
+    field: str
+    value: str
+
+    @classmethod
+    def inspect(cls, lines, key):
+        from .fields import TOKEN
+
+        if not 1 <= len(lines) <= 4096:
+            return None
+        # Permit an explicit record type or a bare ID. Refuse mixed fields,
+        # surrounding prose, control characters and repeated observations.
+        seen = set()
+        signature = None
+        chosen = None
+        for line in lines:
+            if len(line) > 512 or not line.replace("\t", " ").isprintable():
+                return None
+            items = line.split()
+            selector = ""
+            if len(items) == 4:
+                selector = items.pop(0).casefold()
+                if selector not in {
+                    "id",
+                    "identifier",
+                    "asset",
+                    "member",
+                    "component",
+                    "circuit",
+                    "tag",
+                }:
+                    return None
+            if len(items) != 3:
+                return None
+            ident, field, value = items
+            if (
+                not re.fullmatch(r"(?=[\w./-]*\d)[\w][\w./-]{0,62}[\w]", ident)
+                or not re.fullmatch(r"[^\W\d_][\w-]{0,62}", field)
+                or not TOKEN.fullmatch(value)
+                or value == ident
+                or ident in seen
+                or field.casefold() in {"id", "identifier", selector}
+            ):
+                return None
+            current = (selector, field.casefold())
+            if signature is not None and current != signature:
+                return None
+            signature = current
+            seen.add(ident)
+            if ident == key:
+                chosen = cls(selector, ident, field, value)
+        return chosen
+
+
+@dataclass(frozen=True)
 class Instrument:
     """Shape of a complete three-token log. Never synthesize printed headings."""
 
@@ -265,7 +324,7 @@ class Locations:
     packet: str
     count: int
     columns: Columns | None = None
-    registers: tuple[tuple[str, Columns], ...] = ()
+    registers: tuple[tuple[str, Columns | LabelledLine], ...] = ()
     instrument: Instrument | None = None
 
     def current(self, path, actual):
@@ -307,7 +366,8 @@ def build(c, query, files):
         elif c.opening_list and extension(name) in {".txt", ".md", ".csv", ".tsv", ".json"}:
             # Reuse the complete table already read, including the header and
             # rejected rows. Keep only validated headings and exact matches.
-            grid = Columns.inspect(view, rows)
+            entry = LabelledLine.inspect(rows, key) if extension(name) in {".txt", ".md"} else None
+            grid = entry or Columns.inspect(view, rows)
             if grid:
                 registers.append((name, grid))
         versions[name] = sha(files[name])

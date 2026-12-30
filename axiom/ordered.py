@@ -15,12 +15,13 @@ from .checks import State, compare
 from .evidence import Deliverable, Graph, Source, stable
 from .fields import TOKEN
 from .io import sha
-from .locations import TERM, Columns, Locations
+from .locations import TERM, Columns, LabelledLine, Locations
 from .requirements import FILE, Contracts, destination
 
 _ORDER = re.compile(
-    r"(?:in )?(?P<reverse>reverse )?(?:(?:source|input|file|document|listed) order|"
-    r"the order (?:given|listed|specified))",
+    r"(?:in )?(?:the )?(?P<reverse>reverse )?(?:(?:(?:stated|given|specified|listed) )?"
+    r"(?:source|input|file|document) order|(?:stated|given|specified|listed) order|"
+    r"order (?:given|listed|specified))",
     re.I,
 )
 _FIELD = re.compile(
@@ -32,7 +33,13 @@ _ABBREVIATIONS = {"dept": "department", "ref": "reference", "qty": "quantity", "
 
 
 def order(tail: str, paths: tuple[str, ...]) -> tuple[str, ...]:
-    terms = [p.strip().casefold() for p in re.split(r"[,.;!]", tail) if p.strip()]
+    # A conjunction may join the order and line format. Both must still
+    # consume the entire instruction, with no implicit fallback to sorting.
+    terms = [
+        p.strip().casefold()
+        for p in re.split(r"[,.;!]|\s+and\s+(?=one per line\b|in\b)", tail, flags=re.I)
+        if p.strip()
+    ]
     if len(terms) != 2 or terms.count("one per line") != 1:
         return ()
     terms.remove("one per line")
@@ -64,12 +71,18 @@ def canonical(heading: str):
 @dataclass(frozen=True)
 class Line:
     source: Source
-    grid: Columns
+    grid: Columns | LabelledLine
     selector: str
     subject: str
     field: str
 
     def matches(self, value):
+        if isinstance(self.grid, LabelledLine):
+            return (
+                self.grid.identifier == self.subject
+                and self.grid.field == self.field
+                and self.grid.value == value
+            )
         (row,) = self.grid.matches
         named = dict(zip(self.grid.headings, row, strict=True))
         return named[self.selector] == self.subject and named[self.field] == value
@@ -134,10 +147,18 @@ class OrderedFields:
 
 def select(grid, kind, subject, request):
     identities = {"id", "identifier"} if kind in {"id", "identifier"} else {kind}
-    (selector,) = [s for s in grid.headings if s.casefold() in identities]
     name = request.casefold()
     names = {name, re.sub(r" (?:codes?|labels?|entries|values?|numbers?|fields?)$", "", name)}
     alternatives = {canonical(n) for n in names}
+    if isinstance(grid, LabelledLine):
+        if (
+            (grid.selector or "id") not in identities
+            or grid.identifier != subject
+            or canonical(grid.field) not in alternatives
+        ):
+            raise ValueError("text record does not identify the requested observation")
+        return grid.selector, grid.field
+    (selector,) = [s for s in grid.headings if s.casefold() in identities]
     (field,) = [s for s in grid.headings if canonical(s) in alternatives]
     (row,) = grid.matches
     value = row[grid.headings.index(field)]
