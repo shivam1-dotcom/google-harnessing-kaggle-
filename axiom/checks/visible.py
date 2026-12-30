@@ -157,6 +157,79 @@ def inspect_rows(raw: bytes, page: int, subject: str) -> dict:
     return {"visible": True, "count": len(expected) - 1}
 
 
+def _matching_lines(text, phrase):
+    rows = {}
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        if phrase.casefold() in line.casefold():
+            rows[offset] = tuple(line.split())
+            if len(rows) > 16:
+                raise ValueError("too many occurrences to corroborate")
+        offset += len(line)
+    return rows
+
+
+def inspect_phrases(raw: bytes, page: int, phrases: list[str]) -> dict:
+    """Confirm whole matching lines, including digits, symbols and units.
+
+    Run only inside the isolated parser. Extraction by itself is insufficient
+    for white, clipped, invisible or partially overpainted type.
+    """
+    import pypdfium2 as pdfium
+
+    from .sources import pdf_page
+
+    if not 0 < len(phrases) <= 64 or any(
+        not isinstance(p, str) or not p.strip() or len(p) > 512 for p in phrases
+    ):
+        raise ValueError("invalid printed phrases")
+    text, count = pdf_page(raw, page)
+    if len(text) > 150000:
+        raise ValueError("page exceeds inspection budget")
+    verified = []
+    groups = {}
+    with pdfium.PdfDocument(raw) as document:
+        if len(document) != count:
+            raise ValueError("inconsistent page tree")
+        view = document[page - 1]
+        try:
+            content = view.get_textpage()
+            try:
+                n = content.count_chars()
+                if not 0 < n <= 150000:
+                    raise ValueError("unreadable or oversized text layer")
+                other = content.get_text_range(errors="strict")
+                bounded = content.get_text_bounded(errors="strict")
+                if len(other) != n or len(bounded) > 150000:
+                    raise ValueError("ambiguous character indexing")
+                for phrase in phrases:
+                    try:
+                        rows = _matching_lines(other, phrase)
+                        expected = list(_matching_lines(text, phrase).values())
+                        if (
+                            not expected
+                            or list(rows.values()) != expected
+                            or (list(_matching_lines(bounded, phrase).values()) != expected)
+                        ):
+                            verified.append(False)
+                            continue
+                        # Multiple obligations on the same lines reuse the
+                        # same rendered ink test, never an adjacent line's.
+                        key = tuple(rows)
+                        if key not in groups:
+                            groups[key] = False
+                            _visible(view, content, other, None, rows)
+                            groups[key] = True
+                        verified.append(groups[key])
+                    except ValueError:
+                        verified.append(False)
+            finally:
+                content.close()
+        finally:
+            view.close()
+    return {"verified": verified, "digest": hashlib.sha256(raw).hexdigest(), "page": page}
+
+
 def inspect_page(raw: bytes, page: int, field: str, also=()) -> dict:
     """Isolated parser entry. No candidate measurement or matching ID is supplied."""
     import pypdfium2 as pdfium

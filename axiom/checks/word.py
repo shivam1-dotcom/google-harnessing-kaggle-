@@ -128,6 +128,56 @@ def _stories(package, body, links):
     yield "word/document.xml", body
 
 
+def _concealed(el):
+    if el.tag in CONCEAL:
+        return _on(el)
+    # A light foreground might be readable on a dark background. Without
+    # a renderer it needs review, even if the text layer contains the claim.
+    if el.tag == W + "color":
+        value = el.get(W + "val", "")
+        if len(value) == 6 and value.lower() != "auto":
+            try:
+                return min(bytes.fromhex(value)) >= 245
+            except ValueError:
+                return True
+    return False
+
+
+def printed_phrases(raw, required):
+    """Independently confirm body phrases in supported Word paragraphs and tables.
+
+    Headers, footers and unrelated illustration blocks cannot establish or
+    cancel support for a body section. This is not a Word rendering engine.
+    """
+    from .sources import guard_zip
+
+    guard_zip(raw)
+    wanted = {s: s.casefold() for s in required if isinstance(s, str) and s.strip()}
+    if len(wanted) > 64 or any(len(s) > 512 for s in wanted):
+        return frozenset()
+    verified = set()
+    with zipfile.ZipFile(io.BytesIO(raw)) as package:
+        body, links = _main(package)
+        styles, defaults = _styles(package, links)
+        for block in body:
+            try:
+                if block.tag == W + "p":
+                    text = _paragraph(block)
+                elif block.tag == W + "tbl":
+                    text = "\n".join(t for _, t in _table(block, register=True))
+                else:
+                    continue
+                folded = text.casefold()
+                matches = [p for p, q in wanted.items() if p not in verified and q in folded]
+                if matches:
+                    _visible(block, styles, defaults.copy())
+                    verified.update(matches)
+            except ValueError:
+                # An unsupported block is not evidence of a visible match.
+                continue
+    return frozenset(verified)
+
+
 def _styles(package, links):
     """Reject concealed text inherited through the applied style chain."""
     link = _only_link(links, "styles")
@@ -135,7 +185,7 @@ def _styles(package, links):
         return {}, set()
     root = _xml(package, _member(link, "styles"))
     defaults = root.find(W + "docDefaults")
-    if defaults is not None and any(e.tag in CONCEAL and _on(e) for e in defaults.iter()):
+    if defaults is not None and any(_concealed(e) for e in defaults.iter()):
         raise ValueError("hidden text default")
     styles = {}
     active = set()
@@ -148,18 +198,14 @@ def _styles(package, links):
         parent = style.find(W + "basedOn")
         styles[key] = (
             parent.get(W + "val") if parent is not None else None,
-            any(e.tag in CONCEAL and _on(e) for e in style.iter()),
+            any(_concealed(e) for e in style.iter()),
         )
     return styles, active
 
 
 def _visible(node, styles, active):
     for el in node.iter():
-        if (
-            el.tag in UNSUPPORTED
-            or (el.tag in CONCEAL and _on(el))
-            or el.tag.endswith("}AlternateContent")
-        ):
+        if el.tag in UNSUPPORTED or _concealed(el) or el.tag.endswith("}AlternateContent"):
             raise ValueError("review unresolved Word content in its native application")
         if el.tag in REFERENCES:
             active.add(el.get(W + "val"))
@@ -210,7 +256,7 @@ def _table(table, *, register=False):
         raise ValueError("unrecognized Word table structure")
 
 
-def _lines(package, *, register=False):
+def _main(package):
     links = _index(_xml(package, "_rels/.rels"))
     entry = _only_link(links, "officeDocument")
     if entry is None or _member(entry, "officeDocument", "") != "word/document.xml":
@@ -220,6 +266,11 @@ def _lines(package, *, register=False):
         raise ValueError("unexpected document root")
     (body,) = root.findall(W + "body")
     links = _index(_xml(package, "word/_rels/document.xml.rels"))
+    return body, links
+
+
+def _lines(package, *, register=False):
+    body, links = _main(package)
     styles, active = _styles(package, links)
     for name, story in _stories(package, body, links):
         _visible(story, styles, active)

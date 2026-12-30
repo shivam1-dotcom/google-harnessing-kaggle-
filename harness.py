@@ -19,6 +19,7 @@ from axiom.checks import State, result
 from axiom.checks.claims import audit_claim
 from axiom.checks.engineering import invariant
 from axiom.checks.files import inspect_file, select_rows, summary
+from axiom.checks.printed import PrintedPhrases
 from axiom.checks.relations import ASSUMPTION
 from axiom.control import Budget, Exhausted, StopRule
 from axiom.converted import Conflict, ConversionHold, Converted, converted_offer
@@ -286,6 +287,7 @@ class Worker:
         self.selection_saved = False
         self.io = TaskIO(session, self.contracts)
         self.geometry = CadReviews(cad)
+        self.printed_phrases = PrintedPhrases()
         self.apps = Applications(session, self.io)
         self.tx = Transaction(self.io, self.budget)
         self.gateway = Gateway(session, self.budget)
@@ -407,12 +409,17 @@ class Worker:
                     )
                 )
             return checks
+        await self.printed_phrases.prepare(path, raw, options, self.budget.left - 0.5)
         return await asyncio.to_thread(
             inspect_file,
             path,
             raw,
             missing=raw is None,
-            **{**options, "literal_cells": requires_literals(self.contracts, path)},
+            **{
+                **options,
+                "literal_cells": requires_literals(self.contracts, path),
+                "_printed": self.printed_phrases,
+            },
         )
 
     def review_path(self, name, args):

@@ -184,6 +184,7 @@ def inspect_file(
     members=None,
     exact_members=False,
     literal_cells=False,
+    _printed=None,
 ) -> list[Check]:
     """Distinct checks, so a format pass never masks an unknown semantic constraint."""
     start = perf_counter()
@@ -333,7 +334,7 @@ def inspect_file(
                     "page",
                 }:
                     raise ValueError("invalid member checks")
-                checks.extend(inspect_file(path + "!" + name, files[name], **opts))
+                checks.extend(inspect_file(path + "!" + name, files[name], _printed=_printed, **opts))
             return checks
         elif ext in {".png", ".jpeg", ".jpg", ".webp", ".tif", ".tiff"}:
             from PIL import Image
@@ -352,12 +353,35 @@ def inspect_file(
             text = ""
         else:
             return [result(key, State.UNKNOWN, ext, "supported parser", **base)]
+        verified = frozenset()
+        if required and ext == ".pdf" and _printed is not None:
+            verified = _printed.verified(raw, page, required)
+        elif required and ext == ".docx":
+            from .word import printed_phrases
+
+            try:
+                verified = printed_phrases(raw, required)
+            except Exception:
+                # The package was readable, but this is no proof of visibility.
+                verified = frozenset()
+        searchable = ext in TABLE | TEXT | {".json"} and bool(text.strip())
+        folded = text.casefold() if required and searchable else ""
         for section in required:
-            supported = ext in TABLE | TEXT | {".json"} and bool(text.strip())
+            supported = searchable and isinstance(section, str) and bool(section.strip())
+            matched = section.casefold() in folded if supported else None
+            observed = "searched reopened file"
+            if matched and ext in {".pdf", ".docx"}:
+                if section not in verified:
+                    matched = None
+                    observed = "extracted text found, visibility unresolved"
+                elif ext == ".pdf":
+                    observed = f"visible text confirmed on page {page}"
+                else:
+                    observed = "body text and Word visibility styles agree"
             check(
                 "/required/" + str(section),
-                str(section).casefold() in text.casefold() if supported else None,
-                "searched reopened file",
+                matched,
+                observed,
                 section,
             )
     except ImportError as exc:

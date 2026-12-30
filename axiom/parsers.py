@@ -43,6 +43,10 @@ def child():
         from .checks.visible import inspect_page
 
         reply = inspect_page(raw, **request["options"])
+    elif request["name"] == "printed_phrases":
+        from .checks.visible import inspect_phrases
+
+        reply = inspect_phrases(raw, **request["options"])
     elif request["name"] == "printed_rows":
         from .checks.visible import inspect_rows
 
