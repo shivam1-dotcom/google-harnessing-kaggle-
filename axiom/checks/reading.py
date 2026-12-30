@@ -12,7 +12,8 @@ import taskbridge
 
 from ..control import Action, Budget, Exhausted, Scheduler
 from ..io import MAX_PROJECT, TaskIO
-from ..requirements import source_opening
+from ..requirements import FILE, source_opening
+from .pdf_registers import printed_peer
 from .registers import TABLES, discover, labelled_peer
 from .sources import (
     ACTIVE,
@@ -26,7 +27,14 @@ from .sources import (
     subject,
 )
 
-TEXT = frozenset({".txt", ".md", ".docx"})
+TEXT = frozenset({".txt", ".md", ".docx", ".pdf"})
+_PAGE_SCOPE = re.compile(
+    r"\b(?:(?:only|except|exclude|ignore|skip|avoid|do not|never|without|must not|don't|"
+    r"limited to|restricted to)\b[^.!?\n]{0,110}\bpages?|"
+    r"pages?\b[^.!?\n]{0,110}\b(?:restricted|unopened|forbidden|off limits|excluded|"
+    r"only|permission|must not be (?:read|opened|used)))\b",
+    re.I,
+)
 _SHEET_ACCESS = re.compile(
     r"\b(?:(?:only|except|exclude|ignore|skip|avoid|do not|never|without|must not|don't)\b"
     r"[^.!?\n]{0,100}\b(?:worksheets?|sheets?|tabs?)|"
@@ -60,11 +68,17 @@ class Reader:
     required_paths: frozenset[str] = frozenset()
     page_fields: dict[tuple[str, int], list[str]] = field(default_factory=dict)
     touched: set[str] = field(default_factory=set)
+    pdf_issues: dict[tuple, list | None] = field(default_factory=dict)
+    planned_fields: list[str] = field(default_factory=list)
 
     def plan_pages(self, locations):
         """Share PDF decoding only for locators already declared in this audit."""
         for loc in locations:
             name, page, field_name = loc.get("path"), loc.get("page", 1), loc.get("field", "value")
+            if isinstance(field_name, str) and 0 < len(field_name.strip()) <= 256:
+                key = field_name.strip().casefold()
+                if key not in self.planned_fields and len(self.planned_fields) < 100:
+                    self.planned_fields.append(key)
             if (
                 not isinstance(name, str)
                 or not name.lower().endswith(".pdf")
@@ -93,8 +107,26 @@ class Reader:
             try:
                 path = primary_path(self.io, path, self.output)
                 only = self._worksheet_access(path)
+                ext = PurePosixPath(path).suffix.lower()
+                if ext == ".pdf" and _PAGE_SCOPE.search(
+                    FILE.sub(" document ", self.io.contracts.instruction)
+                ):
+                    raise ValueError("resolve page scope before whole-document review")
                 raw = await self.block(path)
-                if PurePosixPath(path).suffix.lower() in TEXT:
+                if ext == ".pdf":
+                    seconds = 12
+                    if self.budget:
+                        reserve = self.budget.reserve if optional else 0.5
+                        seconds = self.budget.left - reserve
+                    options = await printed_peer(
+                        raw,
+                        path,
+                        selected,
+                        cache=self.pdf_issues,
+                        seconds=seconds,
+                        also=self.planned_fields,
+                    )
+                elif ext in TEXT:
                     options = await asyncio.to_thread(
                         labelled_peer, raw, path, selected, cache=self.parsed
                     )
@@ -250,7 +282,10 @@ class Reader:
                 continue
             seconds = self.budget.left - self.budget.reserve if self.budget else 60
             remaining = self.budget.token_cap - self.budget.spent if self.budget else 1
-            estimate = sum(0.02 if path in self.blocks else 0.15 for path in paths)
+            estimate = sum(
+                0.02 if path in self.blocks else 1.25 if path.lower().endswith(".pdf") else 0.15
+                for path in paths
+            )
             check = Action(
                 f"{selected.source.id}/{len(paths)}",
                 "revision-required" if mandatory else "revision-links",
