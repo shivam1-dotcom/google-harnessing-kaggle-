@@ -1,8 +1,8 @@
 """An engineering qualification must travel with the figures it governs."""
 
 import pytest
-import taskbridge
 
+import taskbridge
 from axiom.checks import State
 from axiom.checks.relations import ASSUMPTION
 from axiom.forms import fixed_memo
