@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from time import perf_counter
@@ -11,6 +12,7 @@ import taskbridge
 
 from ..control import Action, Budget, Exhausted, Scheduler
 from ..io import MAX_PROJECT, TaskIO
+from ..requirements import source_opening
 from .registers import TABLES, discover, labelled_peer
 from .sources import (
     ACTIVE,
@@ -25,6 +27,13 @@ from .sources import (
 )
 
 TEXT = frozenset({".txt", ".md", ".docx"})
+_SHEET_ACCESS = re.compile(
+    r"\b(?:(?:only|except|exclude|ignore|skip|avoid|do not|never|without|must not|don't)\b"
+    r"[^.!?\n]{0,100}\b(?:worksheets?|sheets?|tabs?)|"
+    r"(?:worksheets?|sheets?|tabs?)\b[^.!?\n]{0,100}\b(?:restricted|unopened|forbidden|"
+    r"off limits|excluded|only|permission|must not be (?:read|opened|used)))\b",
+    re.I,
+)
 
 
 def primary_path(io: TaskIO, path: str, output: str = "") -> str:
@@ -73,7 +82,7 @@ class Reader:
             if field_name not in names:
                 names.append(field_name)
 
-    async def _peers(self, paths, locator, selected, *, optional: bool):
+    async def _peers(self, paths, locator, selected, *, optional: bool, cited):
         """Scan one complete group. Partial evidence cannot establish precedence."""
         found = []
         incomplete = False
@@ -82,13 +91,22 @@ class Reader:
                 return [], True
             try:
                 path = primary_path(self.io, path, self.output)
+                only = self._worksheet_access(path)
                 raw = await self.block(path)
                 if PurePosixPath(path).suffix.lower() in TEXT:
                     options = await asyncio.to_thread(
                         labelled_peer, raw, path, selected, cache=self.parsed
                     )
                 else:
-                    options = await asyncio.to_thread(discover, raw, path, locator, cache=self.parsed)
+                    options = await asyncio.to_thread(
+                        discover,
+                        raw,
+                        path,
+                        locator,
+                        cache=self.parsed,
+                        cited=cited.get(path),
+                        only=only,
+                    )
             except (taskbridge.Cancelled, Exhausted):
                 raise
             except NoMatch:
@@ -124,6 +142,9 @@ class Reader:
 
     async def read(self, loc):
         path = primary_path(self.io, loc["path"], self.output)
+        allowed = self._worksheet_access(path)
+        if allowed and allowed != loc.get("sheet"):
+            raise ValueError("the requested worksheet does not match this location")
         raw = await self.block(path)
         if PurePosixPath(path).suffix.lower() == ".pdf":
             return await pdf_series(
@@ -134,6 +155,17 @@ class Reader:
                 also=self.page_fields.get((path, loc.get("page", 1)), ()),
             )
         return await asyncio.to_thread(read_series, raw, {**loc, "path": path}, cache=self.parsed)
+
+    def _worksheet_access(self, path):
+        if not path.lower().endswith(".xlsx"):
+            return ""
+        c = self.io.contracts
+        opening = source_opening(c.instruction, c.workdir)
+        if opening and opening.path == path and opening.sheet:
+            return opening.sheet
+        if _SHEET_ACCESS.search(c.instruction):
+            raise ValueError("resolve worksheet access before comparing its records")
+        return ""
 
     async def gather(self, locators: list[dict], outputs: tuple[str, ...]):
         explicit = []
@@ -174,9 +206,22 @@ class Reader:
             locator = {"match": dict(selected.entity), "field": selected.field}
         formats = TABLES | TEXT if identified else TABLES
         known = {r.source.path for r in readings}
+        # The unit of evidence is a register, not just a file. The worker
+        # may cite one issue while a later approved tab supersedes it.
+        cited: dict[str, set[str]] = {}
+        for loc, reading in explicit:
+            src = reading.source
+            if (
+                loc.get("sheet")
+                and src.path.lower().endswith(".xlsx")
+                and any(subject(k) for k, _ in reading.entity)
+                and (src.revision or src.status or src.supersedes)
+                and not self._worksheet_access(src.path)
+            ):
+                cited.setdefault(src.path, set()).add(loc["sheet"])
         candidates = sorted(
             path
-            for path in (self.io.contracts.sources | self.required_paths) - known
+            for path in ((self.io.contracts.sources | self.required_paths) - known) | cited.keys()
             if PurePosixPath(path).suffix.lower() in formats
             and path != self.output
             and path not in self.io.contracts.outputs
@@ -217,7 +262,9 @@ class Reader:
                 return readings, True
             start = perf_counter()
             try:
-                options, partial = await self._peers(paths, locator, selected, optional=not mandatory)
+                options, partial = await self._peers(
+                    paths, locator, selected, optional=not mandatory, cited=cited
+                )
             finally:
                 self.schedule.observe(check, perf_counter() - start)
             incomplete |= partial

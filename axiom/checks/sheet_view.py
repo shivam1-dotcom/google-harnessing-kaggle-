@@ -30,6 +30,7 @@ def _zero(value):
 class SheetVisibility:
     hidden_rows: frozenset[int]
     hidden_columns: bytes
+    worksheets: tuple[str, ...] = ()
 
     def require(self, rows, columns):
         if any(i in self.hidden_rows for i in rows) or (
@@ -38,7 +39,7 @@ class SheetVisibility:
             raise ValueError("measurement or supporting evidence is concealed on the worksheet")
 
     @classmethod
-    def read(cls, raw: bytes, sheet_path: str):
+    def read(cls, raw: bytes, sheet_path: str, *, worksheets=()):
         """One bounded pass per selected worksheet version, after package checks."""
         hidden_rows = set()
         # Excel permits columns 1 through 16384. Use a difference array to
@@ -80,7 +81,7 @@ class SheetVisibility:
                 total += boundaries.get(i, 0)
                 hidden[i] = total > 0
             mask = bytes(hidden)
-        return cls(frozenset(hidden_rows), mask)
+        return cls(frozenset(hidden_rows), mask, tuple(worksheets))
 
 
 @dataclass(frozen=True)

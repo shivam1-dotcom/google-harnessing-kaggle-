@@ -9,11 +9,13 @@ from __future__ import annotations
 import hashlib
 import io
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import PurePosixPath
 
 from ..jsondata import decode
+from .cells import headings as issued_columns
 from .sheet_view import SheetVisibility, TablePosition
 from .sources import (
     MAX_BYTES,
@@ -21,6 +23,7 @@ from .sources import (
     NoMatch,
     Reading,
     RecordIndex,
+    WorkbookRecords,
     document,
     guard_zip,
     read_series,
@@ -29,6 +32,7 @@ from .sources import (
     sheet_rows,
     subject,
     table_records,
+    workbook,
 )
 
 TABLES = frozenset({".xlsx", ".csv", ".tsv", ".json"})
@@ -180,13 +184,75 @@ def _aligned(rows, match):
     return result
 
 
-def discover(raw: bytes, path: str, anchor: dict, *, cache: dict) -> list[Reading]:
+def _siblings(raw, path, digest, cache, cited, only):
+    """Decode permitted sibling sheets in one open. Never count the cited rows twice."""
+    book = cache.get(("workbook", path, digest)) or WorkbookRecords()
+    key = ("sibling-tables", path, digest)
+    known = cache.get(key, {})
+    if len(cache) < 8:
+        cache.setdefault(key, known)
+    needed = ({only} if only else set(book.names)) - cited
+    if not book.names or not needed <= known.keys():
+        context = workbook(raw)
+    else:
+        context = nullcontext()
+    tables = []
+    with context as opened:
+        names = book.names or tuple(ws.title for ws in opened.worksheets)
+        if only:
+            if only not in names:
+                raise ValueError("the requested sheet is unavailable")
+            names = (only,)
+        if not 1 <= len(names) <= MAX_TABLES or not cited <= set(names):
+            raise ValueError("identify all contributing worksheets")
+        cells = 0
+        for name in names:
+            if name in cited:
+                continue
+            if name not in known:
+                view = book.sheet(raw, name, opened=opened)
+                rows = view.rows
+                size = len(rows) * max(1, len(rows[0]) if rows else 0)
+                if cells + size > MAX_CELLS:
+                    raise ValueError("worksheet history exceeds inspection budget")
+                headings = [
+                    i
+                    for i, row in enumerate(rows, 1)
+                    if any(isinstance(v, str) and subject(v) for v in row)
+                    and sum(isinstance(v, str) and bool(v.strip()) for v in row) >= 2
+                    and (i == 1 or issued_columns(row))
+                ]
+                if len(headings) > 1:
+                    raise ValueError("identify the applicable register on each worksheet")
+                table = None
+                if headings and headings[0] < len(rows):
+                    header = headings[0]
+                    records = view.register(header)
+                    label = name if header == 1 else f"{name} header {header}"
+                    table = Register(label, "worksheet", records.rows, layout=records.layout)
+                known[name] = (size, table)
+            size, table = known[name]
+            cells += size
+            if cells > MAX_CELLS:
+                raise ValueError("worksheet history exceeds inspection budget")
+            if table is not None:
+                tables.append(table)
+    return tables
+
+
+def discover(
+    raw: bytes, path: str, anchor: dict, *, cache: dict, cited: set[str] | None = None, only: str = ""
+) -> list[Reading]:
     """Check all bounded candidate tables. A malformed match cannot be skipped."""
     if not anchor.get("match") or anchor.get("cell"):
         raise ValueError("an independent entity key is required")
     digest = hashlib.sha256(raw).hexdigest()
     cache_key = ("registers", path, digest)
-    tables = cache.get(cache_key)
+    tables = (
+        _siblings(raw, path, digest, cache, cited or set(), only)
+        if cited or only
+        else cache.get(cache_key)
+    )
     if tables is None:
         tables = read_tables(raw, path)
         if len(cache) < 8 and sum(len(r) for t in tables for r in t.rows) <= MAX_CELLS:

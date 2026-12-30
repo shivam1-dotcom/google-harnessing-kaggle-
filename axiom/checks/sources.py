@@ -115,18 +115,24 @@ def spreadsheet(raw: bytes, name: str = "", *, first: bool = True) -> tuple[str,
 def measurement_sheet(raw: bytes, name: str, *, inspect_concealed=False):
     """Bind values and dimension metadata to the same package and relationship."""
     with workbook(raw) as wb:
-        ws = wb[name]
-        if ws.sheet_state != "visible":
-            raise ConcealedSheet("hidden worksheets need explicit review")
-        rows = sheet_rows(ws)
-        try:
-            visibility = SheetVisibility.read(raw, ws._worksheet_path)
-        except ConcealedSheet:
-            if not inspect_concealed:
-                raise
-            # Permit inspecting raw rows while explicitly withholding approval.
-            visibility = None
-        return rows, visibility
+        return measurement_rows(raw, wb, name, inspect_concealed=inspect_concealed)
+
+
+def measurement_rows(raw, wb, name, *, inspect_concealed=False):
+    ws = wb[name]
+    if ws.sheet_state != "visible":
+        raise ConcealedSheet("hidden worksheets need explicit review")
+    rows = sheet_rows(ws)
+    try:
+        visibility = SheetVisibility.read(
+            raw, ws._worksheet_path, worksheets=(s.title for s in wb.worksheets)
+        )
+    except ConcealedSheet:
+        if not inspect_concealed:
+            raise
+        # Permit inspecting raw rows while explicitly withholding approval.
+        visibility = None
+    return rows, visibility
 
 
 def sheet_rows(ws) -> list[list]:
@@ -427,21 +433,25 @@ class WorkbookRecords:
         self.sheets: dict[str, SheetRecords] = {}
         self.hidden: dict[str, str] = {}
         self.cells = 0
+        self.names: tuple[str, ...] = ()
 
-    def sheet(self, raw: bytes, name: str) -> SheetRecords:
+    def sheet(self, raw: bytes, name: str, *, opened=None) -> SheetRecords:
         if name in self.hidden:
             raise ConcealedSheet(self.hidden[name])
         if name in self.sheets:
             return self.sheets[name]
         room = len(self.sheets) + len(self.hidden) < 32
         try:
-            rows, visibility = measurement_sheet(raw, name)
+            rows, visibility = (
+                measurement_sheet(raw, name) if opened is None else measurement_rows(raw, opened, name)
+            )
         except ConcealedSheet as exc:
             # Only a definitive sheet-wide rule is reusable. A parse error,
             # changed digest or failure of one record must not block other reads.
             if room:
                 self.hidden[name] = str(exc)
             raise
+        self.names = visibility.worksheets
         parsed = SheetRecords(rows, visibility)
         cells = len(rows) * max(1, len(rows[0]) if rows else 0)
         if room and self.cells + cells <= MAX_CELLS:
