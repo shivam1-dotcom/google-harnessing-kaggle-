@@ -134,7 +134,10 @@ async def test_source_changed_during_generation_cannot_be_published():
         ("Read", "Do not read"),
         ("Read", "Only if I confirm, read"),
         ("Read", "Never use"),
-        ("Read", "Inspect"),
+        ("Read", "Consider inspecting"),
+        ("Read", "Inspect if permitted"),
+        ("Read", "Do not inspect"),
+        ("Read", "You may inspect"),
         ("one data row", "several rows"),
         ("Ref,Travel", "Ref,Speed"),
         ("m/s", "rpm?"),
@@ -152,6 +155,18 @@ async def test_fall_back_on_ambiguous_scope_or_structure(change):
     assert not await at(p)
     if change[0] == "Read":
         assert not m.requests
+
+
+@pytest.mark.asyncio
+async def test_inspect_reads_only_the_named_opening_list():
+    # An explicit, unconditional list grants the same scope as Read.
+    sources = {**FILES, "/app/irrelevant.txt": b"unrelated"}
+    p, m = project(sources, TEXT.replace("Read", "Inspect"))
+    f = await at(p)
+    assert f and set(values(f)) == {"value", "time"}
+    assert {path for op, path in m.requests if op == "read"} == set(FILES)
+    assert set(f.versions) == set(FILES)
+    assert m.files == sources and not m.promoted
 
 
 @pytest.mark.asyncio
