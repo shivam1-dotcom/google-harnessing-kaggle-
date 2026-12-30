@@ -102,6 +102,13 @@ HOLD_STATUS = re.compile(
     r"\b(?i:state|mark|label|say|write|indicate|status(?: is)?)\b\s*(?::|=)?\s*['\"]?"
     r"(PENDING|HOLD|ON HOLD|CONFLICT|DEFER|BLOCKED|UNRESOLVED|DISPUTED|UNKNOWN)\b"
 )
+_PROTECT_PAIR = re.compile(
+    r"^\s*(?:(?:please\s+)?(?:do not|don['’]t|never|must not) "
+    r"(?:edit|modify|overwrite|alter|change|replace|delete) either (?:original |input |source )?"
+    r"(?:file|record|document|register)|leave either (?:input |source )?file unchanged)"
+    r"\s*(?:[.!](?=\s|$)|\r?\n|$)",
+    re.I,
+)
 SPECIAL_REPORT = re.compile(
     r"\b(?:template|exact (?:string|line|format|phrase|contents?|wording)|format(?:ted)? as|"
     r"no other (?:text|words)|begin with|start with|end with|formatting|verbatim|"
@@ -720,7 +727,16 @@ def discrepancy(c, blocks):
         return None
     text = FILE.sub(" ", c.instruction)
     markers, denied = set(), set()
-    offer = not (EXAMPLE.search(text) or SPECIAL_REPORT.search(text))
+    scope = text
+    # A standalone no-edit clause refers to the two preceding originals.
+    # It says nothing about alternative contents for the requested report.
+    inputs = c.opening_list
+    if inputs and inputs.automatic and len(inputs.paths) == 2 and set(inputs.paths) == c.sources:
+        rest = c.instruction.lstrip().removeprefix(inputs.clause)
+        guard = _PROTECT_PAIR.match(rest)
+        if guard:
+            scope = FILE.sub(" ", rest[guard.end() :])
+    offer = not (EXAMPLE.search(text) or SPECIAL_REPORT.search(scope))
     for sentence in re.split(r"[.!?\n]+", text):
         for match in HOLD_STATUS.finditer(sentence):
             if prohibited(sentence[: match.start()]):
