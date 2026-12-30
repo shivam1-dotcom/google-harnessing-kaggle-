@@ -1045,35 +1045,26 @@ class Worker:
                     set(options.get("required", [])) | self.contracts.members[path]
                 )
             checks = await self.inspect(path, raw, options)
-            accepted = path in self.contracts.outputs
-            if (
-                not accepted
-                and raw is not None
-                and path not in self.contracts.sources
-                and not path.startswith(self.io.scratch + "/")
-            ):
-                # A probe cannot turn an arbitrary path into a new write permission.
-                try:
-                    self.contracts.permit(path)
-                except ValueError:
-                    pass
-                else:
-                    accepted = True
-            if accepted:
+            if path in self.contracts.outputs:
                 if sum(map(len, self.probes.values())) >= 64:
                     raise ValueError("file review limit")
-                if path not in self.contracts.outputs:
-                    self.contracts.declare(path, "reopen requested artifact")
                 self.probes.setdefault(path, {})[stable("probe", options)] = deepcopy(options)
-            elif path in self.contracts.sources and not path.startswith(self.io.scratch + "/"):
-                # Retain a check of a named original as evidence only. Source
-                # verification must never create a destination or edit grant.
+            elif not path.startswith(self.io.scratch + "/") and (
+                raw is not None or path in self.contracts.sources or self.contracts.no_file_writes
+            ):
+                # Checking an existing file is evidence of a review. Only a
+                # requested destination or an actual write establishes delivery.
                 request = {"path": path, **options}
                 key = stable("review", name, request)
                 if key not in self.review_specs and len(self.review_specs) >= 40:
                     raise ValueError("review limit")
                 self.review_specs[key] = (name, deepcopy(request))
-            if complete(checks) and self.budget.first_valid is None and path in self.contracts.outputs:
+            if (
+                complete(checks)
+                and self.budget.first_valid is None
+                and path in self.contracts.outputs
+                and path in self.io.written
+            ):
                 self.budget.first_valid = self.budget.elapsed
             return [c.public() for c in checks]
         if name == "review_inputs":

@@ -264,6 +264,33 @@ _CLOSED_SOURCE = re.compile(
 )
 
 _ISSUE = r"(?:the )?(?:governing|controlling|applicable|authoritative) (?:revision|issue)"
+# Match complete prohibitions only. "Do not edit the supplied files", "no
+# other files" and conditional release rules are all narrower instructions.
+_FILE_ACTION = r"(?:create|produce|generate|write|save|export|deliver|publish)"
+_FILE_CHANGE = rf"(?:{_FILE_ACTION}|edit|overwrite|modify|change|update|replace)"
+_FILE_SCOPE = r"(?:output )?files?"
+_FILE_STOP = re.compile(
+    rf"(?:please )?(?:"
+    rf"(?:(?:you |the agent )?(?:do not|never|don['’]t|must not|shall not|may not) )"
+    rf"(?:(?:edit|overwrite|modify|change|update|replace)(?:,| and| or|, and|, or) ){{0,5}}"
+    rf"{_FILE_ACTION}(?:(?:,| and| or|, and|, or) {_FILE_CHANGE}){{0,5}} "
+    rf"(?:(?:any|a|new|any new) )?{_FILE_SCOPE}|"
+    rf"{_FILE_ACTION} no {_FILE_SCOPE}|"
+    rf"no {_FILE_SCOPE} (?:may|shall|must|can|are to) be "
+    rf"(?:created|produced|generated|written|saved|exported|delivered|published)"
+    rf")[.!]?",
+    re.I,
+)
+_QUOTED = re.compile(r'["“]([^"“”\n]{1,240})["”]')
+
+
+def _mask_example(match):
+    """A quoted prohibition cannot govern an instruction outside the quote."""
+    if _FILE_STOP.fullmatch(" ".join(match[1].split())):
+        return " " * len(match[0])
+    return match[0]
+
+
 _NO_FILES = (
     r"(?:(?:do not|never|don['’]t|must not) (?:write|produce|create|save|publish|generate) "
     r"(?:(?:any|a|the) )?|(?:write|produce|create|save|publish|generate) no )"
@@ -666,6 +693,7 @@ class Contracts:
     excluded: set[str] = field(default_factory=set)
     scoped: set[str] = field(default_factory=set)
     require_issue: bool = False
+    no_file_writes: bool = False
     opening_list: SourceList | None = None
 
     @classmethod
@@ -702,6 +730,9 @@ class Contracts:
             sentence, local = directory_clause(line, workdir)
             # A name such as input.csv can otherwise turn a following output into a source.
             words = FILE.sub(lambda m: " " * len(m[0]), sentence)
+            if not FILE.search(sentence) and _FILE_STOP.fullmatch(" ".join(sentence.split())):
+                result.no_file_writes = True
+            words = _QUOTED.sub(_mask_example, words)
             # Only a complete task-wide prohibition can suspend ordinary drafts.
             # A requested discrepancy report or an example has different semantics.
             if _ISSUE_GATE.fullmatch(" ".join(words.split())) and not FILE.search(sentence):
@@ -899,6 +930,8 @@ class Contracts:
 
     def permit(self, path: str, *, scratch: str = "", explicit_update: bool = False) -> str:
         path = destination(path, self.workdir)
+        if self.no_file_writes:
+            raise ValueError("the task prohibits file creation, including user-directed drafts")
         if scratch and path.startswith(scratch.rstrip("/") + "/"):
             return path
         if path in self.denied:
@@ -944,6 +977,7 @@ class Contracts:
                 if self.conditions
                 else {}
             ),
+            **({"file_writes": "prohibited"} if self.no_file_writes else {}),
             "outputs": sorted(self.outputs),
             "optional": sorted(p for p, r in self.outputs.items() if r.strength == "soft"),
             "protected": sorted(self.denied)[:60],
