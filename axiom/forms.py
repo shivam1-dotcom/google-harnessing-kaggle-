@@ -19,6 +19,7 @@ from pathlib import PurePosixPath
 
 import taskbridge
 
+from .cell_scope import directions, literal_only
 from .checks import State, result
 from .checks.ramps import bind_ramps
 from .checks.relations import ASSUMPTION, BeamResult, rectangle, simple_supports
@@ -67,10 +68,13 @@ FILENAME = re.compile(
     re.I,
 )
 DIRECT = re.compile(r"^\s*(?:please\s+)?(?:read|use|given|inputs?|sources?|refer to)\b", re.I)
+INPUT_VERB = r"\b(?:read|use|inspect|access|open|load|retrieve|consider|process|consult|examine)\b"
 BLOCK = re.compile(
-    r"\b(?:never|avoid|without|do not|don't|must not|only if|unless)\s+(?:\w+\s+){0,3}(?:read|use|inspect|access|open|load|retrieve|consider|process|consult|examine)\b",
+    r"\b(?:never|avoid|without|do\s+not|don['’]t|must\s+not|only\s+(?:if|when)|unless)"
+    r"\b[,\s]+(?:\w+[,\s]+){0,5}" + INPUT_VERB,
     re.I,
 )
+CONDITIONAL_READ = re.compile(INPUT_VERB + r"[^!?;\n]{0,200}?\bonly\s+(?:if|when|after|once)\b", re.I)
 SINGLE = re.compile(r"\b(?:one|a single|single|1)\s+(?:data\s+)?row\s+for\s+([\w./-]+)", re.I)
 SHOW = tool(
     "show_tools",
@@ -120,7 +124,7 @@ def positive_inputs(c: Contracts, *, extensions=EXTENSIONS, direct=DIRECT) -> bo
         or c.conditions
         or c.members
         or c.outputs.keys() & c.sources
-        or BLOCK.search(c.instruction)
+        or blocked_input(c.instruction)
         or len(c.instruction) > 12000
         or any(extension(p) not in extensions for p in c.sources)
     ):
@@ -139,6 +143,30 @@ def positive_inputs(c: Contracts, *, extensions=EXTENSIONS, direct=DIRECT) -> bo
             except ValueError:
                 return False
     return c.sources <= confirmed
+
+
+def blocked_input(text: str) -> bool:
+    if any(CONDITIONAL_READ.search(s) for s in re.split(r"(?<=\.)\s+", text)):
+        return True
+    if not BLOCK.search(text):
+        return False
+    # Keep file prohibitions separate from an unqualified "do not use
+    # formulas". Always parse permissions from the unmodified instruction.
+    if not literal_only(text):
+        return True
+    # Check matches on the original text. A file restriction can span a
+    # newline or include a second sentence. It must survive this exception.
+    bans = []
+    offset = 0
+    for sentence, ban in directions(text):
+        start = text.index(sentence, offset)
+        offset = start + len(sentence)
+        if ban:
+            bans.append((start, offset))
+    return any(
+        not any(start <= m.start() and m.end() <= end for start, end in bans)
+        for m in BLOCK.finditer(text)
+    )
 
 
 @dataclass

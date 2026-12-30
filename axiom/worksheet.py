@@ -9,7 +9,6 @@ from __future__ import annotations
 import ast
 import io
 import operator
-import re
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
@@ -18,6 +17,7 @@ from time import perf_counter
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
+from .cell_scope import needs_live_review
 from .checks import State, compare, result
 from .checks.formulas import Sheet, address, tokens
 from .checks.sources import Formula, sheet_rows, spreadsheet, workbook
@@ -39,9 +39,7 @@ class Link:
 
 
 def requested(text):
-    return bool(
-        re.search(r"\b(?:formula(?:s|e)?|recalculat\w*|linked cells?|dynamic cells?)\b", text, re.I)
-    )
+    return needs_live_review(text)
 
 
 def bind(spec, facts, calcs, token):
