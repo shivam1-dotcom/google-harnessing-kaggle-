@@ -361,13 +361,13 @@ def outcomes(data):
         f.text(x, 623, v[key], 75, INK, "strong")
     f.line([(80, 701), (1840, 701)])
     if not v["attempted"]:
-        f.text(80, 764, "Where evaluation stopped", 40, INK, "strong")
+        f.text(80, 764, "What the records show", 40, INK, "strong")
         f.lines(
             80,
             836,
             [
-                "No Linux container run, authorized dataset or",
-                "tool-capable model was available for evaluation.",
+                "No official attempt appears in the supplied",
+                "evaluation records.",
             ],
             46,
             size=31,

@@ -35,6 +35,16 @@ def test_zero_observations_never_draws_a_score_or_an_axis(tmp_path):
         figures.gallery(tmp_path / "figures", data)
 
 
+def test_empty_coverage_explains_only_what_the_records_establish():
+    # An empty export cannot tell us which providers, hosts or permissions exist.
+    panel = figures.outcomes(report.aggregates(POP, [], []))
+    words = " ".join(text for text, _ in panel.written)
+    assert "No official attempt appears in the supplied evaluation records." in words
+    assert "A missing run has no score." in words
+    assert not any(term in words.lower() for term in ("linux", "tool-capable", "unavailable"))
+    no_overlap(panel)
+
+
 def test_in_memory_ties_and_incompatible_run_exclusion():
     rows = [
         item(i, score, name, requests=c, input_total=None, worker_model="unit-test")
