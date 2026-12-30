@@ -1280,13 +1280,30 @@ class Worker:
                 "No eligible delivery was confirmed."
             ]
         if self.notice:
+            # A report may be valid while its subject remains unresolved.
+            # Derive closure from the task evidence, never an unverified
+            # worker assertion that a governing measurement has been found.
+            record, first, second = self.notice.labels
+            pieces = [f"Record {record}. The initial review compared issues {first} and {second}."]
             if any(c.key == "report/primary" and c.state != State.PASS for c in self.checks):
                 pieces.append(
                     "The original readings disagreed. The current source versions need a new review."
                 )
-            else:
+            elif not self.audit_pending and any(
+                c.key == "report/primary" and c.state == State.PASS for c in self.checks
+            ):
                 pieces.append(
                     "The cited issues disagree. The governing measurement remains unresolved."
+                )
+            else:
+                pieces.append("The initial readings disagreed. No governing measurement was confirmed.")
+            if self.notice.path not in self.io.written:
+                pieces.append(f"No new report was confirmed at {self.notice.path}.")
+            elif self.audit_pending or not complete(self.checks) or self.faults:
+                pieces.append("The final report still needs review.")
+            else:
+                pieces.append(
+                    "The saved report was reopened and checked against both issue identifiers."
                 )
         if self.transfer and self.transfer.disagreement:
             pieces = ["The two application readings disagree. Publication is not justified."]

@@ -21,6 +21,7 @@ import taskbridge
 
 from .cell_scope import directions, literal_only
 from .checks import State, result
+from .checks.disagreement import contradicts
 from .checks.ramps import bind_ramps
 from .checks.relations import ASSUMPTION, BeamResult, rectangle, simple_supports
 from .checks.sources import ACTIVE, SUBJECTS, TITLE_FIELDS, issue_ids, read_series, resolve, subject
@@ -640,6 +641,16 @@ class Notice:
 
     def citations(self, raw):
         content = (raw or b"").decode("utf-8-sig", errors="replace")
+        if contradicts(content, self.labels[1:]):
+            return result(
+                "report/citations",
+                State.FAIL,
+                "claim of agreement, precedence or release",
+                "unresolved measurements",
+                evidence=tuple(self.versions),
+                outputs=(self.path,),
+                reason="Report the discrepancy without selecting an issue or authorizing release.",
+            )
         missing = []
         if self.marker and not re.search(
             r"(?<![\w-])" + re.escape(self.marker) + r"(?![\w-])", content
