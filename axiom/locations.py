@@ -15,6 +15,7 @@ from .evidence import Graph, Source, stable
 from .forms import EXTENSIONS, extension, positive_inputs
 from .io import sha
 from .jsondata import InexactNumber, decode, wire_float
+from .measurement import NUMBER, UNIT
 from .requirements import Contracts, destination, extract_paths
 
 FORMATS = EXTENSIONS | {".json", ".docx", ".pdf", ".xlsx"}
@@ -230,6 +231,33 @@ class Columns:
 
 
 @dataclass(frozen=True)
+class Instrument:
+    """Shape of a complete three-token log. Never synthesize printed headings."""
+
+    rows: tuple[tuple[str, str], ...]
+    labels: frozenset[str]
+
+    @classmethod
+    def inspect(cls, lines, key):
+        if not 1 <= len(lines) <= 4096:
+            return None
+        grammar = re.compile(rf"([A-Za-z0-9][A-Za-z0-9_-]{{0,62}})[ \t]+({NUMBER})[ \t]+({UNIT})")
+        selected, labels = [], set()
+        for index, line in enumerate(lines):
+            value = line.strip(" \t")
+            if index == 0 and value.casefold() in {"test results", "readings", "measurements"}:
+                continue
+            match = grammar.fullmatch(value)
+            if not match:
+                return None
+            identifier, number, unit = match.groups()
+            labels.add(unit)
+            if identifier == key:
+                selected.append((number, unit))
+        return cls(tuple(selected), frozenset(labels)) if selected else None
+
+
+@dataclass(frozen=True)
 class Locations:
     output: str
     versions: dict[str, str]
@@ -238,6 +266,7 @@ class Locations:
     count: int
     columns: Columns | None = None
     registers: tuple[tuple[str, Columns], ...] = ()
+    instrument: Instrument | None = None
 
     def current(self, path, actual):
         expected = self.versions[path]
@@ -264,10 +293,17 @@ def build(c, query, files):
     count = 0
     columns = None
     registers = []
+    instrument = None
     for name, opts in inputs.items():
         view, rows = _locate(files[name], name, key, opts)
         if len(inputs) == 1:
             columns = Columns.inspect(view, rows)
+            if (
+                not columns
+                and extension(name) in {".txt", ".md"}
+                and re.search(r"\bconvert\b", c.instruction, re.I)
+            ):
+                instrument = Instrument.inspect(rows, key)
         elif c.opening_list and extension(name) in {".txt", ".md", ".csv", ".tsv", ".json"}:
             # Reuse the complete table already read, including the header and
             # rejected rows. Keep only validated headings and exact matches.
@@ -300,7 +336,7 @@ def build(c, query, files):
     )
     if len(text.encode()) > 5400:
         raise ValueError("lookup requires detailed review")
-    return Locations(path, versions, graph, text, count, columns, tuple(registers))
+    return Locations(path, versions, graph, text, count, columns, tuple(registers), instrument)
 
 
 async def prepare_locations(io, budget, *, subject: str | None = None):

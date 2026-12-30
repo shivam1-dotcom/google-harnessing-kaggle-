@@ -104,17 +104,21 @@ def symbol(label: str) -> str:
 
 
 @dataclass(frozen=True)
-class Conversion:
+class Reading:
     selector: str
     subject: str
     field: str
-    operation: Operation
-    places: int | None
 
     @property
     def selectors(self):
         name = self.selector.casefold()
         return {name, name.removesuffix(" id")}
+
+
+@dataclass(frozen=True)
+class Conversion(Reading):
+    operation: Operation
+    places: int | None
 
 
 def _format(text: str, target: str) -> int | None:
@@ -140,7 +144,8 @@ def _format(text: str, target: str) -> int | None:
     return int(digits) if digits.isdigit() else PLACES[digits.lower()]
 
 
-def requested(c: Contracts) -> Conversion | None:
+def instruction(c: Contracts, extensions: set[str], *, allow_on_sheet=False) -> str | None:
+    """Isolate the instruction between a positively requested input and one hard output."""
     c = lookup_scope(c)
     if (
         len(c.instruction) > 1800
@@ -148,7 +153,7 @@ def requested(c: Contracts) -> Conversion | None:
         or len(c.outputs) != 1
         or c.excluded
         or RISK.search(c.instruction)
-        or not positive_inputs(c, extensions={".csv", ".tsv", ".json", ".xlsx"}, direct=INSPECT)
+        or not positive_inputs(c, extensions=extensions, direct=INSPECT)
     ):
         return None
     text = " ".join(c.instruction.split())
@@ -168,8 +173,21 @@ def requested(c: Contracts) -> Conversion | None:
             (sheet,) = SHEET.finditer(text)
             if not src.end() <= sheet.start() < out.start():
                 return None
-            tail = SHEET.sub("", tail)
-        match = REQUEST.fullmatch(tail.strip(" ,.;"))
+            if allow_on_sheet and text[src.end() : sheet.start()].strip().casefold() == "on":
+                tail = tail[sheet.end() - src.end() :]
+            else:
+                tail = SHEET.sub("", tail)
+        return tail.strip(" ,.;")
+    except (ArithmeticError, KeyError, ValueError):
+        return None
+
+
+def requested(c: Contracts) -> Conversion | None:
+    text = instruction(c, {".csv", ".tsv", ".json", ".xlsx"})
+    if not text:
+        return None
+    try:
+        match = REQUEST.fullmatch(text)
         if not match:
             return None
         selector, _, key, field, original, final, layout = match.groups()

@@ -34,6 +34,8 @@ from axiom.model import ContextFull, Gateway, ModelFault, OutputLimit, compact, 
 from axiom.ordered import OrderedFields
 from axiom.ordered import bind as ordered_fields
 from axiom.parsers import CadReviews, cad, isolated
+from axiom.printed import LOG_ASSUMPTION, Printed
+from axiom.printed import requested as printed_request
 from axiom.project import MethodHolds, Project, complete
 from axiom.projection import Coverage, Projection, Retained, SelectionOffer, prepare_selection
 from axiom.projection import focus as register_focus
@@ -262,6 +264,7 @@ class Worker:
         self.notice = None
         self.locations = None
         self.ordered: OrderedFields | None = None
+        self.printed: Printed | None = None
         self.field: FieldProjection | None = None
         self.field_instruction: str | None = None
         self.field_review_shown = False
@@ -400,6 +403,8 @@ class Worker:
             verified.append(self.field.verify(raw))
         if self.ordered and path == self.ordered.path:
             verified.append(self.ordered.verify(raw))
+        if self.conversion_hold and path == self.conversion_hold.path:
+            verified.append(self.conversion_hold.pending())
         return verified
 
     async def save(self, proposed, *, projection: Projection | None = None):
@@ -422,7 +427,11 @@ class Worker:
         if projection:
             if set(proposed) != {projection.path} or projection.path in self.io.written:
                 raise Regression("projection requires a new destination")
-            if projection.verify(proposed[projection.path]).state != State.PASS:
+            inspection = projection.verify(proposed[projection.path])
+            if inspection.state != State.PASS:
+                if self.printed and projection is self.field:
+                    # First proposal only. No write was attempted and a correction is safe.
+                    raise ValueError(inspection.reason)
                 raise Regression("inconsistent projection")
             dependencies[projection.source] = projection.version
         for path, raw in proposed.items():
@@ -511,6 +520,8 @@ class Worker:
                 raise Regression("preserve the exact ordered values from all source files")
             dependencies = merge_versions(dependencies, self.ordered.versions)
         if self.field and self.field.path in proposed:
+            if self.printed and not self.printed_in_scope():
+                raise Regression("the original measurement request changed")
             if self.field.verify(proposed[self.field.path]).state != State.PASS:
                 raise Regression("preserve the requested field, records and order")
             dependencies = merge_versions(dependencies, {self.field.source: self.field.version})
@@ -840,6 +851,8 @@ class Worker:
                 )
             if self.conversion_hold:
                 raise ValueError(self.conversion_hold.explanation)
+            if self.printed:
+                raise ValueError("use the transactional file tools to verify the requested conversion")
             if self.conditional_publication or self.notice or self.existing:
                 raise ValueError(
                     "the unchanged-files condition requires verified, transactional file tools"
@@ -1293,6 +1306,19 @@ class Worker:
             tracing.update("literal_source/" + name for name in self.ordered.versions)
             proved = tracing <= {check.key for check in checks if check.state == State.PASS}
             self.ordered.reconcile(observed_sources, scoped and proved and complete(checks))
+        if self.printed and (
+            not self.printed_in_scope() or self.projections.get(self.field.path) is not self.field
+        ):
+            checks.append(
+                result(
+                    "scope/measurement",
+                    State.UNKNOWN,
+                    "unconfirmed",
+                    "conversion bound to current request and verified publication",
+                    outputs=(self.field.path,),
+                    reason="Reconcile the measurement, source and publication before proceeding.",
+                )
+            )
         self.checks = checks
         self.audit_pending = False
         return [c.public() for c in checks if c.state != State.PASS]
@@ -1327,6 +1353,24 @@ class Worker:
                 "No files published. A verified governing revision is required before release. "
                 "No eligible delivery was confirmed."
             ]
+        if self.printed:
+            if self.field.path not in self.io.written:
+                pieces = ["No new converted result was published by this session."]
+            elif (
+                self.audit_pending
+                or self.faults
+                or not complete(self.checks)
+                or not self.field_attested()
+                or not self.printed_in_scope()
+            ):
+                pieces = ["The saved measurement requires another check against the current source."]
+            else:
+                pieces = [
+                    "The saved number was reopened and verified against the selected measurement "
+                    "and its printed source unit."
+                ]
+                if self.locations.instrument:
+                    pieces.append(LOG_ASSUMPTION)
         if self.ordered:
             if self.ordered.path not in self.io.written:
                 pieces = ["No new ordered file was issued in this session."]
@@ -1544,12 +1588,51 @@ class Worker:
                     raise
         raise ContextFull("context reduction exhausted")
 
+    def printed_in_scope(self):
+        return bool(
+            self.printed
+            and self.current_field_scope(self.field)
+            and printed_request(self.contracts, self.locations) == self.printed
+        )
+
+    async def focus_printed(self, request):
+        """Enforce the numeric obligation without offering approval or changing the prompt."""
+        issue = ""
+        try:
+            proof = request.bind(self.contracts, self.locations, self.gateway.clean)
+            if not proof:
+                return
+        except Conflict as exc:
+            issue = str(exc)
+            proof = None
+        try:
+            previous = await self.io.read(self.locations.output, missing=True)
+            observed = True
+        except (ValueError, taskbridge.TaskError):
+            if not issue:
+                return
+            previous = None
+            observed = False
+        if issue or previous is not None:
+            self.conversion_hold = ConversionHold.record(
+                self.locations, request, issue, previous, observed=observed
+            )
+        else:
+            self.field = proof
+            self.field_instruction = self.contracts.instruction
+            self.printed = request
+
     async def focus_field(self, conversion=None):
         if self.budget.left <= self.budget.reserve or self.io.written:
             return
         if not conversion and self.locations and len(self.locations.versions) > 1:
             self.ordered = ordered_fields(self.contracts, self.locations, self.gateway.clean)
             return
+        if not conversion and self.locations and not self.session.mcp_servers:
+            printed = printed_request(self.contracts, self.locations)
+            if printed:
+                await self.focus_printed(printed)
+                return
         issue = ""
         try:
             proof = (
@@ -2043,6 +2126,7 @@ class Worker:
             "located_records": self.locations.count if self.locations else 0,
             "field_offered": self.field_review_shown,
             "ordered_inputs": len(self.ordered.records) if self.ordered else 0,
+            "printed_conversion": self.printed is not None,
             "conversion_offered": self.field_review_shown and isinstance(self.field, Converted),
             "conversion_bound": isinstance(self.field, Converted),
             "conversion_conflict": bool(self.conversion_hold and self.conversion_hold.issue),

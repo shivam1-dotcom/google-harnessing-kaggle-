@@ -14,7 +14,7 @@ from .checks.sources import ACTIVE
 from .evidence import Calculation, Deliverable, Quantity, Source, exact_convert, exact_unit, stable
 from .fields import FieldProjection
 from .io import sha
-from .keyed import KINDS, Conversion, symbol
+from .keyed import KINDS, Conversion, Reading, symbol
 from .locations import Locations, NumericToken
 from .measurement import NUMBER, UNIT, numeric
 from .requirements import Contracts
@@ -90,7 +90,7 @@ def _unique(items):
     return value
 
 
-def _read(grid, request: Conversion):
+def observe(grid, request: Reading, *, original: str | None = None):
     """Recover the named source and all its unit declarations, without a proposed number."""
     selector = _unique(h for h in grid.headings if h.casefold() in request.selectors)
     rows = [dict(zip(grid.headings, row, strict=True)) for row in grid.matches]
@@ -100,7 +100,6 @@ def _read(grid, request: Conversion):
     row = _unique(keys)
     if len(rows) != 1 or list(row.values()).count(request.subject) != 1:
         raise ValueError("ambiguous hit")
-    op = request.operation
     fields = {}
     name = re.escape(request.field)
     labels = {"unit", "units", "uom", "unit of measure", request.field.casefold() + " unit"}
@@ -118,15 +117,15 @@ def _read(grid, request: Conversion):
         )
         if m:
             fields[heading] = [x for x in m.groups() if x]
-        elif request.field.casefold() in KINDS and re.fullmatch(UNIT, heading):
+        elif original and request.field.casefold() in KINDS and re.fullmatch(UNIT, heading):
             try:
-                if exact_unit(symbol(heading))[1] == exact_unit(op.original)[1]:
+                if exact_unit(symbol(heading))[1] == exact_unit(original)[1]:
                     unit_columns.append(heading)
             except ValueError:
                 continue
     # A unit alone can identify a known quantity only when the matching
     # dimension is unique. Never select between two unlabeled measurements.
-    if not fields and len(unit_columns) == 1 and symbol(unit_columns[0]) == op.original:
+    if not fields and len(unit_columns) == 1 and symbol(unit_columns[0]) == original:
         fields[unit_columns[0]] = unit_columns
     field = _unique(fields)
     declarations = fields[field]
@@ -143,9 +142,15 @@ def _read(grid, request: Conversion):
         declarations.append(match[2])
     if not declarations:
         raise ValueError("no independent unit declaration")
-    if any(symbol(u) != op.original for u in declarations):
+    return selector, field, numeric(match[1]), tuple(symbol(u) for u in declarations)
+
+
+def _read(grid, request: Conversion):
+    original = request.operation.original
+    selector, field, value, declarations = observe(grid, request, original=original)
+    if any(u != original for u in declarations):
         raise Conflict("source and requested units disagree")
-    return selector, field, numeric(match[1])
+    return selector, field, value
 
 
 def _propose(request: Conversion, value: Decimal) -> str:
@@ -234,7 +239,9 @@ class Converted(FieldProjection):
         )
 
 
-def converted_offer(c: Contracts, loc: Locations, request: Conversion, clean) -> Converted | None:
+def converted_offer(
+    c: Contracts, loc: Locations, request: Conversion, clean, *, assumptions: tuple[str, ...] = ()
+) -> Converted | None:
     if not loc.columns or len(loc.versions) != 1 or clean(loc.packet) != loc.packet:
         return None
     try:
@@ -275,7 +282,9 @@ def converted_offer(c: Contracts, loc: Locations, request: Conversion, clean) ->
             )
         )
         graph.put(
-            Calculation(calc, op.formula(), (reading,), 120, (), (node,), ("field/" + loc.output,))
+            Calculation(
+                calc, op.formula(), (reading,), 120, assumptions, (node,), ("field/" + loc.output,)
+            )
         )
         graph.put(Deliverable(node, loc.output, ".txt", (field,), (calc,)))
         graph.link(reading, "derived-from", ref)
