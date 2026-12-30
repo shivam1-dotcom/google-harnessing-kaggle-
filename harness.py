@@ -2503,6 +2503,7 @@ class Worker:
             "timeouts": self.io.timeouts,
             "check_failures": sum(c.state == State.FAIL for c in self.checks),
             "cad_reused": self.geometry.reused,
+            "pdf_reused": self.io.pdf_evidence.reused,
             "unknown_checks": sum(c.state == State.UNKNOWN for c in self.checks),
             "requested_effort": self.gateway.effort,
             "observed_effort": self.gateway.observed_effort,

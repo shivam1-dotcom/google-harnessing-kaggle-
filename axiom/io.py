@@ -14,6 +14,7 @@ from typing import Any
 
 import taskbridge
 
+from .pdf_evidence import PDFEvidence
 from .requirements import Contracts, destination
 
 MAX_READ = 10_000_000
@@ -76,6 +77,7 @@ class TaskIO:
         self.contracts = contracts
         self.scratch = "/tmp/axiom-" + secrets.token_hex(12)
         self.written: dict[str, str] = {}
+        self.pdf_evidence = PDFEvidence()
         self.truncations = 0
         self.timeouts = 0
 

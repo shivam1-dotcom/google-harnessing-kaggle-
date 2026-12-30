@@ -122,7 +122,7 @@ async def audit_claim(
             (actual,) = await pdf_series(
                 raw,
                 {**output, "path": path},
-                cache=reader.parsed,
+                cache=reader.pdf_cache(),
                 seconds=budget.left if budget else 12,
             )
         else:

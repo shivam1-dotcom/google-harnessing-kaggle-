@@ -71,6 +71,14 @@ class Reader:
     pdf_issues: dict[tuple, list | None] = field(default_factory=dict)
     planned_fields: list[str] = field(default_factory=list)
 
+    def pdf_cache(self, *, register=False):
+        # PendingFiles and FinalReads are views of the same task. Their
+        # reads, version tracking and individual verdicts remain independent.
+        owner = getattr(self.io, "actual", self.io)
+        evidence = getattr(owner, "pdf_evidence", None)
+        local = self.pdf_issues if register else self.parsed
+        return local if evidence is None else evidence.view(local)
+
     def plan_pages(self, locations):
         """Share PDF decoding only for locators already declared in this audit."""
         for loc in locations:
@@ -122,7 +130,7 @@ class Reader:
                         raw,
                         path,
                         selected,
-                        cache=self.pdf_issues,
+                        cache=self.pdf_cache(register=True),
                         seconds=seconds,
                         also=self.planned_fields,
                     )
@@ -186,7 +194,7 @@ class Reader:
             return await pdf_series(
                 raw,
                 {**loc, "path": path},
-                cache=self.parsed,
+                cache=self.pdf_cache(),
                 seconds=self.budget.left if self.budget else 12,
                 also=self.page_fields.get((path, loc.get("page", 1)), ()),
             )
