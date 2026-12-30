@@ -20,7 +20,7 @@ from axiom.checks.claims import audit_claim
 from axiom.checks.engineering import invariant
 from axiom.checks.files import inspect_file, select_rows, summary
 from axiom.checks.printed import PrintedPhrases
-from axiom.checks.relations import ASSUMPTION
+from axiom.checks.relations import ASSUMPTION, Product
 from axiom.control import Budget, Exhausted, StopRule
 from axiom.converted import Conflict, ConversionHold, Converted, converted_offer
 from axiom.delivery import FinalReads, PendingFiles, collect
@@ -1124,7 +1124,9 @@ class Worker:
                 project.plan(**args)
             except RejectedMethod as exc:
                 self.method_rejections += 1
-                if name == "linked_outputs":
+                if name == "linked_outputs" or any(
+                    isinstance(law, Product) and law.key == exc.check.key for law in project.relations
+                ):
                     self.method_holds.remember(project, exc.check)
                 message = self.offer_method(project, request, exc, table=name == "fill_table")
                 if message:
@@ -1506,7 +1508,8 @@ class Worker:
         return lines or ["Final verification could not be completed."]
 
     def closing(self, text: str = ""):
-        pieces = [self.gateway.clean(text)[:24000]]
+        assertion = self.gateway.clean(text)[:24000]
+        pieces = [assertion]
         if (self.review_specs or self.probes) and (
             self.audit_pending or self.faults or not complete(self.checks)
         ):
@@ -1634,6 +1637,9 @@ class Worker:
             pieces = [self.conversion_hold.explanation]
         if self.method_holds.pending:
             paths = sorted(self.method_holds.pending)
+            # Drop only the model assertion. Preserve independent review findings.
+            if pieces and pieces[0] == assertion:
+                pieces.pop(0)
             pieces.append(
                 "A physical check failed. No corrected version was verified for "
                 + ", ".join(paths[:16])

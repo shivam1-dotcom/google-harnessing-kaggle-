@@ -15,7 +15,7 @@ from .checks import Check, State, compare, result
 from .checks.continuity import bind_continuity
 from .checks.ramps import bind_ramps
 from .checks.reading import Reader, primary_path
-from .checks.relations import PhysicalRelation
+from .checks.relations import PhysicalRelation, linked_rectangle
 from .checks.sources import ACTIVE, Reading, common_frame, issue_ids, verify_source
 from .checks.steady import bind_steady
 from .control import Action, Budget, Scheduler, StopRule
@@ -210,7 +210,10 @@ class Project:
                 {key: (key, spec["unit"]) for key, (spec, _) in pending.items()},
             )
             self.relations = (
-                bind_ramps(*criteria) or bind_steady(*criteria) or bind_continuity(*criteria)
+                linked_rectangle(criteria[0], primary, criteria[3])
+                or bind_ramps(*criteria)
+                or bind_steady(*criteria)
+                or bind_continuity(*criteria)
             )
         while pending:
             ready = sorted(k for k, (_, deps) in pending.items() if set(deps) <= self.facts.keys())
@@ -535,8 +538,11 @@ class Project:
                 self.calculate(key)
                 self.graph.confirm(key)
                 self.recomputed.append(key)
-        if any(c.state != State.PASS for c in self.physical(probe=True)):
-            raise Regression("method is unreliable at the corrected operating point")
+        for check in self.physical(probe=True):
+            if check.state != State.PASS:
+                raise Regression(
+                    "method is unreliable at the corrected operating point. " + check.reason
+                )
         return affected
 
     async def verify_issue(self):

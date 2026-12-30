@@ -56,6 +56,10 @@ class PhysicalRelation(ABC):
     def expected(self, facts: dict[str, Quantity]) -> Decimal | Fraction:
         """Compute a separate expectation in the displayed check unit."""
 
+    def domain_error(self, facts: dict[str, Quantity]) -> str:
+        """Return an independently established violation of the required input domain."""
+        return ""
+
     def candidate(self) -> str | None:
         """An optional symbolic alternative. It cannot approve or save a proposal."""
         return None
@@ -107,6 +111,14 @@ class PhysicalRelation(ABC):
                 k in calculations for k in primary
             ):
                 return result(self.key, State.UNKNOWN, "unbound relation", self.caption, **meta)
+            if problem := self.domain_error(facts):
+                return result(
+                    self.key,
+                    State.FAIL,
+                    problem,
+                    "admissible physical inputs",
+                    **{**meta, "reason": problem},
+                )
             first = self.assess(facts)
             comparisons = [(*first, "")]
             if probe:
@@ -138,6 +150,15 @@ class PhysicalRelation(ABC):
 
 @dataclass(frozen=True)
 class Product(PhysicalRelation):
+    def domain_error(self, facts):
+        for role, key in self.factors:
+            if facts[key].magnitude <= 0:
+                return (
+                    f"The {role} dimension must be positive for the {self.caption}. "
+                    "Review the primary measurement and sign convention."
+                )
+        return ""
+
     def expected(self, facts):
         return prod(facts[key].in_units("m") for _, key in self.factors)
 
@@ -283,6 +304,7 @@ NONE = re.compile(
 QUALIFIED = re.compile(
     r"\b(?:"
     + EXCLUSION
+    + r"|signed|coordinates?|datum|elevations?|differences?|vectors?|displacements?|orientations?"
     + r"|if|unless|except|ignore|neglect|subtract\w*|less|minus|taper\w*|slop\w*|inclined|"
     r"vari\w+|vary\w*|perimeter|partial\w*|half|twice|adjust\w*|factor\w*|extra\s+material|"
     r"aggregate\w*|combined|sum|multiple|several|two(?!\s+rows\b)|three|four|five|each|per\s+unit|"
@@ -301,45 +323,23 @@ UNIFORM = re.compile(
 )
 
 
-def rectangle(instruction, layout, catalog, aliases) -> tuple[Product, ...]:
-    """Only labelled, positive, orthogonal dimensions for one named part."""
-    if not layout.record or not PLAN.search(instruction) or QUALIFIED.search(NONE.sub("", instruction)):
+_MEASUREMENT_LABELS = frozenset(
+    {"dimension", "field", "name", "axis", "parameter", "attribute", "measure", "property"}
+)
+_DIMENSIONS = frozenset({"length", "width", "thickness", "height", "depth"})
+
+
+def _footprint(instruction, columns, aliases) -> tuple[Product, ...]:
+    if not PLAN.search(instruction) or QUALIFIED.search(NONE.sub("", instruction)):
         return ()
     roles = set(aliases)
-    if (
-        not ({"length", "width"} <= roles <= {"length", "width", "thickness", "height", "depth"})
-        or len(roles) > 3
-    ):
+    if not ({"length", "width"} <= roles <= _DIMENSIONS) or len(roles) > 3:
         return ()
-    for role, key in aliases.items():
-        item = catalog[key]
-        if item["unit"] != "m" or number(item["value"]) <= 0:
-            return ()
-        labels = [
-            item["field"],
-            *(
-                v
-                for k, v in item["match"].items()
-                if k
-                in {
-                    "dimension",
-                    "field",
-                    "name",
-                    "axis",
-                    "parameter",
-                    "attribute",
-                    "measure",
-                    "property",
-                }
-            ),
-        ]
-        if role not in {v.strip().casefold() for v in labels}:
-            return ()
     axes = [("length", aliases["length"]), ("width", aliases["width"])]
     height = roles - {"length", "width"}
     checks = []
-    for key, (title, label) in layout.columns.items():
-        name = title.casefold().strip()
+    for key, (title, label) in columns.items():
+        name = title.casefold().replace("_", " ").strip()
         if name in {"area", "footprint area", "plan area", "footprint"} and unit(label)[2] == "m2":
             checks.append(Product(key, "rectangular plan", tuple(axes), "m2"))
         if (
@@ -353,3 +353,71 @@ def rectangle(instruction, layout, catalog, aliases) -> tuple[Product, ...]:
                 Product(key, "uniform rectangular volume", (*axes, (vertical, aliases[vertical])), "m3")
             )
     return tuple(checks)
+
+
+def _printed_roles(locator):
+    labels = [locator.get("field", "")]
+    labels.extend(
+        value
+        for name, value in locator.get("match", {}).items()
+        if name.strip().casefold() in _MEASUREMENT_LABELS
+    )
+    return {str(v).strip().casefold() for v in labels} & _DIMENSIONS
+
+
+def rectangle(instruction, layout, catalog, aliases) -> tuple[Product, ...]:
+    """Offer the shortcut only for positive, labelled magnitudes."""
+    if not layout.record:
+        return ()
+    for role, key in aliases.items():
+        item = catalog[key]
+        if item["unit"] != "m" or number(item["value"]) <= 0 or _printed_roles(item) != {role}:
+            return ()
+    return _footprint(instruction, layout.columns, aliases)
+
+
+def linked_rectangle(instruction, catalog, columns) -> tuple[Product, ...]:
+    """Recover one object's independent geometry from explicit primary selectors.
+
+    Neither variable names nor their current signs define roles. A nonpositive
+    dimension must not turn off a check that would run on a valid magnitude.
+    """
+    from .sources import identifier, subject
+
+    if not PLAN.search(instruction):
+        return ()
+    aliases = {}
+    entity = None
+    for key, item in catalog.items():
+        if unit(item["unit"])[2] != "m":
+            continue
+        roles = set()
+        for locator in item["sources"]:
+            match = locator.get("match")
+            if not isinstance(match, dict) or not all(isinstance(k, str) for k in match):
+                return ()
+            found = _printed_roles(locator)
+            if len(found) != 1:
+                return ()
+            roles.update(found)
+            markers = [(subject(k), v) for k, v in match.items() if subject(k)]
+            if len(markers) != 1:
+                return ()
+            field, value = markers[0]
+            try:
+                code = identifier(value)
+            except ValueError:
+                return ()
+            if entity is None:
+                if not re.search(r"(?<![\w.-])" + re.escape(code) + r"(?![\w-])", instruction):
+                    return ()
+                entity = field, code
+            elif entity != (field, code):
+                return ()
+        if len(roles) != 1:
+            return ()
+        role = roles.pop()
+        if role in aliases:
+            return ()
+        aliases[role] = key
+    return _footprint(instruction, columns, aliases)
