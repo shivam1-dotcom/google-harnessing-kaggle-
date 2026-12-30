@@ -10,6 +10,7 @@ from time import perf_counter
 
 from . import Check, State, compare, result
 from . import setbacks as site
+from .model_units import InvalidIFC, check_identities, project_scale
 from .solids import evaluate, extract, selection
 from .sources import MAX_BYTES
 
@@ -103,10 +104,8 @@ def _ifc(data: bytes, *, mesh_limit: int = 8, requested=frozenset()):
     products = model.by_type("IfcElement")
     if len(products) > 30_000:
         raise ValueError("oversized product collection")
-    unit = units.get_project_unit(model, "LENGTHUNIT")
-    scale = units.calculate_unit_scale(model) if unit else None
-    if scale is not None and (not math.isfinite(scale) or scale <= 0):
-        raise ValueError("nonphysical length scale")
+    check_identities(model, project[0], products)
+    scale, basis = project_scale(project[0], lambda: units.calculate_unit_scale(model))
     settings = ifcopenshell.geom.settings()
     settings.set("use-world-coords", True)
     frames = []
@@ -114,11 +113,7 @@ def _ifc(data: bytes, *, mesh_limit: int = 8, requested=frozenset()):
     solids = {}
     missing = 0
     attempts = 0
-    guids = set()
     for obj in products:
-        if not obj.GlobalId or obj.GlobalId in guids:
-            raise ValueError("missing or duplicate object GUID")
-        guids.add(obj.GlobalId)
         loc = obj.ObjectPlacement
         if loc is None or not loc.is_a("IfcLocalPlacement"):
             missing += 1
@@ -158,6 +153,7 @@ def _ifc(data: bytes, *, mesh_limit: int = 8, requested=frozenset()):
         "products": len(products),
         "classes": dict(Counter(p.is_a() for p in products)),
         "length_scale_m": scale,
+        "scale_basis": basis,
         "placement_unknown": missing,
         "origins": frames,
         "mesh_attempted": attempts,
@@ -250,6 +246,10 @@ def model_report(
         else:
             data, drawing, text = _dxf(raw)
             solids = {}
+    except InvalidIFC as exc:
+        return {}, [
+            result(k + "/identity", State.FAIL, str(exc), "unambiguous IFC elements and units", **meta)
+        ]
     except ImportError:
         return {}, [result(k, State.UNKNOWN, "parser unavailable", ext, **meta)]
     except Exception as exc:
@@ -273,6 +273,7 @@ def model_report(
             True if data["length_scale_m"] else None,
             data["length_scale_m"],
             "metres per unit",
+            reason=data.get("scale_basis", ""),
             **meta,
         ),
     ]
