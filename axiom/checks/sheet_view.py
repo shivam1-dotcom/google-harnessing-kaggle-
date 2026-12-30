@@ -7,7 +7,9 @@ pretend the remaining issue is the only one.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from math import isfinite
 from zipfile import ZipFile
@@ -17,6 +19,47 @@ from defusedxml.ElementTree import iterparse
 
 class ConcealedSheet(ValueError):
     """The package itself rules out every reading from this sheet."""
+
+
+def _physical_number(cell, rows, seen):
+    """Reconcile a numeric cell with the original text before a boundary comparison."""
+    from openpyxl.utils.cell import coordinate_to_tuple
+
+    ref = cell.get("r", "")
+    if not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,6}", ref) or ref in seen:
+        raise ValueError("missing or repeated worksheet address")
+    seen.add(ref)
+    i, j = coordinate_to_tuple(ref)
+    if i > len(rows) or j > len(rows[i - 1]):
+        raise ValueError("disagreement on worksheet extent")
+    previous = rows[i - 1][j - 1]
+    if type(previous) not in (float, int):
+        return
+    values = [child.text for child in cell if child.tag.rsplit("}", 1)[-1] == "v"]
+    if (
+        cell.get("t", "n") != "n"
+        or len(values) != 1
+        or any(child.tag.rsplit("}", 1)[-1] == "f" for child in cell)
+    ):
+        raise ValueError("ambiguous numeric cell")
+    # Non-default formats can hide a value, rescale it or display a date.
+    if cell.get("s", "0") != "0":
+        rows[i - 1][j - 1] = None
+        return
+    token = values[0] or ""
+    if len(token) > 96 or "_" in token:
+        raise ValueError("unsupported numeric cell")
+    try:
+        scalar = Decimal(token)
+    except InvalidOperation as exc:
+        raise ValueError("invalid worksheet number") from exc
+    if (
+        not scalar.is_finite()
+        or abs(scalar.adjusted()) > 90
+        or (float(scalar) if type(previous) is float else scalar) != previous
+    ):
+        raise ValueError("inconsistent worksheet number")
+    rows[i - 1][j - 1] = scalar
 
 
 def literal_cells_only(book) -> bool:
@@ -71,16 +114,23 @@ class SheetVisibility:
             raise ValueError("measurement or supporting evidence is concealed on the worksheet")
 
     @classmethod
-    def read(cls, raw: bytes, sheet_path: str, *, worksheets=()):
+    def read(cls, raw: bytes, sheet_path: str, *, worksheets=(), measurement_rows=None):
         """One bounded pass per selected worksheet version, after package checks."""
         hidden_rows = set()
         # Excel permits columns 1 through 16384. Use a difference array to
         # handle large overlapping ranges without expanding each one.
         boundaries = {}
+        seen = set()
         number = 0
         with ZipFile(BytesIO(raw)) as archive, archive.open(sheet_path) as stream:
             for _, item in iterparse(stream, events=("end",), forbid_dtd=True):
                 tag = item.tag.rsplit("}", 1)[-1]
+                if measurement_rows is not None:
+                    if tag == "v":
+                        # Retain the original lexeme until its enclosing cell ends.
+                        continue
+                    if tag == "c":
+                        _physical_number(item, measurement_rows, seen)
                 if tag == "sheetFormatPr":
                     if (
                         item.get("zeroHeight", "0") not in {"0", "false"}

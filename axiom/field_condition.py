@@ -10,6 +10,7 @@ import asyncio
 import csv
 import re
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from time import perf_counter
 
 import taskbridge
@@ -79,7 +80,7 @@ def _cell(v):
     return v
 
 
-def _records(source, raw, sheet):
+def _records(source, raw, sheet, *, quantitative=False):
     if not raw or len(raw) > MAX_BYTES:
         raise ValueError("missing or oversized input")
     if sheet:
@@ -89,11 +90,11 @@ def _records(source, raw, sheet):
             ws = wb[sheet]
             rows = sheet_rows(ws)
             if rows:
-                SheetVisibility.read(raw, ws._worksheet_path).require(
-                    range(1, len(rows) + 1), range(1, len(rows[0]) + 1)
-                )
+                SheetVisibility.read(
+                    raw, ws._worksheet_path, measurement_rows=rows if quantitative else None
+                ).require(range(1, len(rows) + 1), range(1, len(rows[0]) + 1))
     elif extension(source) == ".json":
-        rows, header = json_table(raw)
+        rows, header = json_table(raw, parse_float=Decimal) if quantitative else json_table(raw)
         if header:
             rows = [header, *rows]
     else:
@@ -108,7 +109,8 @@ def _records(source, raw, sheet):
     labels = [_label(h) for h in rows[0]]
     if not all(labels) or len(set(labels)) != len(labels):
         raise ValueError("ambiguous headings")
-    return labels, rows[1:]
+    # SI prefixes are case sensitive. Preserve their spelling for quantitative review.
+    return (rows[0] if quantitative else labels), rows[1:]
 
 
 @dataclass(frozen=True)
@@ -135,8 +137,8 @@ class RecordRule:
     field: str
     consensus: bool
 
-    @classmethod
-    def attach(cls, c: Contracts):
+    @staticmethod
+    def register_request(c: Contracts, extensions):
         if len(c.sources) != 1 or c.excluded or c.denied or len(c.instruction) > 2048:
             return None
         text = c.instruction.strip()
@@ -161,7 +163,7 @@ class RecordRule:
             return None
         # "Copy ... only if" is ambiguous to the generic direction parser.
         # Resolve only the destination after consuming the entire condition.
-        if not positive_inputs(replace(c, ambiguous=set()), extensions=TABLES, direct=INSPECT):
+        if not positive_inputs(replace(c, ambiguous=set()), extensions=extensions, direct=INSPECT):
             return None
         body = (
             text[: first.start()]
@@ -176,7 +178,15 @@ class RecordRule:
         sheet = next((s for s in opening.groups() if s), "")
         if bool(sheet) != (extension(source) == ".xlsx") or sheet != sheet.strip():
             return None
-        request = LOOKUP.match(body, opening.end()) or DIRECT.match(body, opening.end())
+        return source, path, sheet, body[opening.end() :]
+
+    @classmethod
+    def attach(cls, c: Contracts):
+        parsed = cls.register_request(c, TABLES)
+        if not parsed:
+            return None
+        source, path, sheet, body = parsed
+        request = LOOKUP.match(body) or DIRECT.match(body)
         if not request:
             return None
         key = request["key"]
@@ -200,8 +210,9 @@ class RecordRule:
             c.declare(path, "literal field subject to the stated register condition")
         return cls(c.instruction, source, path, sheet, column, key, field, bool(agree))
 
-    def trace(self, request, version, raw):
+    def trace(self, request, finding, raw):
         """Pin the full register, since another matching row can reverse the decision."""
+        version = finding.version
         graph = Graph()
         source = graph.put(
             Source(
@@ -290,9 +301,10 @@ class RecordRule:
             raise ValueError(f.reason)
         if not f.accepts(raw):
             raise ValueError(
-                "Use only the literal field for the exact identifier. Check all matching records."
+                f.reason
+                or "Use only the literal field for the exact identifier. Check all matching records."
             )
-        return {self.source: f.version}
+        return f
 
     async def review(self, io, instruction, pinned, raw):
         start = perf_counter()

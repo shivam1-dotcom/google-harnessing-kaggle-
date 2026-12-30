@@ -50,6 +50,7 @@ from axiom.repair import (
 )
 from axiom.requirements import Contracts
 from axiom.schedules import ProposedSchedule, Schedule
+from axiom.threshold import Threshold
 from axiom.tools import APP_TOOLS, catalog
 from axiom.transfer import Transfer, agreement_required
 from axiom.upstream import clip, parse_arguments, tool
@@ -232,7 +233,9 @@ class Worker:
             cap,
         )
         self.contracts = Contracts.parse(session.instruction, session.workdir)
-        self.record_rule = None if session.mcp_servers else RecordRule.attach(self.contracts)
+        self.record_rule = None
+        if not session.mcp_servers:
+            self.record_rule = RecordRule.attach(self.contracts) or Threshold.attach(self.contracts)
         self.record_version: str | None = None
         self.record_graph = None
         self.conditional_publication = agreement_required(self.contracts)
@@ -485,7 +488,10 @@ class Worker:
                     unverified.append(path)
                 else:
                     raise Regression("output does not pass retained file checks")
-        dependencies = merge_versions(dependencies, await self.retain(proposed, check_files=False))
+        observations = {}
+        dependencies = merge_versions(
+            dependencies, await self.retain(proposed, check_files=False, observations=observations)
+        )
         delivered = [p for p in proposed if not p.startswith(self.io.scratch + "/")]
         # Semantic checks above cover a specific byte sequence. Staging and final
         # read-back must match that same sequence, including arbitrary binary formats.
@@ -505,7 +511,7 @@ class Worker:
             self.record_version = dependencies[self.record_rule.source]
             self.record_graph = self.record_rule.trace(
                 self.contracts.outputs[self.record_rule.path],
-                self.record_version,
+                observations[self.record_rule.path],
                 saved[self.record_rule.path],
             )
         for path in delivered:
@@ -516,7 +522,7 @@ class Worker:
             self.contracts.declare(path, "saved and read back")
         return {"files": sorted(proposed), "verified_bytes": True, "unverified_formats": unverified}
 
-    async def retain(self, proposed, *, check_files=True) -> dict[str, str]:
+    async def retain(self, proposed, *, check_files=True, observations=None) -> dict[str, str]:
         """Recheck prior obligations and return their exact promotion preconditions."""
         if self.conversion_hold and self.conversion_hold.path in proposed:
             raise Regression(self.conversion_hold.explanation)
@@ -545,15 +551,13 @@ class Worker:
         if self.record_rule and self.record_rule.path in proposed:
             if check_files:
                 raise ValueError("use write_file for the conditional literal field")
-            dependencies = merge_versions(
-                dependencies,
-                await self.record_rule.require(
-                    self.io,
-                    self.session.instruction,
-                    self.record_version,
-                    proposed[self.record_rule.path],
-                ),
+            rule = self.record_rule
+            observed = await rule.require(
+                self.io, self.session.instruction, self.record_version, proposed[rule.path]
             )
+            dependencies = merge_versions(dependencies, {rule.source: observed.version})
+            if observations is not None:
+                observations[rule.path] = observed
         if self.notice and self.notice.path in proposed:
             if self.notice.citations(proposed[self.notice.path]).state != State.PASS:
                 raise ValueError(

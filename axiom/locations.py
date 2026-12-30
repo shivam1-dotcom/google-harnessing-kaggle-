@@ -89,8 +89,8 @@ def _record_number(token):
         return NumericToken(token)
 
 
-def json_table(raw):
-    data = decode(raw.decode("utf-8-sig"), parse_float=_record_number)
+def json_table(raw, *, parse_float=_record_number):
+    data = decode(raw.decode("utf-8-sig"), parse_float=parse_float)
     if not isinstance(data, list) or not data:
         raise ValueError("require flat array")
     header = None
