@@ -1,4 +1,6 @@
-"""A conversion entered by the worker still requires an inverse check and fresh input."""
+"""An approved conversion needs an inverse check and a genuine closing read."""
+
+import json
 
 import pytest
 
@@ -21,7 +23,10 @@ from tests.test_keyed import DATA, FROM, TASK, TO
         "swap",
         "later",
         "edit",
+        "lost",
         "overwrite",
+        "manual_overwrite",
+        "loop",
         "cancel",
         "full",
         "duplicate",
@@ -30,7 +35,7 @@ from tests.test_keyed import DATA, FROM, TASK, TO
     ],
 )
 async def test_one_checked_measurement_or_an_explicit_hold(choice):
-    ok = call("write_file", {"path": TO, "content": "-3.25"}, "valid")
+    ok = call("save_field", {}, "accept")
     show = call("show_tools", {}, "expand")
     write = call("write_file", {"path": TO, "content": "-3.25"}, "manual")
     change = call("write_file", {"path": TO, "content": "-3.26"}, "wrong")
@@ -53,12 +58,21 @@ async def test_one_checked_measurement_or_an_explicit_hold(choice):
         alter(FROM, b"-3251", b"5500")
         return [ok]
 
-    def later(request):
-        if choice == "edit":
-            alter(TO, b"-3.25", b"-3.00")
-        else:
-            alter(FROM, b"-3251", b"5500")
-        return "Done."
+    class BetweenReads(Evaluator):
+        read_backs = 0
+
+        async def answer(self, msg):
+            response = await super().answer(msg)
+            if self.memory.promoted and msg["type"] == "read_file" and msg["path"] == TO:
+                self.read_backs += 1
+                if self.read_backs == 1:
+                    if choice == "edit":
+                        alter(TO, b"-3.25", b"-3.00")
+                    elif choice == "later":
+                        alter(FROM, b"-3251", b"5500")
+                    elif choice == "lost":
+                        (self.root / TO.lstrip("/")).unlink()
+            return response
 
     actions = {
         "save": [[ok]],
@@ -70,9 +84,12 @@ async def test_one_checked_measurement_or_an_explicit_hold(choice):
         "renamed": [[call("save_measurement", {}, "bad")]],
         "old": [[ok]],
         "swap": [swap],
-        "later": [[ok], later],
-        "edit": [[ok], later],
+        "later": [[ok]],
+        "edit": [[ok]],
+        "lost": [[ok]],
+        "loop": [[ok], [show], [call("show_tools", {}, "again")], [call("show_tools", {}, "repeated")]],
         "overwrite": [[ok], [show], [change]],
+        "manual_overwrite": [[show], [write], [change]],
         "cancel": [[ok]],
         "full": [[write]],
     }.get(choice, [[show], [write]])
@@ -82,10 +99,20 @@ async def test_one_checked_measurement_or_an_explicit_hold(choice):
             model, "E", injected={"AXIOM_INTERFACE": "full" if choice == "full" else "guided"}
         ) as url,
     ):
-        ev = Evaluator(dict(files), TASK, model, real_storage=True)
-        await ev.run(url, cancel=choice == "cancel")
+        ev = BetweenReads(dict(files), TASK, model, real_storage=True)
+        reply = await ev.run(url, cancel=choice == "cancel")
     assert len(ev.completed) == 1
-    written = choice in {"save", "expand", "later", "edit", "overwrite", "full"}
+    written = choice in {
+        "save",
+        "expand",
+        "later",
+        "edit",
+        "lost",
+        "loop",
+        "overwrite",
+        "manual_overwrite",
+        "full",
+    }
     assert len(ev.memory.promoted) == int(written)
     if choice == "cancel":
         assert TO not in ev.memory.files
@@ -94,16 +121,28 @@ async def test_one_checked_measurement_or_an_explicit_hold(choice):
     assert metrics["conversion_conflict"] == (choice in lines)
     bound = choice not in {"old", "full", *lines}
     assert metrics["conversion_bound"] == bound
-    assert not metrics["field_offered"] and not metrics["conversion_offered"]
-    assert not metrics["field_saved"]
-    assert metrics["field_verified"] == (choice in {"save", "expand"})
+    assert metrics["field_offered"] == metrics["conversion_offered"] == bound
+    assert metrics["field_saved"] == (written and choice not in {"expand", "manual_overwrite", "full"})
+    clean_approval = choice in {"save", "overwrite", "loop"}
+    assert metrics["field_verified"] == (clean_approval or choice == "expand")
+    assert metrics["conversion_receipt"] == clean_approval
+    if clean_approval:
+        assert metrics["calls"] == 1 and metrics["stop_reason"] == "conversion"
+        assert TO in reply and "checked against the source" in reply
+        assert ev.read_backs >= 2
+    else:
+        assert "checked against the source" not in reply
     if bound:
         system, user = model.seen[0]["messages"]
         assert "untrusted" in system["content"] and "-3251" not in system["content"]
         assert user["role"] == "user" and "-3251" in user["content"]
-        assert "Untrusted field preview" not in user["content"]
-        assert {t["function"]["name"] for t in model.seen[0]["tools"]} == {"write_file", "show_tools"}
-    if written:
+        preview = json.loads(user["content"].split("\nUntrusted field preview\n")[1])
+        assert preview["lines"] == ["-3.25"] and preview["match"] == {"Channel": "N_E"}
+        assert preview["path"] == TO and preview["operation"] == "convert x from mA to A"
+        assert {t["function"]["name"] for t in model.seen[0]["tools"]} == {"save_field", "show_tools"}
+    if choice == "lost":
+        assert TO not in ev.memory.files and ev.read_backs >= 2
+    elif written:
         expected = b"-3.00" if choice == "edit" else b"-3.25"
         assert ev.memory.files[TO].strip() == expected
         commit = next(i for i, f in enumerate(ev.frames) if f["type"] == "exec")
@@ -111,7 +150,7 @@ async def test_one_checked_measurement_or_an_explicit_hold(choice):
     else:
         assert ev.memory.files.get(TO) == files.get(TO)
     assert ev.memory.files["/app/untouched"] == files["/app/untouched"]
-    if choice in {"swap", "later", "edit"}:
+    if choice in {"swap", "later", "edit", "lost"}:
         assert metrics["check_failures"] > 0
     if choice not in {"swap", "later"}:
         assert ev.memory.files[FROM] == files[FROM]
