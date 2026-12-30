@@ -18,7 +18,7 @@ from .checks.files import select_rows
 from .checks.sources import ACTIVE, MAX_BYTES
 from .evidence import Deliverable, Graph, Source, stable
 from .io import TaskIO, sha
-from .requirements import FILE, Contracts, destination, technical_token
+from .requirements import FILE, Contracts, destination, source_opening, technical_token
 
 DELIMITERS = {".csv": ",", ".tsv": "\t"}
 REGISTER = frozenset({*DELIMITERS, ".xlsx"})
@@ -51,7 +51,13 @@ def directions(c: Contracts, source: str, target: str) -> str:
                 return "\0"
         return match[0]
 
-    return FILE.sub(mask, c.instruction)
+    text = c.instruction
+    if PurePosixPath(source).suffix.lower() == ".xlsx":
+        opened = source_opening(text, c.workdir)
+        if opened and opened.path == source and opened.sheet:
+            start, end = opened.sheet_span
+            text = text[:start] + "\0" + text[end:]
+    return FILE.sub(mask, text)
 
 
 def focus(c: Contracts) -> bool:
@@ -238,11 +244,12 @@ class Projection:
     @classmethod
     def bind(cls, c, selection, path, columns, ids):
         origin = selection["path"]
-        if (
-            PurePosixPath(origin).suffix.lower() == ".xlsx"
-            and selection.get("visibility") != "dimensions-checked"
-        ):
-            raise ValueError("literal copy requires a visible worksheet selection")
+        if PurePosixPath(origin).suffix.lower() == ".xlsx":
+            if selection.get("visibility") != "dimensions-checked":
+                raise ValueError("literal copy requires a visible worksheet selection")
+            opened = source_opening(c.instruction, c.workdir)
+            if opened and opened.path == origin and opened.sheet and opened.sheet != selection["sheet"]:
+                raise ValueError("use the requested worksheet for the literal copy")
         request = c.outputs.get(path)
         ext = PurePosixPath(path).suffix.lower()
         if (
@@ -388,6 +395,8 @@ VERBATIM = re.compile(
 QUALIFIER = re.compile(
     r"\b(?:if|unless|before|after|until|only when|only if|when|except|without|instead|never|"
     r"do not|don't|cannot|must not|should not|avoid|ignore|skip|omit|excluding|exclude|"
+    r"forbidden|unopened|restricted|prohibited|permission|clearance|authori[sz]ation|"
+    r"may not|shall not|not permitted|access (?:is )?denied|"
     r"optional\w*|sample|example|reverse\w*|partial\w*|latest|earliest|previous|"
     r"filter\w*|combine\w*|merge\w*|map\w*|translate\w*|group by|deduplicat\w*|"
     r"unique only|derive\w*|change\w*|reformat\w*|trim\w*|anonymi\w*|mask\w*|"
@@ -420,22 +429,16 @@ class RegisterRequest:
         text = directions(c, source, dest)
         if PurePosixPath(dest).suffix.lower() not in DELIMITERS or not VERBATIM.search(text):
             return None
-        try:
-            ref = PurePosixPath(source).relative_to(c.workdir).as_posix()
-        except ValueError:
-            return None
         # Prefetch only a simple affirmative source sentence. Do not collect
         # evidence from a negated example or from a file merely mentioned.
-        opened = re.match(
-            r"\s*(?i:(?:please\s+)?(?:read|use|open|consult))\s+(?:"
-            + re.escape(ref)
-            + "|"
-            + re.escape(source)
-            + r")(?:(?i: (?:on )?(?:sheet|worksheet|tab) (?:named )?)(?P<sheet>[\w-]{1,31}))?"
-            r"[ \t]*(?:\.(?=\s)|\n)",
-            c.instruction,
-        )
-        if not opened or (PurePosixPath(source).suffix.lower() == ".xlsx") != bool(opened["sheet"]):
+        opened = source_opening(c.instruction, c.workdir)
+        if (
+            not opened
+            or opened.withheld
+            or opened.path != source
+            or not PurePosixPath(source).is_relative_to(c.workdir)
+            or (PurePosixPath(source).suffix.lower() == ".xlsx") != bool(opened.sheet)
+        ):
             return None
         ids = list(ID_LIST.finditer(text))
         columns = list(FIELDS.finditer(text))
@@ -463,9 +466,7 @@ class RegisterRequest:
             or sum(map(len, keys + fields)) > 1200
         ):
             return None
-        return cls(
-            source, dest, ids[0]["field"], keys, fields, opened["sheet"] or "", bool(KEEP.search(text))
-        )
+        return cls(source, dest, ids[0]["field"], keys, fields, opened.sheet, bool(KEEP.search(text)))
 
 
 @dataclass(frozen=True)

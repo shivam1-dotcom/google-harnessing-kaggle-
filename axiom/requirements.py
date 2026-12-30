@@ -227,6 +227,60 @@ def extract_paths(line: str) -> list[tuple[int, str]]:
     ]
 
 
+_OPEN_SOURCE = re.compile(
+    r"^\s*(?:please[ \t]+)?(?:read|use|open|consult|examine|inspect|refer[ \t]+to)[ \t]+", re.I
+)
+_AFTER_SOURCE = re.compile(
+    r"(?:[ \t]+(?:on[ \t]+)?(?:sheet|worksheet|tab)[ \t]+(?:named[ \t]+)?"
+    r"""(?P<sheet>[\w-]{1,31}|(?P<quote>["'\x60])[\w -]{1,31}(?P=quote)))?"""
+    r"[ \t]*(?:\.(?=\s|$)|\r?\n|$)",
+    re.I,
+)
+# Bind a contrary *next sentence* to its unambiguous antecedent. A ban on
+# changing or publishing a file does not preclude inspecting the input.
+_CLOSED_SOURCE = re.compile(
+    r"\s*(?:(?:access|reading|inspection)(?: to (?:this|the) (?:file|register))? is "
+    r"(?:forbidden|prohibited|denied|not permitted)|"
+    r"(?:permission|authorization|authorisation|clearance) is required to "
+    r"(?:read|open|access|inspect|use) (?:this file|this register|it)|"
+    r"(?:do not|must not|never|don['’]t) (?:read|open|access|inspect|use|consult|examine) "
+    r"(?:this file|this register|it)|leave (?:this file|this register|it) unopened)"
+    r"[ \t]*(?:[.!](?=\s|$)|\r?\n|$)",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class Opening:
+    path: str
+    sheet: str
+    sheet_span: tuple[int, int]
+    withheld: bool
+
+
+def source_opening(text: str, workdir: str) -> Opening | None:
+    """A complete read instruction for one file, before any other directions."""
+    lead = _OPEN_SOURCE.match(text)
+    if not lead:
+        return None
+    token = FILE.match(text, lead.end())
+    if not token or technical_token(token):
+        return None
+    tail = _AFTER_SOURCE.match(text, token.end())
+    if not tail:
+        return None
+    try:
+        path = destination(next(x for x in token.groups() if x), workdir)
+    except ValueError:
+        return None
+    sheet = tail["sheet"] or ""
+    if tail["quote"]:
+        sheet = sheet[1:-1]
+        if not sheet.strip():
+            return None
+    return Opening(path, sheet, tail.span("sheet"), bool(_CLOSED_SOURCE.match(text, tail.end())))
+
+
 def example_only(prefix: str) -> bool:
     start = max((m.end() for m in EXAMPLE.finditer(prefix)), default=0)
     if not start:
@@ -590,6 +644,15 @@ class Contracts:
                 if name in result.outputs or name in result.sources:
                     paths.add(name)
             result.conditions = file_conditions(text, workdir, aliases=aliases)
+        opening = source_opening(text, workdir)
+        if opening:
+            if opening.withheld:
+                result.excluded.add(opening.path)
+            elif opening.path in result.ambiguous and opening.path not in result.denied:
+                # Reading is not authority to change this input, nor does it
+                # determine which revision governs a particular calculation.
+                result.ambiguous.remove(opening.path)
+                result.sources.add(opening.path)
         # Explicit restrictions apply even if the file was first listed as
         # an input. Retain any contradictory output obligation for review.
         result.sources.difference_update(result.excluded)
