@@ -17,6 +17,7 @@ from ..jsondata import decode, same
 from . import Check, State, compare, result
 from .formulas import check_formulas
 from .preview import summary as summary
+from .sheet_view import literal_cells_only
 from .sources import (
     TITLE_FIELDS,
     Formula,
@@ -182,6 +183,7 @@ def inspect_file(
     expected_text=None,
     members=None,
     exact_members=False,
+    literal_cells=False,
 ) -> list[Check]:
     """Distinct checks, so a format pass never masks an unknown semantic constraint."""
     start = perf_counter()
@@ -213,6 +215,14 @@ def inspect_file(
             checked_formulas = []
             if ext == ".xlsx":
                 with workbook(raw) as wb:
+                    if literal_cells:
+                        plain = literal_cells_only(wb)
+                        check(
+                            "/literal_cells",
+                            plain,
+                            "literals" if plain else "cell formula",
+                            "no cell formulas on any worksheet",
+                        )
                     ws = wb[sheet] if sheet else wb.worksheets[0]
                     actual_sheet, rows = ws.title, sheet_rows(ws)
                     if formulas is not None:

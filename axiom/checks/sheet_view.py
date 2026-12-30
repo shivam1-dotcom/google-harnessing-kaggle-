@@ -19,6 +19,38 @@ class ConcealedSheet(ValueError):
     """The package itself rules out every reading from this sheet."""
 
 
+def literal_cells_only(book) -> bool:
+    """Check actual cell elements on every referenced sheet, including hidden ones.
+
+    The caller supplies a read-only workbook after the package-size guard.
+    Neither cached numeric values nor the declared used range prove absence
+    of formulas. A typed string beginning with '=' is still literal text.
+    """
+    from .sources import MAX_CELLS
+
+    sheets = tuple(ws._worksheet_path for ws in book.worksheets)
+    if not sheets or len(set(sheets)) != len(sheets) or len(sheets) != len(book.sheetnames):
+        raise ValueError("unsupported or ambiguous worksheet relationships")
+    remaining = MAX_CELLS
+    for path in sheets:
+        data = 0
+        with book._archive.open(path) as stream:
+            for _, element in iterparse(stream, events=("end",), forbid_dtd=True):
+                kind = element.tag.rsplit("}", 1)[-1]
+                if kind == "f":
+                    return False
+                if kind == "c":
+                    remaining -= 1
+                    if remaining < 0:
+                        raise ValueError("literal cell audit exceeds workbook limit")
+                if kind == "sheetData":
+                    data += 1
+                element.clear()
+        if kind != "worksheet" or data != 1:
+            raise ValueError("incomplete worksheet cell data")
+    return True
+
+
 def _zero(value):
     if value is None:
         return False

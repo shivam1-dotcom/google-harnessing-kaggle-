@@ -8,6 +8,7 @@ the rest of a sentence after a ban, e.g. "no formulas except in totals".
 from __future__ import annotations
 
 import re
+from pathlib import PurePosixPath
 
 MENTION = re.compile(r"\b(?:formula(?:s|e)?|recalculat\w*|linked\s+cells?|dynamic\s+cells?)\b", re.I)
 BOUNDARY = re.compile(r"(?<=[.!?;])(?=\s|$)|\n")
@@ -75,3 +76,13 @@ def literal_only(text: str) -> bool:
 
 def needs_live_review(text: str) -> bool:
     return bool(MENTION.search(text)) and not literal_only(text)
+
+
+def requires_literals(contracts, path: str) -> bool:
+    """Enforce a whole-book restriction only on the sole named XLSX output."""
+    return (
+        path in contracts.outputs
+        and PurePosixPath(path).suffix.lower() == ".xlsx"
+        and sum(PurePosixPath(p).suffix.lower() == ".xlsx" for p in contracts.outputs) == 1
+        and literal_only(contracts.instruction)
+    )

@@ -10,6 +10,7 @@ from time import perf_counter
 
 from . import render, worksheet
 from .archive import names_unique
+from .cell_scope import requires_literals
 from .checks import Check, State, compare, result
 from .checks.ramps import bind_ramps
 from .checks.reading import Reader, primary_path
@@ -242,6 +243,11 @@ class Project:
             if not deps:
                 raise ValueError("use write_file for an unlinked output")
             worksheet.bind(spec, self.facts, self.calcs, render.TOKEN)
+            if spec.get("_links") and requires_literals(self.io.contracts, path):
+                raise ValueError(
+                    "This workbook requires literal values. Keep the calculation and "
+                    "use {{result}} instead of {{result:formula}} for each computed cell."
+                )
             self.specs[path] = spec
             d = Deliverable(
                 stable("file", path),

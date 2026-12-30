@@ -13,6 +13,7 @@ from pathlib import PurePosixPath
 
 import taskbridge
 from axiom.apps import Applications
+from axiom.cell_scope import requires_literals
 from axiom.checks import State, result
 from axiom.checks.claims import audit_claim
 from axiom.checks.engineering import invariant
@@ -348,7 +349,13 @@ class Worker:
                     )
                 )
             return checks
-        return await asyncio.to_thread(inspect_file, path, raw, missing=raw is None, **options)
+        return await asyncio.to_thread(
+            inspect_file,
+            path,
+            raw,
+            missing=raw is None,
+            **{**options, "literal_cells": requires_literals(self.contracts, path)},
+        )
 
     def review_path(self, name, args):
         return self.io.path(args["output"]["path"] if name == "verify_claim" else args["path"])
@@ -438,6 +445,7 @@ class Worker:
                 if (
                     old is None
                     and not self.probes.get(path)
+                    and not requires_literals(self.contracts, path)
                     and checks
                     and all(c.state == State.UNKNOWN for c in checks)
                 ):
