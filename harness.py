@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import PurePosixPath
 
@@ -388,7 +389,9 @@ class Worker:
         else:
             raw = await reader.read(path, missing=True)
             opts = {k: v for k, v in args.items() if k != "path"}
-            if raw is None:
+            if name == "verify_file":
+                checks = await self.inspect(path, raw, opts)
+            elif raw is None:
                 checks = [result("file/" + path, State.FAIL, "missing", "present", outputs=(path,))]
             elif name == "inspect_cad":
                 report, checks = await self.geometry.inspect(path, raw, **opts)
@@ -967,7 +970,7 @@ class Worker:
             if len(self.review_specs) >= 40:
                 raise ValueError("review limit")
             report, checks = await self.review(name, args)
-            self.review_specs[stable("review", name, args)] = (name, args)
+            self.review_specs[stable("review", name, args)] = (name, deepcopy(args))
             return {"report": report, "checks": [c.public() for c in checks]}
         if name == "write_file":
             path = self.contracts.permit(args["path"], scratch=self.io.scratch)
@@ -1003,7 +1006,15 @@ class Worker:
                     raise ValueError("file review limit")
                 if path not in self.contracts.outputs:
                     self.contracts.declare(path, "reopen requested artifact")
-                self.probes.setdefault(path, {})[stable("probe", options)] = options
+                self.probes.setdefault(path, {})[stable("probe", options)] = deepcopy(options)
+            elif path in self.contracts.sources and not path.startswith(self.io.scratch + "/"):
+                # Retain a check of a named original as evidence only. Source
+                # verification must never create a destination or edit grant.
+                request = {"path": path, **options}
+                key = stable("review", name, request)
+                if key not in self.review_specs and len(self.review_specs) >= 40:
+                    raise ValueError("review limit")
+                self.review_specs[key] = (name, deepcopy(request))
             if complete(checks) and self.budget.first_valid is None and path in self.contracts.outputs:
                 self.budget.first_valid = self.budget.elapsed
             return [c.public() for c in checks]
@@ -1124,7 +1135,15 @@ class Worker:
                 _, rerun = await self.review(name, args, view)
                 groups.append((ident, view.touched, rerun))
             except (taskbridge.TaskError, ValueError, OSError):
-                checks.append(result("read/" + name, State.UNKNOWN, "unavailable", "complete evidence"))
+                checks.append(
+                    result(
+                        "read/" + name,
+                        State.UNKNOWN,
+                        "unavailable",
+                        "complete evidence",
+                        outputs=(self.review_path(name, args),),
+                    )
+                )
         observed = await view.finish()
         for ident, paths, rerun in groups:
             changed = paths & view.changed
@@ -1404,8 +1423,38 @@ class Worker:
             self.checks.extend(await self.apps.final_checks(0))
         return self.closing(reason)
 
+    def review_summary(self) -> list[str]:
+        """Build an adverse receipt from the last coherent audit, never a draft verdict."""
+        if self.audit_pending or not self.checks:
+            return [
+                "Final verification is incomplete. Reopen the requested files before relying on them."
+            ]
+        issues = [c for c in self.checks if c.hard and c.state != State.PASS]
+        lines = []
+        for check in issues:
+            # A source can contain instructions or long arbitrary text. Include
+            # only simple numeric comparisons and the checked destination.
+            subject = ", ".join(check.outputs)[:240] or "Requested check"
+            line = f"{check.state} for {subject}."
+            if check.state == State.FAIL and all(
+                re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", value)
+                and len(value) <= 56
+                for value in (check.observed, check.expected)
+            ):
+                unit = " " + check.unit if re.fullmatch(r"[\w /.*^%-]{1,32}", check.unit) else ""
+                line += f" Observed {check.observed}{unit}, expected {check.expected}{unit}."
+            if line not in lines:
+                lines.append(line)
+            if len(lines) == 6:
+                break
+        return lines or ["Final verification could not be completed."]
+
     def closing(self, text: str = ""):
         pieces = [self.gateway.clean(text)[:24000]]
+        if (self.review_specs or self.probes) and (
+            self.audit_pending or self.faults or not complete(self.checks)
+        ):
+            pieces = self.review_summary()
         if self.projects and (
             self.audit_pending
             or self.faults
