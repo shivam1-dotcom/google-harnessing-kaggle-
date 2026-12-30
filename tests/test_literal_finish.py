@@ -13,6 +13,7 @@ from tests.test_field_projection import EXPECTED, FROM, PAIR, ROWS, TO
 
 @pytest_asyncio.fixture
 async def preview(monkeypatch):
+    monkeypatch.setenv("AXIOM_FIELD_REVIEW", "1")
     monkeypatch.setenv("MODEL_API_KEY", secrets.token_hex(24))
     monkeypatch.setenv("MODEL_NAME", "no-inference")
     monkeypatch.setenv("MODEL_BASE_URL", "http://127.0.0.1:1/v1")

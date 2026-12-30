@@ -8,6 +8,46 @@ from tests.simulator import Evaluator, Model, call, server
 from tests.test_field_projection import EXPECTED, FROM, PAIR, ROWS, TO
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["manual", "incorrect", "approval", "previous"])
+async def test_default_entry_requires_the_literal_and_fresh_evidence(route):
+    if route == "approval":
+        action = call("save_field", {}, "attempt")
+    else:
+        body = "guessed" if route == "incorrect" else EXPECTED
+        action = call("write_file", {"path": TO, "content": body}, "attempt")
+    original = {FROM: ROWS}
+    if route == "previous":
+        original[TO] = b"retained"
+
+    class ReadBacks(Evaluator):
+        read_backs = 0
+
+        async def answer(self, msg):
+            response = await super().answer(msg)
+            if self.memory.promoted and msg["type"] == "read_file" and msg["path"] == TO:
+                self.read_backs += 1
+            return response
+
+    async with (
+        Model([[action], "done", "done", "done"]) as model,
+        server(model, "E") as url,
+    ):
+        ev = ReadBacks(dict(original), PAIR, model, real_storage=True)
+        await ev.run(url)
+    names = {tool["function"]["name"] for tool in model.seen[0]["tools"]}
+    assert "write_file" in names and "save_field" not in names
+    metrics = ev.logs[-1]
+    assert not (metrics["field_offered"] or metrics["literal_receipt"] or metrics["field_saved"])
+    assert len(ev.completed) == 1 and ev.memory.files[FROM] == ROWS
+    assert len(ev.memory.promoted) == int(route == "manual")
+    if route == "manual":
+        assert metrics["field_verified"] and ev.read_backs >= 2
+        assert ev.memory.files[TO].decode().splitlines() == EXPECTED.splitlines()
+    else:
+        assert ev.memory.files.get(TO) == original.get(TO)
+
+
 @pytest.mark.parametrize(
     "action",
     [
@@ -86,7 +126,7 @@ async def test_only_verified_matches_can_reach_the_destination(action):
     mode = "full" if action == "full" else "guided"
     async with (
         Model([*script, "done", "done", "done"]) as model,
-        server(model, "E", injected={"AXIOM_INTERFACE": mode}) as url,
+        server(model, "E", injected={"AXIOM_INTERFACE": mode, "AXIOM_FIELD_REVIEW": "1"}) as url,
     ):
         ev = BetweenReads(dict(files), PAIR, model, real_storage=True)
         await ev.run(url)

@@ -1762,8 +1762,9 @@ class Worker:
             return
         self.field = proof
         self.field_instruction = self.contracts.instruction
-        if conversion:
-            # Preserve the inverse and exact output check on a manual write.
+        if conversion or os.getenv("AXIOM_FIELD_REVIEW", "0") != "1":
+            # Manual delivery keeps the verified projection and its dependency.
+            # The optional approval menu is separate from enforcement.
             return
         if not self.current_field_scope(proof) or not proof.literal_request(
             self.contracts, self.locations
