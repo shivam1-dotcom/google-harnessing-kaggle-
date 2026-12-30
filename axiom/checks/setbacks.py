@@ -7,7 +7,6 @@ A bounding rectangle is never substituted for a boundary.
 
 from __future__ import annotations
 
-import io
 import math
 import re
 from dataclasses import dataclass
@@ -18,6 +17,7 @@ from time import perf_counter
 
 from ..evidence import number
 from . import State, result
+from .drawing import records
 
 Point = tuple[int, int]
 Polygon = tuple[Point, ...]
@@ -172,26 +172,6 @@ METRES = {
     6: Fraction(1),
     7: Fraction(1000),
 }
-
-
-def records(text):
-    """Preserve numeric lexemes lost in the native binary64 geometry preview."""
-    from ezdxf.lldxf.tagger import ascii_tags_loader
-
-    kind = ""
-    group = []
-    for index, (code, value) in enumerate(ascii_tags_loader(io.StringIO(text))):
-        if index > 600000 or len(group) > 100000:
-            raise ValueError("drawing exceeds exact geometry budget")
-        if code == 0:
-            if kind:
-                yield kind, group
-            kind = value.strip().upper()
-            group = []
-        else:
-            group.append((code, value.strip()))
-    if kind:
-        yield kind, group
 
 
 def printed(text, selected):
