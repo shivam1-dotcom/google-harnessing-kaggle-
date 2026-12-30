@@ -237,6 +237,7 @@ class Locations:
     packet: str
     count: int
     columns: Columns | None = None
+    registers: tuple[tuple[str, Columns], ...] = ()
 
     def current(self, path, actual):
         expected = self.versions[path]
@@ -262,10 +263,17 @@ def build(c, query, files):
     packet = []
     count = 0
     columns = None
+    registers = []
     for name, opts in inputs.items():
         view, rows = _locate(files[name], name, key, opts)
         if len(inputs) == 1:
             columns = Columns.inspect(view, rows)
+        elif c.opening_list and extension(name) in {".txt", ".md", ".csv", ".tsv", ".json"}:
+            # Reuse the complete table already read, including the header and
+            # rejected rows. Keep only validated headings and exact matches.
+            grid = Columns.inspect(view, rows)
+            if grid:
+                registers.append((name, grid))
         versions[name] = sha(files[name])
         for index, _ in view["hits"]:
             locator = " ".join(f"{k} {v}" for k, v in opts.items())
@@ -292,7 +300,7 @@ def build(c, query, files):
     )
     if len(text.encode()) > 5400:
         raise ValueError("lookup requires detailed review")
-    return Locations(path, versions, graph, text, count, columns)
+    return Locations(path, versions, graph, text, count, columns, tuple(registers))
 
 
 async def prepare_locations(io, budget, *, subject: str | None = None):

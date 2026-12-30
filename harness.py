@@ -31,6 +31,8 @@ from axiom.keyed import requested as requested_conversion
 from axiom.locations import prepare_locations
 from axiom.measurement import Measurement
 from axiom.model import ContextFull, Gateway, ModelFault, OutputLimit, compact, payload_size, state_page
+from axiom.ordered import OrderedFields
+from axiom.ordered import bind as ordered_fields
 from axiom.parsers import CadReviews, cad, isolated
 from axiom.project import MethodHolds, Project, complete
 from axiom.projection import Coverage, Projection, Retained, SelectionOffer, prepare_selection
@@ -259,6 +261,7 @@ class Worker:
         self.form = None
         self.notice = None
         self.locations = None
+        self.ordered: OrderedFields | None = None
         self.field: FieldProjection | None = None
         self.field_instruction: str | None = None
         self.field_review_shown = False
@@ -395,6 +398,8 @@ class Worker:
             verified.append(self.projections[path].verify(raw))
         elif self.field and path == self.field.path:
             verified.append(self.field.verify(raw))
+        if self.ordered and path == self.ordered.path:
+            verified.append(self.ordered.verify(raw))
         return verified
 
     async def save(self, proposed, *, projection: Projection | None = None):
@@ -440,6 +445,19 @@ class Worker:
             before[path] = old
             checks = await self.reopen(path, raw)
             if not complete(checks):
+                if (
+                    self.ordered
+                    and path == self.ordered.path
+                    and old is None
+                    and path not in self.io.written
+                ):
+                    # A first proposal can be corrected. No transaction has begun.
+                    issue = next(
+                        (c for c in checks if c.key == "ordered/" + path and c.state == State.FAIL),
+                        None,
+                    )
+                    if issue:
+                        raise ValueError(issue.reason)
                 # A new unsupported file may still be useful. Never let it displace
                 # a previous version, earn semantic credit or bypass a stated test.
                 if (
@@ -469,6 +487,8 @@ class Worker:
         if projection:
             self.projections[projection.path] = projection
         for path in delivered:
+            if self.ordered and path == self.ordered.path:
+                self.ordered.saved(saved[path])
             if path in self.projections:
                 self.projections[path].record(saved[path])
             self.contracts.declare(path, "saved and read back")
@@ -482,6 +502,14 @@ class Worker:
             self.notice.versions if self.notice and self.notice.path in proposed else None,
             self.locations.versions if self.locations and self.locations.output in proposed else None,
         )
+        if self.ordered and self.ordered.path in proposed:
+            if (
+                not self.ordered.in_scope(self.contracts)
+                or self.session.instruction != self.ordered.instruction
+                or self.ordered.verify(proposed[self.ordered.path]).state != State.PASS
+            ):
+                raise Regression("preserve the exact ordered values from all source files")
+            dependencies = merge_versions(dependencies, self.ordered.versions)
         if self.field and self.field.path in proposed:
             if self.field.verify(proposed[self.field.path]).state != State.PASS:
                 raise Regression("preserve the requested field, records and order")
@@ -1245,6 +1273,26 @@ class Worker:
                     reason="Review the current request before claiming completion.",
                 )
             )
+        if self.ordered:
+            scoped = (
+                self.ordered.in_scope(self.contracts)
+                and self.session.instruction == self.ordered.instruction
+            )
+            if not scoped:
+                checks.append(
+                    result(
+                        "scope/ordered",
+                        State.UNKNOWN,
+                        "request changed",
+                        "same file list and order",
+                        outputs=(self.ordered.path,),
+                        reason="Confirm current order and permissions before using these records.",
+                    )
+                )
+            tracing = {"ordered/" + self.ordered.path, "file/" + self.ordered.path}
+            tracing.update("literal_source/" + name for name in self.ordered.versions)
+            proved = tracing <= {check.key for check in checks if check.state == State.PASS}
+            self.ordered.reconcile(observed_sources, scoped and proved and complete(checks))
         self.checks = checks
         self.audit_pending = False
         return [c.public() for c in checks if c.state != State.PASS]
@@ -1279,6 +1327,20 @@ class Worker:
                 "No files published. A verified governing revision is required before release. "
                 "No eligible delivery was confirmed."
             ]
+        if self.ordered:
+            if self.ordered.path not in self.io.written:
+                pieces = ["No new ordered file was issued in this session."]
+            elif (
+                self.audit_pending
+                or self.faults
+                or not complete(self.checks)
+                or self.ordered.node in self.ordered.graph.stale
+            ):
+                pieces = ["The ordered file still requires a check against the current source records."]
+            else:
+                pieces = [
+                    "The file was reopened and each line was checked against its named source in the requested order."
+                ]
         if self.notice:
             # A report may be valid while its subject remains unresolved.
             # Derive closure from the task evidence, never an unverified
@@ -1484,6 +1546,9 @@ class Worker:
 
     async def focus_field(self, conversion=None):
         if self.budget.left <= self.budget.reserve or self.io.written:
+            return
+        if not conversion and self.locations and len(self.locations.versions) > 1:
+            self.ordered = ordered_fields(self.contracts, self.locations, self.gateway.clean)
             return
         issue = ""
         try:
@@ -1977,6 +2042,7 @@ class Worker:
             "literal_queries": self.literal_queries,
             "located_records": self.locations.count if self.locations else 0,
             "field_offered": self.field_review_shown,
+            "ordered_inputs": len(self.ordered.records) if self.ordered else 0,
             "conversion_offered": self.field_review_shown and isinstance(self.field, Converted),
             "conversion_bound": isinstance(self.field, Converted),
             "conversion_conflict": bool(self.conversion_hold and self.conversion_hold.issue),
