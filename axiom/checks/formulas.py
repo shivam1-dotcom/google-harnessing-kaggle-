@@ -13,6 +13,7 @@ from time import perf_counter
 
 from ..evidence import bounded_ratio, describe, expression, number, within
 from . import Check, State, compare, result
+from .saved_results import SavedResults
 from .sources import MAX_CELLS, Formula, sheet_rows
 
 ADDRESS = re.compile(r"\$?[A-Z]{1,3}\$?[1-9]\d{0,6}")
@@ -145,6 +146,7 @@ class Sheet:
         self.home = sheet_key(title)
         self.views = {self.home: rows}
         self.available = {}
+        self.attempted = set()
         self.remaining = MAX_CELLS - sum(map(len, rows))
         if workbook is not None:
             for ws in workbook.worksheets:
@@ -153,16 +155,20 @@ class Sheet:
                     raise ValueError("unsupported duplicate sheet names")
                 self.available[name] = ws
         self.values: dict[Cell, CellValue] = {}
-        self.stack: set[Cell] = set()
+        self.stack: list[Cell] = []
+        self.saved = SavedResults(workbook) if workbook is not None else None
+        self.displays: dict[Cell, Fraction] = {}
+        self.issues: dict[Cell, str] = {}
         self.fuel = 2 * MAX_CELLS
 
     def cell(self, at: Cell):
         name, row, col = at
         if name not in self.views:
             # Never read files outside the archive or repeat a failed load.
-            if self.remaining <= 0 or name not in self.available:
+            if self.remaining <= 0 or name not in self.available or name in self.attempted:
                 raise ValueError("unavailable worksheet or dependency budget")
-            rows = sheet_rows(self.available.pop(name))
+            self.attempted.add(name)
+            rows = sheet_rows(self.available[name])
             self.remaining -= sum(map(len, rows))
             if self.remaining < 0:
                 raise ValueError("combined worksheet budget")
@@ -170,6 +176,14 @@ class Sheet:
         return self.views[name][row - 1][col - 1]
 
     def value(self, at: Cell) -> CellValue:
+        amount = self._calculate_cell(at)
+        # Carry a dependency warning to its caller even on a memoized read.
+        # An unrelated formula in the same workbook remains independently testable.
+        if self.stack and at in self.issues:
+            self.issues.setdefault(self.stack[-1], self.issues[at])
+        return amount
+
+    def _calculate_cell(self, at: Cell) -> CellValue:
         self.fuel -= 1
         if self.fuel < 0 or len(self.stack) > 32:
             raise ValueError("dependency budget")
@@ -179,17 +193,27 @@ class Sheet:
             return self.values[at]
         value = self.cell(at)
         if isinstance(value, Formula):
-            self.stack.add(at)
+            self.stack.append(at)
             try:
                 out = self.calculate(value, at[0])
             finally:
-                self.stack.remove(at)
+                self.stack.pop()
         elif type(value) in (float, int, Decimal):
             out = CellValue.literal(value)
         else:
             # A range containing text such as "10" must not be credited with
             # a contribution of ten. Numeric obligations require numeric cells.
             raise Broken("missing, nonnumeric or error cell in required calculation")
+        if self.saved is not None:
+            ws = self.available[at[0]]
+            if ws.sheet_state != "visible":
+                self.issues[at] = "hidden target or supporting worksheet"
+            elif isinstance(value, Formula):
+                display, issue = self.saved.compare(ws, at[1:], out)
+                if issue:
+                    self.issues.setdefault(at, issue)
+                if display is not None:
+                    self.displays[at] = display
         self.values[at] = out
         return out
 
@@ -343,6 +367,16 @@ def check_formulas(
                     f"Exact arithmetic agrees but binary64 gives {estimate}. "
                     "Check numerical stability, units and the required tolerance."
                 )
+            elif agrees and target in sheet.issues:
+                agrees = None
+                meta["reason"] = sheet.issues[target]
+            elif (
+                agrees
+                and target in sheet.displays
+                and not within(sheet.displays[target], expected_value, tolerance)
+            ):
+                agrees = None
+                meta["reason"] = "The saved result falls outside the required tolerance."
             checks.append(
                 compare(
                     key,

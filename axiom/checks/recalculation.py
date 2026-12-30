@@ -6,17 +6,12 @@ from fractions import Fraction
 from hashlib import sha256
 
 from ..evidence import number
-from .formulas import Sheet, sheet_key
+from .formulas import Sheet
 from .sources import Computed, Formula, read_primary, sheet_rows, workbook
 
 
 class RecalculationError(ValueError):
     """A known impediment to reliable interpretation of the saved numbers."""
-
-
-# Stability screen only. Physical constraints are tested again on each
-# interpretation with their original limits, even inside this narrow band.
-RELATIVE = Fraction(1, 10**12)
 
 
 def _verified(raw: bytes, title: str, requested: dict) -> dict[tuple[int, int], Computed]:
@@ -27,50 +22,21 @@ def _verified(raw: bytes, title: str, requested: dict) -> dict[tuple[int, int], 
         if ws.sheet_state != "visible":
             raise RecalculationError("hidden target worksheet")
         engine = Sheet(sheet_rows(ws), ws.title, source)
-        for position, formula in requested.items():
-            address = (engine.home, *position)
+        results = {}
+        for (row, col), formula in requested.items():
+            address = (engine.home, row, col)
             actual = engine.cell(address)
             if not isinstance(actual, Formula) or formula != actual:
                 raise RecalculationError("saved formula moved")
-            engine.value(address)
-        # The same workbook bytes supply a second (cached) view. Its answers
-        # never enter a calculation. A missing cache is normal for a newly
-        # saved workbook. A populated cache must agree at every used formula.
-        used = {}
-        for at, amount in engine.values.items():
-            if isinstance(engine.cell(at), Formula):
-                used.setdefault(at[0], []).append((at, amount))
-    with workbook(raw, data_only=True) as stored:
-        available = {sheet_key(sheet.title): sheet for sheet in stored.worksheets}
-        results = {}
-        for name, group in used.items():
-            ws = available[name]
-            if ws.sheet_state != "visible":
-                raise RecalculationError("a supporting formula is on a hidden worksheet")
-            view = sheet_rows(ws)
-            for (_, r, c), amount in group:
-                exact = amount.exact
-                limit = abs(exact) * RELATIVE
-                if amount.floating is None:
-                    raise RecalculationError("unresolved floating calculation")
-                binary = Fraction(number(amount.floating))
-                if abs(binary - exact) > limit:
-                    raise RecalculationError("worksheet arithmetic is numerically unstable")
-                shown = view[r - 1][c - 1]
-                display = None
-                if shown is not None:
-                    if type(shown) not in (float, int):
-                        raise RecalculationError("error or nonnumeric worksheet cache")
-                    display = Fraction(number(shown))
-                    if abs(display - exact) > limit:
-                        raise RecalculationError("saved formula cache conflicts with recalculation")
-                if name == engine.home and (r, c) in requested:
-                    ref = f"{ws.title}!{get_column_letter(c)}{r}"
-                    results[r, c] = Computed(exact, binary, display, ref)
-        if any(available[k].sheet_state != "visible" for k in engine.views):
-            raise RecalculationError("hidden supporting worksheet")
-        if len(results) != len(requested):
-            raise RecalculationError("incomplete calculation")
+            amount = engine.value(address)
+            if address in engine.issues:
+                raise RecalculationError(engine.issues[address])
+            if amount.floating is None:
+                raise RecalculationError("unresolved floating calculation")
+            ref = f"{ws.title}!{get_column_letter(col)}{row}"
+            results[row, col] = Computed(
+                amount.exact, Fraction(number(amount.floating)), engine.displays.get(address), ref
+            )
         return results
 
 

@@ -185,8 +185,15 @@ async def test_damaged_output_prevents_repair_and_retains_all_saved_edits(mode):
     assert not p.repairs and m.files == before
     if mode in {"missing", "stale", "sheet", "manual"}:
         assert any(c.key.endswith("/cached") and c.state == State.FAIL for c in p.checks)
-    if mode in {"missing", "stale", "sheet", "manual"}:
-        assert all(c.state == State.PASS for c in p.checks if "/formula/" in c.key)
+        # Keep testing the independent arithmetic. A conflicting D2 display
+        # also makes both D2 and its dependent E2 uncertain as saved results.
+        formulas = {c.key.split("!")[-1]: c for c in p.checks if "/formula/" in c.key}
+        assert {k: c.observed for k, c in formulas.items()} == {"D2": "0.1875", "E2": "210937.5"}
+        assert all(c.observed == c.expected for c in formulas.values())
+        if mode == "stale":
+            assert all(c.state == State.UNKNOWN and "cache" in c.reason for c in formulas.values())
+        else:
+            assert all(c.state == State.PASS for c in formulas.values())
 
 
 @pytest.mark.asyncio
