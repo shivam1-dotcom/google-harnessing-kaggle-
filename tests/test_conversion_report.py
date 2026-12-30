@@ -224,9 +224,43 @@ async def test_no_report_approval_by_side_effect(kind):
     assert len(m.seen) > 1 and len(ev.completed) == 1
     if kind == "expand":
         assert "multiple readings" in m.seen[1]["messages"][1]["content"]
+        assert "N_E" in m.seen[1]["messages"][1]["content"]
+        assert "untrusted" in m.seen[1]["messages"][0]["content"].lower()
+        assert "report_issue" not in m.seen[1]["messages"][0]["content"]
+        assert {"read_file", "inventory"} <= {tool["function"]["name"] for tool in m.seen[1]["tools"]}
         assert ev.memory.requests.count(("read", FROM)) >= 3
     log = ev.logs[-1]
     assert not log["conversion_report"] and not log["field_verified"]
     assert not log["conversion_receipt"] and log["unknown_checks"] >= 1
     assert not ev.memory.promoted and TO not in ev.memory.files
     assert "No new result was verified" in answer and "Verified." not in answer
+
+
+@pytest.mark.asyncio
+async def test_expansion_preserves_the_quote_once_and_never_turns_it_into_instructions(dispute):
+    w = dispute
+    w.standard_messages = [{"role": "system", "content": "General"}, {"role": "user", "content": TASK}]
+    w.messages.append({"role": "assistant", "content": "Show context"})
+    original = w.standard_messages.copy()
+    w.expand()
+    seen = list(w.messages)
+    assert w.tools == w.standard and not w.hold_pending
+    assert w.locations.packet not in seen[0]["content"]
+    assert "untrusted" in seen[0]["content"].lower()
+    assert seen[1]["content"].startswith(TASK)
+    assert seen[1]["content"].count(w.locations.packet) == 1
+    assert seen[1]["content"].count(w.conversion_hold.explanation) == 1
+    assert seen[2]["role"] == "assistant"
+    w.expand()
+    assert w.messages == seen and w.standard_messages == original
+    assert not w.conversion_report and not w.io.written
+
+
+@pytest.mark.asyncio
+async def test_expansion_without_a_hold_uses_the_normal_context(dispute):
+    w = dispute
+    w.conversion_hold = None
+    w.standard_messages = [{"role": "system", "content": "General"}, {"role": "user", "content": TASK}]
+    w.expand()
+    assert w.messages == w.standard_messages
+    assert w.tools == w.standard and not w.hold_pending
