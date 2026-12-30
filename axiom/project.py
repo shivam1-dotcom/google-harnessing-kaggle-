@@ -25,6 +25,8 @@ from .evidence import (
     Finding,
     Graph,
     Quantity,
+    Requirement,
+    Source,
     describe,
     evaluate_exact,
     exact_convert,
@@ -125,6 +127,7 @@ class Project:
     evidence: dict[str, list[Reading]] = field(default_factory=dict)
     incomplete: set[str] = field(default_factory=set)
     source_versions: dict[str, str] = field(default_factory=dict)
+    observers: dict[str, set[str]] = field(default_factory=dict)
     audit_complete: bool = False
     repairs: int = 0
     recomputed: list[str] = field(default_factory=list)
@@ -596,6 +599,7 @@ class Project:
         self.incomplete.clear()
         self.evidence.clear()
         reader = self.primary_reader(self.readings)
+        self.observers.clear()
         # The plan's inputs and output paths are fixed during this scan.
         # Costs, coverage and remaining resources still change after each read.
         pending = {}
@@ -619,7 +623,10 @@ class Project:
             key = action.key
             del pending[key]
             start = perf_counter()
+            reader.touched.clear()
             readings, incomplete = await reader.gather(self.readings[key], action.outputs)
+            for name in reader.touched:
+                self.observers.setdefault(name, set()).add(key)
             if incomplete:
                 self.incomplete.add(key)
             observed = []
@@ -643,6 +650,87 @@ class Project:
             self.evidence[key] = observed
             self.schedule.observe(action, perf_counter() - start)
         self.source_versions = {path: sha(data) for path, data in reader.blocks.items()}
+
+    def begin_review(self) -> None:
+        """Keep an interrupted review conservative until every read has returned."""
+        self.graph.unconfirmed = set(self.graph.nodes)
+
+    def reconcile(
+        self, sources: dict[str, str | None], observed: dict[str, str | None], blocked: set[str]
+    ) -> list[Check]:
+        """Reconcile current evidence without rewriting the original transaction."""
+        if not self.audit_complete:
+            self.begin_review()
+            return []
+        review = []
+        affected = self.specs.keys() & blocked
+        uncertain = set()
+        for path, version in self.source_versions.items():
+            current = sources.get(path)
+            if current == version:
+                continue
+            dependencies = self.observers.get(path)
+            paths = set()
+            if dependencies:
+                for key in dependencies:
+                    uncertain.add(key)
+                    uncertain.update(self.graph.descendants(key))
+                    # A cross-check may depend on an observation that never
+                    # supplies a displayed number.
+                    paths.update(self.graph.review_outputs(key))
+                uncertain.update(
+                    key
+                    for key, node in self.graph.nodes.items()
+                    if isinstance(node, Source) and node.path == path
+                )
+            else:
+                # Without provenance, no narrower attribution is justified.
+                uncertain.update(self.graph.nodes)
+                paths.update(self.specs)
+            affected.update(paths)
+            review.append(
+                result(
+                    "evidence/" + path,
+                    State.UNKNOWN if current is None else State.FAIL,
+                    current or "unavailable",
+                    version,
+                    evidence=(path,),
+                    outputs=tuple(sorted(paths)),
+                    reason="source changed or unreadable since review",
+                )
+            )
+        for check in self.checks:
+            if check.hard and check.state != State.PASS:
+                affected.update(check.outputs or self.specs)
+        for path in self.specs:
+            key = stable("file", path)
+            node = self.graph.nodes.get(key)
+            requirement = self.graph.nodes.get(stable("req", path))
+            if not (
+                isinstance(requirement, Requirement)
+                and requirement.status == "PASS"
+                and isinstance(node, Deliverable)
+                and node.path == path
+                and node.read_back == "PASS"
+                and node.version
+                and node.version == self.io.written.get(path) == observed.get(path)
+                and key not in self.graph.stale
+            ):
+                if path not in blocked:
+                    review.append(
+                        result(
+                            "receipt/" + path,
+                            State.UNKNOWN,
+                            "unconfirmed",
+                            "current original publication",
+                            outputs=(path,),
+                        )
+                    )
+                affected.add(path)
+        for path in affected:
+            uncertain.update((stable("file", path), stable("req", path)))
+        self.graph.unconfirmed = uncertain
+        return review
 
     def source_checks(self) -> tuple[list[Check], dict]:
         outcomes = []
@@ -911,7 +999,7 @@ class Project:
             "repairs": self.repairs,
             "changed": self.changed,
             "rollbacks": self.tx.rollbacks,
-            "stale": sorted(self.graph.stale),
+            "stale": self.graph.pending(),
             "failed_initially": [c.public() for c in self.initial if c.state == State.FAIL],
             "unresolved": [c.public() for c in self.checks if c.state != State.PASS],
             "facts": {k: render.display(q) + " " + q.unit for k, q in self.facts.items()},

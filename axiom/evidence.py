@@ -142,6 +142,12 @@ class Graph:
     upstream: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     stale: set[str] = field(default_factory=set)
     checked: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    # Current file observations are reversible. Never erase the separate
+    # invalidations caused by an actual change of inputs or calculations.
+    unconfirmed: set[str] = field(default_factory=set)
+
+    def pending(self) -> list[str]:
+        return sorted(self.stale | self.unconfirmed)
 
     def put(self, node: Record) -> str:
         old = self.nodes.get(node.id)
@@ -226,7 +232,7 @@ class Graph:
         return {
             "nodes": {k: type(v).__name__ for k, v in sorted(self.nodes.items())},
             "edges": sorted(self.links),
-            "stale": sorted(self.stale),
+            "stale": self.pending(),
         }
 
     def compact(self) -> dict:
@@ -234,12 +240,13 @@ class Graph:
         for key, node in sorted(self.nodes.items()):
             match node:
                 case Source():
-                    keep[key] = [node.path, node.locator, node.revision, node.status, node.frame]
+                    status = "unconfirmed" if key in self.unconfirmed else node.status
+                    keep[key] = [node.path, node.locator, node.revision, status, node.frame]
                 case Quantity():
                     keep[key] = [
                         str(node.exact if node.exact is not None else node.value),
                         node.unit,
-                        node.kind,
+                        "unknown" if key in self.unconfirmed else node.kind,
                         node.frame,
                         node.alternatives,
                         node.lineage,
@@ -247,12 +254,14 @@ class Graph:
                 case Calculation():
                     keep[key] = [node.expression, node.inputs, node.assumptions, node.checks]
                 case Requirement():
-                    keep[key] = [node.destination, node.predicate, node.status]
+                    status = "UNKNOWN" if key in self.unconfirmed else node.status
+                    keep[key] = [node.destination, node.predicate, status]
                 case Deliverable():
-                    keep[key] = [node.path, node.version, node.read_back]
+                    status = "UNKNOWN" if key in self.unconfirmed else node.read_back
+                    keep[key] = [node.path, node.version, status]
                 case Finding() if node.state != "closed":
                     keep[key] = [node.requirement, node.observed, node.expected, node.blocked]
-        return {"facts": keep, "stale": sorted(self.stale)}
+        return {"facts": keep, "stale": self.pending()}
 
 
 # Canonical base dimensions length, mass, time, electric current, temperature.

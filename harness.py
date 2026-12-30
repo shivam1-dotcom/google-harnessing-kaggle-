@@ -1113,6 +1113,8 @@ class Worker:
         # A cancelled review cannot leave earlier confirmations active.
         self.audit_pending = True
         reviewed_outputs = {}
+        for project in self.projects:
+            project.begin_review()
         for proof in self.projections.values():
             proof.graph.stale.add(proof.node)
         self.register_hold = ""
@@ -1205,7 +1207,7 @@ class Worker:
                         )
                     )
                 verified = await self.reopen(path, raw, review=True)
-                if path in self.projections and complete(verified):
+                if (path in self.projections or path in linked) and complete(verified):
                     reviewed_outputs[path] = sha(raw)
                 checks.extend(verified)
                 if path in review_paths:
@@ -1249,25 +1251,12 @@ class Worker:
                 )
             # Multiple linked projects may use the same primary file. Inspect
             # its current bytes once and compare with every audited snapshot.
-            for path, expected in p.source_versions.items():
+            for path in p.source_versions:
                 if path not in observed_sources:
                     try:
                         observed_sources[path] = sha(await self.io.read(path, missing=True))
-                    except taskbridge.TaskError:
+                    except (taskbridge.TaskError, OSError, ValueError):
                         observed_sources[path] = None
-                observed = observed_sources[path]
-                if observed != expected:
-                    checks.append(
-                        result(
-                            "evidence/" + path,
-                            State.UNKNOWN if observed is None else State.FAIL,
-                            observed or "unavailable",
-                            expected,
-                            evidence=(path,),
-                            outputs=tuple(p.specs),
-                            reason="source changed or unreadable since review",
-                        )
-                    )
             checks.extend(c for c in p.checks if c.state != State.PASS)
         if self.contracts.apps and not self.apps.actions and self.session.mcp_servers:
             checks.append(
@@ -1337,6 +1326,10 @@ class Worker:
                     self.io.written.get(path),
                 )
             )
+        if self.projects:
+            blocked = {path for c in checks if c.hard and c.state != State.PASS for path in c.outputs}
+            for project in self.projects:
+                checks.extend(project.reconcile(observed_sources, reviewed_outputs, blocked))
         self.checks = checks
         self.audit_pending = False
         return [c.public() for c in checks if c.state != State.PASS]
@@ -1364,6 +1357,25 @@ class Worker:
 
     def closing(self, text: str = ""):
         pieces = [self.gateway.clean(text)[:24000]]
+        if self.projects and (
+            self.audit_pending
+            or self.faults
+            or not complete(self.checks)
+            or any(not p.audit_complete or p.graph.unconfirmed for p in self.projects)
+        ):
+            disputed = sorted(
+                path
+                for p in self.projects
+                for path in p.specs
+                if stable("file", path) in p.graph.unconfirmed
+            )
+            pieces = ["The current review could not confirm all linked results."]
+            if disputed:
+                pieces.append(
+                    "Recheck "
+                    + ", ".join(disputed[:16])
+                    + (" and other affected files." if len(disputed) > 16 else ".")
+                )
         if self.projections and (
             self.audit_pending
             or self.faults
@@ -1455,6 +1467,7 @@ class Worker:
         # Respect constrained answers only after the actual outputs pass.
         if (
             self.checks
+            and not self.audit_pending
             and complete(self.checks)
             and not self.faults
             and not self.method_holds.pending

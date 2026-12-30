@@ -59,6 +59,7 @@ class Reader:
     parsed: dict[tuple, list] = field(default_factory=dict)
     required_paths: frozenset[str] = frozenset()
     page_fields: dict[tuple[str, int], list[str]] = field(default_factory=dict)
+    touched: set[str] = field(default_factory=set)
 
     def plan_pages(self, locations):
         """Share PDF decoding only for locators already declared in this audit."""
@@ -122,6 +123,9 @@ class Reader:
         return found, incomplete
 
     async def block(self, path):
+        # A cached read still contributes evidence, even when the file was
+        # consulted only to exclude a competing issue.
+        self.touched.add(path)
         if path in self.failed:
             raise ValueError("unreadable or oversized evidence")
         if self.budget and self.budget.left < min(1.0, self.budget.seconds * 0.1):
