@@ -10,6 +10,7 @@ from time import perf_counter
 
 from . import Check, State, compare, result
 from . import setbacks as site
+from .drawing import InvalidDrawing, declarations
 from .meshes import survey
 from .model_units import InvalidIFC, check_identities, project_scale
 from .solids import evaluate, selection
@@ -148,17 +149,26 @@ def _dxf(data: bytes):
     import ezdxf.bbox
     from ezdxf import units
 
-    text = data.decode("utf-8-sig")
+    text = data.decode("utf-8-sig").replace("\r\n", "\n")
+    version, printed_unit = declarations(text)
     doc = ezdxf.read(io.StringIO(text))
+    if doc.dxfversion != version:
+        raise InvalidDrawing("native version differs from the printed version")
     msp = doc.modelspace()
     if len(msp) > 30000:
         raise ValueError("excessive model space")
     unit = int(doc.header.get("$INSUNITS", 0))
+    if printed_unit != unit:
+        raise InvalidDrawing("native insertion units differ from the printed code")
     scale = units.conversion_factor(unit, units.M) if unit else None
+    if scale is not None and (scale <= 0 or not math.isfinite(scale)):
+        raise InvalidDrawing("invalid length scale")
     box = ezdxf.bbox.extents(msp, fast=False)
     area = None
     if box.has_data and scale:
         area = [[v * scale for v in xyz] for xyz in (box.extmin, box.extmax)]
+        if any(not math.isfinite(value) for point in area for value in point):
+            raise InvalidDrawing("world extents are not finite")
     outlines = []
     for e in msp:
         if e.dxftype() == "LWPOLYLINE":
@@ -229,6 +239,16 @@ def model_report(
         else:
             data, drawing, text = _dxf(raw)
             solids = {}
+    except InvalidDrawing as exc:
+        return {}, [
+            result(
+                k + "/records",
+                State.FAIL,
+                str(exc),
+                "consistent DXF records and finite geometry",
+                **meta,
+            )
+        ]
     except InvalidIFC as exc:
         return {}, [
             result(k + "/identity", State.FAIL, str(exc), "unambiguous IFC elements and units", **meta)
