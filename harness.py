@@ -23,6 +23,7 @@ from axiom.control import Budget, Exhausted, StopRule
 from axiom.converted import Conflict, ConversionHold, Converted, converted_offer
 from axiom.delivery import FinalReads, PendingFiles, collect
 from axiom.evidence import stable
+from axiom.field_condition import RecordRule
 from axiom.fields import FieldProjection, field_offer
 from axiom.forms import RECEIPT, SAVE_NOTICE, SHOW, positive_inputs, prepare, prepare_notice
 from axiom.io import TaskIO, sha
@@ -231,6 +232,9 @@ class Worker:
             cap,
         )
         self.contracts = Contracts.parse(session.instruction, session.workdir)
+        self.record_rule = None if session.mcp_servers else RecordRule.attach(self.contracts)
+        self.record_version: str | None = None
+        self.record_graph = None
         self.conditional_publication = agreement_required(self.contracts)
         self.coverage = None if session.mcp_servers else Coverage.bind(self.contracts)
         if self.coverage and not positive_inputs(self.contracts):
@@ -327,6 +331,7 @@ class Worker:
         return {
             "contracts": self.contracts.brief(),
             "scratch": self.io.scratch,
+            **({"conditional_record": self.record_graph.compact()} if self.record_graph else {}),
             "saved": sorted(self.io.written),
             "apps": self.apps.summary(),
             **({"action_dependencies": self.apps.graph.trace()} if self.apps.actions else {}),
@@ -496,6 +501,13 @@ class Worker:
         )
         if projection:
             self.projections[projection.path] = projection
+        if self.record_rule and self.record_rule.path in proposed:
+            self.record_version = dependencies[self.record_rule.source]
+            self.record_graph = self.record_rule.trace(
+                self.contracts.outputs[self.record_rule.path],
+                self.record_version,
+                saved[self.record_rule.path],
+            )
         for path in delivered:
             if self.ordered and path == self.ordered.path:
                 self.ordered.saved(saved[path])
@@ -530,6 +542,18 @@ class Worker:
             raise Regression("keep the existing destination unchanged")
         if self.coverage and self.coverage.path in proposed:
             await self.coverage.require(self.io, dependencies)
+        if self.record_rule and self.record_rule.path in proposed:
+            if check_files:
+                raise ValueError("use write_file for the conditional literal field")
+            dependencies = merge_versions(
+                dependencies,
+                await self.record_rule.require(
+                    self.io,
+                    self.session.instruction,
+                    self.record_version,
+                    proposed[self.record_rule.path],
+                ),
+            )
         if self.notice and self.notice.path in proposed:
             if self.notice.citations(proposed[self.notice.path]).state != State.PASS:
                 raise ValueError(
@@ -854,6 +878,8 @@ class Worker:
                 raise ValueError(self.conversion_hold.explanation)
             if self.printed:
                 raise ValueError("use the transactional file tools to verify the requested conversion")
+            if self.record_rule:
+                raise ValueError("use transactional tools for a conditional register delivery")
             if self.conditional_publication or self.notice or self.existing:
                 raise ValueError(
                     "the unchanged-files condition requires verified, transactional file tools"
@@ -1112,6 +1138,8 @@ class Worker:
         checks = []
         # A cancelled review cannot leave earlier confirmations active.
         self.audit_pending = True
+        if self.record_graph:
+            self.record_graph.unconfirmed.update(self.record_graph.nodes)
         reviewed_outputs = {}
         for project in self.projects:
             project.begin_review()
@@ -1151,6 +1179,14 @@ class Worker:
                     else:
                         self.register_hold = f"Preservation could not be confirmed for {path}."
                     continue
+                if self.record_rule and self.record_rule.path == path:
+                    check, withheld = await self.record_rule.review(
+                        self.io, self.session.instruction, self.record_version, raw
+                    )
+                    checks.append(check)
+                    if withheld:
+                        self.register_hold = check.reason
+                        continue
                 if self.coverage and self.coverage.path == path:
                     check, withhold = await self.coverage.review(self.io, raw)
                     checks.append(check)
@@ -1331,6 +1367,12 @@ class Worker:
             for project in self.projects:
                 checks.extend(project.reconcile(observed_sources, reviewed_outputs, blocked))
         self.checks = checks
+        if (
+            self.record_graph
+            and complete(checks)
+            and any(c.key == "register-condition/" + self.record_rule.path for c in checks)
+        ):
+            self.record_graph.unconfirmed.clear()
         self.audit_pending = False
         return [c.public() for c in checks if c.state != State.PASS]
 
@@ -1453,6 +1495,17 @@ class Worker:
                 )
         if self.transfer and self.transfer.disagreement:
             pieces = ["The two application readings disagree. Publication is not justified."]
+        if self.record_rule:
+            if self.register_hold and not self.audit_pending:
+                pieces = []
+            elif (
+                self.audit_pending
+                or self.faults
+                or self.record_version is None
+                or not complete(self.checks)
+                or not any(c.key == "register-condition/" + self.record_rule.path for c in self.checks)
+            ):
+                pieces = ["A verified delivery from the current register could not be confirmed."]
         if self.register_hold:
             pieces.append(self.register_hold)
         if self.conversion_hold:
@@ -2186,6 +2239,7 @@ class Worker:
             ),
             "pinned_continuations": self.pinned_continuations,
             "register_exports": len(self.projections),
+            "conditional_register": bool(self.record_rule),
             "register_withheld": bool(self.register_hold),
             "selection_offered": self.selection_offered,
             "selection_saved": self.selection_saved,
