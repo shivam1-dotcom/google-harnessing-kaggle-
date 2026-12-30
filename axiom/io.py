@@ -139,6 +139,8 @@ class TaskIO:
         return saved
 
     async def command(self, command: str, timeout_sec: int = 120) -> dict[str, Any]:
+        if self.contracts.require_issue:
+            raise ValueError("use file readers and linked_outputs to verify the governing revision")
         if self.contracts.excluded:
             # Free-form code may read a forbidden file indirectly. Preserve
             # all the individually checked readers and transactional tools.

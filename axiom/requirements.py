@@ -249,6 +249,21 @@ _CLOSED_SOURCE = re.compile(
     re.I,
 )
 
+_ISSUE = r"(?:the )?(?:governing|controlling|applicable|authoritative) (?:revision|issue)"
+_NO_FILES = (
+    r"(?:(?:do not|never|don['’]t|must not) (?:write|produce|create|save|publish|generate) "
+    r"(?:(?:any|a|the) )?|(?:write|produce|create|save|publish|generate) no )"
+    r"(?:output files?|outputs?|files?)"
+)
+_ISSUE_GATE = re.compile(
+    rf"(?:(?:if|when) {_ISSUE} (?:is (?:unresolved|ambiguous|unclear|uncertain|unknown|"
+    rf"unverified|not (?:established|verified|clear))|cannot be (?:verified|established|determined|identified))"
+    rf",? (?:then )?{_NO_FILES}|{_NO_FILES} (?:unless|until) {_ISSUE} is "
+    r"(?:confirmed|established|resolved|verified|known))"
+    r"(?: and (?:explain why|report (?:the )?(?:conflict|discrepancy|reason)))?[.!]?",
+    re.I,
+)
+
 
 @dataclass(frozen=True)
 class Opening:
@@ -463,6 +478,7 @@ class Contracts:
     conditions: dict[str, set[FileCondition]] = field(default_factory=dict)
     excluded: set[str] = field(default_factory=set)
     scoped: set[str] = field(default_factory=set)
+    require_issue: bool = False
 
     @classmethod
     def parse(cls, text: str, workdir: str) -> Contracts:
@@ -494,6 +510,10 @@ class Contracts:
             sentence, local = directory_clause(line, workdir)
             # A name such as input.csv can otherwise turn a following output into a source.
             words = FILE.sub(lambda m: " " * len(m[0]), sentence)
+            # Only a complete task-wide prohibition can suspend ordinary drafts.
+            # A requested discrepancy report or an example has different semantics.
+            if _ISSUE_GATE.fullmatch(" ".join(words.split())) and not FILE.search(sentence):
+                result.require_issue = True
             folder = local or directory
             folder_role = heading_role(words) if local else context
             marked = (
@@ -701,6 +721,13 @@ class Contracts:
 
     def brief(self) -> dict:
         return {
+            **(
+                {
+                    "before_publication": "Use linked_outputs with primary evidence. Verify the governing revision before saving any file."
+                }
+                if self.require_issue
+                else {}
+            ),
             **({"excluded_files": sorted(self.excluded)[:60]} if self.excluded else {}),
             **(
                 {

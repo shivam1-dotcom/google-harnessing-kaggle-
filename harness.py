@@ -391,6 +391,13 @@ class Worker:
         return verified
 
     async def save(self, proposed, *, projection: Projection | None = None):
+        if self.contracts.require_issue and any(
+            not path.startswith(self.io.scratch + "/") for path in proposed
+        ):
+            raise ValueError(
+                "Output withheld pending a verified governing revision. "
+                "Use linked_outputs with the calculation and primary source references."
+            )
         self.method_holds.require(proposed)
         before = {}
         unverified = []
@@ -1257,6 +1264,13 @@ class Worker:
 
     def closing(self, text: str = ""):
         pieces = [self.gateway.clean(text)[:24000]]
+        if self.contracts.require_issue and not any(
+            path in self.io.written for path in self.contracts.outputs
+        ):
+            pieces = [
+                "No files published. A verified governing revision is required before release. "
+                "No eligible delivery was confirmed."
+            ]
         if self.notice:
             if any(c.key == "report/primary" and c.state != State.PASS for c in self.checks):
                 pieces.append(
@@ -1391,7 +1405,11 @@ class Worker:
             )
             signal = stable("failed", name, args, body), False
         remaining = round(self.budget.left, 2)
-        cue = " Save a usable first version now." if self.budget.save_due else ""
+        cue = (
+            " Save a usable first version now."
+            if self.budget.save_due and not self.contracts.require_issue
+            else ""
+        )
         message = {
             "role": "tool",
             "tool_call_id": call["id"],

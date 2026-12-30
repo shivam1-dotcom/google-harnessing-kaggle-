@@ -14,7 +14,7 @@ from .checks import Check, State, compare, result
 from .checks.ramps import bind_ramps
 from .checks.reading import Reader, primary_path
 from .checks.relations import PhysicalRelation
-from .checks.sources import Reading, common_frame, issue_ids, verify_source
+from .checks.sources import ACTIVE, Reading, common_frame, issue_ids, verify_source
 from .checks.steady import bind_steady
 from .control import Action, Budget, Scheduler, StopRule
 from .evidence import (
@@ -444,12 +444,90 @@ class Project:
             if versions.setdefault(path, version) != version:
                 raise Regression("evidence changed before citation")
 
+    def apply_corrections(self, cause, decisions) -> set[str]:
+        """Use the same dependency invalidation before or after first publication."""
+        affected = set()
+        for name in cause:
+            choice = decisions[name]
+            original = self.facts[name]
+            if choice.exact is None:
+                raise Regression("missing exact authority")
+            if choice.exact == original.magnitude and original.revisions:
+                affected.update(p for p, spec in self.specs.items() if name in render.citations(spec))
+            else:
+                affected.update(self.graph.outputs(name))
+            q = replace(
+                original.with_exact(choice.exact),
+                revisions=issue_ids(self.evidence[name], choice.proven) if original.revisions else (),
+                kind="observed",
+                lineage=choice.proven,
+                alternatives=tuple(
+                    str(r.value) + " " + r.unit
+                    for r in self.evidence[name]
+                    if r.source.id not in choice.proven
+                ),
+            )
+            self.facts[name] = q
+            self.graph.put(q)
+        for key in self.calcs:
+            if "calc/" + key in self.graph.stale or self.policy == "C":
+                self.graph.confirm("calc/" + key)
+                self.calculate(key)
+                self.graph.confirm(key)
+                self.recomputed.append(key)
+        if any(c.state != State.PASS for c in self.physical(probe=True)):
+            raise Regression("method is unreliable at the corrected operating point")
+        return affected
+
+    async def verify_issue(self):
+        """Honor an explicit no-draft condition on the first real destination."""
+        await self.scan()
+        _, decisions = self.source_checks()
+        if self.coordinate_checks()[1]:
+            raise ValueError("output withheld because coordinate frames are unresolved")
+        linked = set()
+        issued = False
+        changes = []
+        for key, decision in decisions.items():
+            if not self.graph.review_outputs(key):
+                continue
+            if decision.state != State.PASS or decision.exact is None:
+                raise ValueError(f"output withheld for {key}. {decision.reason}")
+            rows = self.evidence[key]
+            linked.update(r.source.path for r in rows)
+            # An extra unversioned constant can support the calculation.
+            # It cannot establish issue authority for a document or be
+            # appended as an unrelated token of approval.
+            if any(r.source.revision or r.source.status or r.source.supersedes for r in rows):
+                current = [r.source for r in rows if r.source.id in decision.proven]
+                if (
+                    not current
+                    or len({s.revision for s in current}) != 1
+                    or any(not s.revision or s.status not in ACTIVE for s in current)
+                ):
+                    raise ValueError(f"output withheld for {key}. Governing revision is unresolved")
+                issued |= bool(self.graph.outputs(key))
+            if decision.exact != self.facts[key].magnitude:
+                changes.append(key)
+        if not issued or not self.io.contracts.sources <= linked:
+            raise ValueError(
+                "output withheld. Link the governing revision and each named primary source to the work"
+            )
+        if changes:
+            self.apply_corrections(changes, decisions)
+        checks, _ = self.source_checks()
+        if not complete(checks) or self.coordinate_checks()[1]:
+            raise ValueError("output withheld. The reviewed quantities could not all be confirmed")
+        return self.source_versions
+
     async def first_save(self, guard=None, *, dependencies=None) -> None:
         versions = dict(dependencies or {})
         before = await self.io.read_set(self.specs, missing=True)
         for path, old in before.items():
             if old is not None or path in self.io.written:
                 raise Regression("initial output already exists. Preserve original")
+        if self.io.contracts.require_issue:
+            versions = merge_versions(versions, await self.verify_issue())
         await self.bind_citations(versions)
         proposed = {}
         for p, spec in self.specs.items():
@@ -742,41 +820,7 @@ class Project:
             return
         snapshot = copy.deepcopy((self.graph, self.facts))
         try:
-            affected = set()
-            for name in cause:
-                choice = decisions[name]
-                original = self.facts[name]
-                if choice.exact is None:
-                    raise Regression("missing exact authority")
-                if choice.exact == original.magnitude and original.revisions:
-                    affected.update(
-                        p for p, spec in self.specs.items() if name in render.citations(spec)
-                    )
-                else:
-                    affected.update(self.graph.outputs(name))
-                q = replace(
-                    original.with_exact(choice.exact),
-                    revisions=issue_ids(self.evidence[name], choice.proven)
-                    if original.revisions
-                    else (),
-                    kind="observed",
-                    lineage=choice.proven,
-                    alternatives=tuple(
-                        str(r.value) + " " + r.unit
-                        for r in self.evidence[name]
-                        if r.source.id not in choice.proven
-                    ),
-                )
-                self.facts[name] = q
-                self.graph.put(q)
-            for key in self.calcs:
-                if "calc/" + key in self.graph.stale or self.policy == "C":
-                    self.graph.confirm("calc/" + key)
-                    self.calculate(key)
-                    self.graph.confirm(key)
-                    self.recomputed.append(key)
-            if any(c.state != State.PASS for c in self.physical(probe=True)):
-                raise Regression("method is unreliable at the corrected operating point")
+            affected = self.apply_corrections(cause, decisions)
             new = dict(self.saved)
             for path, spec in self.specs.items():
                 if path in affected or self.policy == "C":
