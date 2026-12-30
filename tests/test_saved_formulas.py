@@ -111,6 +111,7 @@ BASE = b"Net: 2.25 kg/s\nFrame: Grid\n"
         "cached",
         "stale-precursor",
         "unstable",
+        "wrong-maximum",
         "unsupported",
         "text",
         "error",
@@ -134,7 +135,8 @@ async def test_simultaneous_numerical_and_physical_review(kind):
         "cached": lambda: sample("=E2+F2", displays={(1, "G2"): 2.25}),
         "stale-precursor": lambda: sample(other, displays={(2, "A3"): 2.21}),
         "unstable": lambda: sample("=(1E20+E2-F2)-1E20"),
-        "unsupported": lambda: sample("=MAX(E2:F2)"),
+        "wrong-maximum": lambda: sample("=MAX(E2:F2)"),
+        "unsupported": lambda: sample("=MEDIAN(E2:F2)"),
         "text": lambda: sample("='Balance'!A2"),
         "error": lambda: sample("=1/0"),
         "bad-display": lambda: sample(displays={(1, "G2"): 77}),
@@ -143,7 +145,7 @@ async def test_simultaneous_numerical_and_physical_review(kind):
         State.PASS
         if kind in {"live", "internal", "sum", "stored"}
         else State.FAIL
-        if kind == "wrong"
+        if kind in {"wrong", "wrong-maximum"}
         else State.UNKNOWN
     )
     values = invariant(raw, OUT, **table())

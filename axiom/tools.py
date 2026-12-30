@@ -233,9 +233,10 @@ TOOLS = [
     ),
     tool(
         "verify_file",
-        "Reopen a saved file, check its format, mandatory strings, columns, unique IDs and critical SUM formulas. "
+        "Reopen a saved file, check format, mandatory strings, columns, unique IDs and critical formulas. "
         "formulas maps cell on sheet to {range, value} for a SUM, or {expression, value} for exact "
-        "internal A1 arithmetic using =, +, -, *, /, parentheses, SUM(first:last), and Tab!A1. "
+        "internal A1 arithmetic using +, -, *, /, parentheses or Tab!A1. Support one numeric "
+        "range in SUM, MIN, MAX, AVERAGE or two same-shape ranges in SUMPRODUCT. "
         "Optional absolute tolerance. "
         "Supply independently expected numeric values. For ZIP, required gives "
         "exact member names, members maps each path to its own file checks. Use exact_members for an exact set.",

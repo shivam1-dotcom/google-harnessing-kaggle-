@@ -193,21 +193,65 @@ class Sheet:
         self.values[at] = out
         return out
 
-    def total(self, ref: Reference, current: str) -> CellValue:
+    @staticmethod
+    def rectangle(ref: Reference, current: str) -> tuple[str, int, int, int, int]:
         title, lo, hi = ref
         if hi is None:
             raise ValueError("expected a rectangular range")
         a, b = lo
-        c, d = hi
-        if c < a or d < b or (c - a + 1) * (d - b + 1) > MAX_CELLS:
+        height, width = hi[0] - a + 1, hi[1] - b + 1
+        if min(height, width) < 1 or height * width > MAX_CELLS:
             raise ValueError("unsupported range")
+        return title or current, a, b, height, width
+
+    def aggregate(
+        self, op: str, left: Reference, current: str, right: Reference | None = None
+    ) -> CellValue:
+        """Inspect the complete numeric rectangle, including non-extreme entries.
+
+        Require identical row and column counts for paired products. Never
+        flatten mismatched shapes or silently skip a blank, error or text
+        cell. Dependencies consume the same fuel as ordinary scalar cells.
+        """
+        name, row, col, height, width = self.rectangle(left, current)
+        if op not in {"SUM", "MIN", "MAX", "AVERAGE", "SUMPRODUCT"}:
+            raise ValueError("unsupported worksheet reduction")
+        if (op == "SUMPRODUCT") != (right is not None):
+            raise ValueError("expected two ranges for SUMPRODUCT only")
+        if right is not None:
+            other, top, start, h, w = self.rectangle(right, current)
+            if (height, width) != (h, w):
+                raise ValueError("paired ranges must have the same shape")
+        count = height * width
+        if count * (2 if right is not None else 1) > self.fuel:
+            raise ValueError("dependency budget")
+        extreme = {"MIN": min, "MAX": max}.get(op)
         exact = Fraction()
         approx = 0.0
-        for r in range(a, c + 1):
-            for col in range(b, d + 1):
-                value = self.value((title or current, r, col))
-                exact = bounded_ratio(exact + value.exact, partial_sum=True)
-                approx = None if approx is None or value.floating is None else approx + value.floating
+        for r in range(height):
+            for c in range(width):
+                x = self.value((name, row + r, col + c))
+                value, rounded = x.exact, x.floating
+                if right is not None:
+                    y = self.value((other, top + r, start + c))
+                    value = bounded_ratio(value * y.exact)
+                    rounded = None if rounded is None or y.floating is None else rounded * y.floating
+                if rounded is not None and not math.isfinite(rounded):
+                    rounded = None
+                if extreme:
+                    # Compare the two interpretations independently. An unknown
+                    # floating operand cannot be discarded as non-governing.
+                    exact = extreme(exact, value) if r or c else value
+                    if approx is None or rounded is None:
+                        approx = None
+                    else:
+                        approx = extreme(approx, rounded) if r or c else rounded
+                else:
+                    exact = bounded_ratio(exact + value, partial_sum=True)
+                    approx = None if approx is None or rounded is None else approx + rounded
+        if op == "AVERAGE":
+            exact /= count
+            approx = None if approx is None else approx / count
         return CellValue(bounded_ratio(exact), approx)
 
     def calculate(self, text: str, current: str) -> CellValue:
@@ -231,13 +275,24 @@ class Sheet:
             elif kind == "OPERAND" and sub == "ERROR":
                 raise Broken("worksheet contains an error reference")
             elif (
-                (kind, sub, value) == ("FUNC", "OPEN", "SUM(")
+                (kind, sub) == ("FUNC", "OPEN")
+                and value in {"SUM(", "MIN(", "MAX(", "AVERAGE("}
                 and i + 1 < len(parts)
                 and parts[i][:2] == ("OPERAND", "RANGE")
                 and parts[i + 1] == ("FUNC", "CLOSE", ")")
             ):
-                amount = self.total(parts[i][2], current)
+                amount = self.aggregate(value[:-1], parts[i][2], current)
                 i += 2
+            elif (
+                (kind, sub, value) == ("FUNC", "OPEN", "SUMPRODUCT(")
+                and i + 3 < len(parts)
+                and parts[i][:2] == ("OPERAND", "RANGE")
+                and parts[i + 1] == ("SEP", "ARG", ",")
+                and parts[i + 2][:2] == ("OPERAND", "RANGE")
+                and parts[i + 3] == ("FUNC", "CLOSE", ")")
+            ):
+                amount = self.aggregate("SUMPRODUCT", parts[i][2], current, parts[i + 2][2])
+                i += 4
             else:
                 raise ValueError("unsupported function or operand")
             symbol = f"v{len(atoms)}"
