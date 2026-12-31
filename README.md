@@ -6,7 +6,7 @@ A single-worker harness for [Physical-Engineering’s Last Exam](https://github.
 
 **Try the [worked integration test](tests/test_integrated_delivery.py).** One revised measurement changes a schedule, workbook, report, drawing, model and memo before an application edit. The [verification guide](VERIFICATION.md) covers reproduction, policy comparisons and remaining failure cases.
 
-**Current checks.** The [combined Windows and Linux run](VERIFICATION.md#check-the-merged-worker) uses the same test identities on both systems. See the [offline operator guide](OPERATOR.md) before reviewing any private result. No PLE task has been attempted here.
+**Current checks.** The [combined Windows and Linux run](VERIFICATION.md#check-the-merged-worker) uses the same test identities on both systems. See the [offline operator guide](OPERATOR.md) before reviewing any private result. The [small-model diagnostic](VERIFICATION.md#local-service-checks-and-output-quality) also explains the high rate of missing files on new requests. No PLE task has been attempted here.
 
 ## Start offline
 

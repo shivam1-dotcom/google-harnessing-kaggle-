@@ -29,6 +29,16 @@ python -m pytest -q tests/test_dispatch_permission.py tests/test_permission_cont
 python -m pytest -q tests/test_operator_exports.py tests/test_operator_outcomes.py
 ```
 
+### Local service checks and output quality
+
+The integrated source above passed file, model, listener, smoke and MCP checks using each of the two private Qwen3 Q8_0 configurations. The 1.7B configuration passed cancellation. The 0.6B response finished before interruption, so the cancellation stage was skipped. Both had a warning for missing official artifacts. These local runs used configuration-only children, a preloaded offline builder, the stock serving base and the kit's check functions. The unmodified end-to-end release command and intended sponsored route remain unverified.
+
+On a separate set of 24 new artificial requests with the earlier [engineering worker](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/9d805671f456b790fac121b26a9b77b0827f202b), both that worker and the original development baseline delivered zero correct packages with 1.7B. With 0.6B the baseline delivered one and the earlier engineering worker none. All 96 assignments were measured. A temporary disk reserve check paused the operator between model sizes. The second size ran only after checking the first block and the original schedule. No assignment was repeated.
+
+The 1.7B engineering worker stalled on 22 of 24 requests and missed 20 of 28 requested files. It recorded no source audit in those 24 trials. An installed service can still fail to deliver the requested work. The newer merged source has distinct installation and scripted tests. No corresponding improvement in unassisted model output has been established.
+
+On another 12 previously exercised synthetic projects, four balanced rounds on the original development baseline gave 31 and 32 correct packages in 48 assignments for B and C respectively at 1.7B. At 0.6B each produced 16. C consumed 56.5% and 38.6% fewer observed tokens than B at those respective sizes, with usage available for every B/C pair. Repeated projects share inputs and one model family. The result concerns this particular set of requests.
+
 ### When a later reading should change a file
 
 A new setting-out survey can move two stations by the same amount. The coordinate table must change. The length between stations and the area computed from it should stay the same. An old record still present at an explicitly cited JSON index is a poor reason to undo a correct calculation. An approved successor needs a matching station and a printed revision link. An unresolved station blocks a coupled change while an unrelated reserve quantity can still be fixed.
