@@ -25,6 +25,7 @@ from .evidence import describe, exact_convert, exact_unit, expression
 from .forms import COLUMN, ENTITY, catalogued, extension, index, positive_inputs
 from .io import sha
 from .project import Project, complete
+from .reductions import Reduction, destination_line, expand, requested_unit
 from .render import display
 from .repair import Regression, merge_versions
 from .requirements import Contracts, destination
@@ -56,7 +57,7 @@ _IDENTITIES = ENTITY | {"circuit", "station", "equipment"}
 _METHOD = re.compile(
     rf"(?:for (?P<key>{NAME}) "
     r"(?P<entity>[A-Za-z0-9][A-Za-z0-9_/-]{0,49}), )?"
-    rf"(?:(?:convert|express) (?P<field>{NAME}) (?:to|in) (?P<unit>{UNIT})"
+    rf"(?:(?:convert|express) (?P<field>{NAME}) (?:to|in) (?P<unit>{UNIT}(?: [a-z]+)?)"
     rf"|(?:calculate|compute|evaluate|find) (?P<target>{NAME})"
     r"(?:\s*=\s*(?P<formula>[A-Za-z0-9_ +*/().-]{1,200})| by (?P<named>.{1,200}))"
     r"|(?P<direct>.{1,200}))",
@@ -74,6 +75,7 @@ class Request:
     places: int | None
     selector: tuple[str, str] | None
     network: Network | None = None
+    reduction: Reduction | None = None
 
 
 def request(c: Contracts) -> Request | None:
@@ -88,12 +90,12 @@ def request(c: Contracts) -> Request | None:
     ):
         return None
     text = " ".join(c.instruction.split()).removesuffix(".")
-    parts = re.split(r"(?:\.\s+|;\s*)", text)
+    parts = expand(re.split(r"(?:\.\s+|;\s*)", text))
     if len(parts) != 3:
         return None
-    start, method, out = (
-        rx.fullmatch(s) for rx, s in zip((_SOURCE, _METHOD, SCALAR), parts, strict=True)
-    )
+    start = _SOURCE.fullmatch(parts[0])
+    method = _METHOD.fullmatch(parts[1])
+    out = destination_line(parts[2])
     if not start or not method or not out:
         return None
     if method["key"] and method["key"].lower() not in _IDENTITIES:
@@ -108,11 +110,15 @@ def request(c: Contracts) -> Request | None:
         or extension(path) not in {".txt", ".md"}
     ):
         return None
-    units = {u for u in (method["unit"], out["unit"]) if u}
-    if len(units) != 1:
+    unit = requested_unit(method["unit"], out)
+    if not unit:
         return None
     target = method["target"] or method["field"] or "result"
     formula = method["formula"] or method["field"]
+    reduction = Reduction.parse(method["direct"])
+    if reduction:
+        formula = reduction.formula
+        target = reduction.kind
     if not formula:
         formula = verbal_formula(method["named"] or method["direct"], named=bool(method["named"]))
         if formula is None:
@@ -123,8 +129,9 @@ def request(c: Contracts) -> Request | None:
             return None
     elif style or label not in LITERAL:
         return None
-    unit = units.pop()
     exact_unit(unit)
+    if reduction and not reduction.accepts(unit):
+        return None
     return Request(
         path,
         target,
@@ -133,6 +140,7 @@ def request(c: Contracts) -> Request | None:
         "unit" in (style or label).lower(),
         int(out["places"]) if out["places"] else None,
         (method["key"].lower(), method["entity"]) if method["key"] else None,
+        reduction=reduction,
     )
 
 
@@ -359,6 +367,8 @@ class Offer:
             target = display_value(exact, spec.places)
             if spec.network:
                 agrees = agrees and spec.network.matches(target)
+            if spec.reduction:
+                agrees = agrees and spec.reduction.confirms(self.fields, spec.unit, exact)
         except (ArithmeticError, KeyError, ValueError, TypeError):
             return result(
                 "requested_quantity/" + spec.path,
@@ -458,6 +468,8 @@ class Offer:
         line = f"Verified {self.spec.target} = {value} {self.spec.unit} using {self.spec.formula}."
         if self.spec.network:
             line += " Checked by pairwise reduction for " + self.spec.network.description() + "."
+        if self.spec.reduction:
+            line += " Checked the balance against the named measurements."
         return line
 
 

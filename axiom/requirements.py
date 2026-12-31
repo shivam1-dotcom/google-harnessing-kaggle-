@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 from .evidence import Requirement, stable, unit
+from .reductions import reduction_role
 from .scalar_syntax import report_role
 
 ACTION = re.compile(
@@ -937,7 +938,7 @@ class Contracts:
                 if not role:
                     # Store and report can both be nouns. Require a complete
                     # directive and never upgrade an existing input to a target.
-                    direct = report_role(line, name)
+                    direct = report_role(line, name) or reduction_role(line, name)
                     if marked and not direct:
                         direct = scalar_destination(
                             marked[:start], marked[FILE.match(line, start).end() :]
