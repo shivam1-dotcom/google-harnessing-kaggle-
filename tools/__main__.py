@@ -75,6 +75,10 @@ def arguments():
             p.add_argument("--entry", type=Path, default=audit.ROOT)
             p.add_argument("--split", type=Path, default=WORK / "pilots.json")
             p.add_argument("--selection", choices=["first", "pilot", "frozen"], default="first")
+            p.add_argument(
+                "--expect-dataset-revision",
+                help="Check the full dataset commit in results.json. The kit still selects the revision.",
+            )
             p.add_argument("--url")
             p.add_argument("--env-file", type=Path)
             p.add_argument("--arm", choices=["A", "A-custom", *list("BCDE")])

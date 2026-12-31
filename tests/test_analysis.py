@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools import analysis, audit, pilot, records, report
+from tools import analysis, audit, dataset, pilot, records, report
 
 POP = {
     f"fake-{i}": dict(domain=f"domain-{i % 4}", grading="checks", deliverables=["out.csv"])
@@ -20,6 +20,8 @@ def item(index, score, run="alpha", repeat=1, **extra):
     row = dict.fromkeys(report.SINGLE_FIELDS, "test")
     row.update(
         kind="official",
+        dataset_repo=dataset.REPO,
+        dataset_revision="a" * 40,
         arm=run,
         run_id=run,
         task_id=f"fake-{index}",
