@@ -17,7 +17,7 @@ from . import Check, State, compare, feeder, result
 from .accumulation import SIGNALS, segment
 from .recalculation import RecalculationError, recalculate
 from .sheet_view import StoredNumber
-from .sources import Computed, Formula, measurement_rows, rows_from, table_records, workbook
+from .sources import Computed, Formula, identifier, measurement_rows, rows_from, table_records, workbook
 from .statics import reduce_loads
 
 METHODS = {
@@ -210,16 +210,7 @@ def invariant(
                 **base,
             )
         )
-        if method in {"rectangular_clearance", "two_support_actions"} and (
-            not frame or not frame_column
-        ):
-            return unknown("assert a common project frame")
-        if frame and (
-            not frame_column
-            or frame_column in {*columns.values(), id_column}
-            or any(r.get(frame_column) != frame for r in records)
-        ):
-            return unknown("mixed or unidentified frames")
+        spatial = method in {"rectangular_clearance", "two_support_actions", "vertical_equilibrium"}
         if method == "linear_accumulation":
             if len(records) < 2:
                 return unknown("need two or more samples")
@@ -227,11 +218,24 @@ def invariant(
             axes = tuple(unit(label(records[0], columns[k]))[2] for k in keys)
             if axes not in SIGNALS:
                 return unknown("unsupported coordinate, rate and total dimensions")
-            if axes[0] != "s" and (
-                not frame or not frame_column or frame_column in {*columns.values(), id_column}
-            ):
-                return unknown("specify a common spatial reference frame")
+            spatial = axes[0] != "s"
             required = dict(zip(keys, axes, strict=True))
+        if spatial or frame != "" or frame_column != "":
+            # A moment can balance numerically across unrelated origins. Require
+            # a real project reference, independent of row IDs, values and units.
+            try:
+                if not isinstance(frame, str) or identifier(frame) != frame:
+                    raise ValueError
+            except ValueError:
+                return unknown("specify an established common project frame")
+            reserved = {id_column, *columns.values(), *(columns[k] + "_unit" for k in required)}
+            if (
+                not isinstance(frame_column, str)
+                or not frame_column.strip()
+                or frame_column in reserved
+                or any(r.get(frame_column) != frame for r in records)
+            ):
+                return unknown("missing, reused or inconsistent project frame column")
         # Derive exact ratios from the supplied decimal lexemes. Neither measuring
         # a small difference nor comparing a hard limit may round a reading.
         # Only repeated unit metadata can be reused. Include the row's own
