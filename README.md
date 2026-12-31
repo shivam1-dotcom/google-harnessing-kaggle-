@@ -4,6 +4,8 @@ A single-worker harness for [Physical-Engineering’s Last Exam](https://github.
 
 **Development source.** The default policy has been exercised on artificial projects. The model in [submission.yaml](submission.yaml) is a proposed deployment. A passing local test establishes software behavior only. No official run, usable task export, professional sign-off, prize eligibility or sponsored-model test is implied.
 
+Read the [verification guide](VERIFICATION.md) to reproduce a scripted repair, compare four policies and review known failure cases.
+
 ## Start offline
 
 Use Git, uv and CPython 3.12 on a CPU. Keep the entry, the **unmodified** [kit at `40357c9`](https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3) and a private output directory as siblings named `axiomforge-x`, `ple` and `work`. The pure test suite needs no dataset, model, secrets or kit checkout. Several diagnostics require the pinned kit to read the actual configuration parser, protocol and public roster. Keep gated inputs out of CI.
