@@ -19,6 +19,16 @@ The example uses scripted proposals and temporary storage. The original run and 
 
 ## Check history
 
+### When format approval changes
+
+A later instruction can withdraw an earlier permission. At [116d132](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/116d13273d96bb38329ebabcaa8837768e51d1a6) the application preview can accept a change between LF and CRLF in a newly generated table if it recognizes permission in the task. An independent follow-up tested 15 wordings on each of CSV and TSV. The permission check gave 20 incorrect approvals and no incorrect refusals in those 30 targeted probes. These observations cover the decision function only. They do not show that an external application was changed.
+
+For example, the first sentence below permits both forms. The second cancels that permission.
+
+> CSV outputs may use LF or CRLF line endings. This permission is withdrawn.
+
+Keep the original file digest binding when approval is uncertain. Treat a change to a quoted field, record content or a previously bound version as a separate conflict. A superseded **drawing** alone says nothing about record separators. Keep both withdrawals and unrelated drawing revisions in the regression tests. When a write response is lost, observe the saved application state before considering a new edit.
+
 ### Mixed engineering files and application edits
 
 [690c5f8](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/690c5f80438a6da2cdd71236fac4b40a513cd7fa) passed 5,694 tests on a fresh Windows checkout. This includes all 4,343 baseline identities and 22 combined checks. Earlier checks recur in later suites. Do not add their totals. A disconnected verifier caused the two expected failures and absent exports blocked the release check.
