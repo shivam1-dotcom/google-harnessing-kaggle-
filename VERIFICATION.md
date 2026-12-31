@@ -33,7 +33,7 @@ python -m pytest -q tests/test_dispatch_permission.py tests/test_permission_cont
 
 ### Earlier paired delivery
 
-The [Windows-tested build](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/9d805671f456b790fac121b26a9b77b0827f202b) has the same files as [the end of the five-commit series](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/116d13273d96bb38329ebabcaa8837768e51d1a6). The two histories support different installation paths. They describe the same test population. Its clean Windows checkout passed 24 acceptance steps. The 6,504 tests included all 5,694 earlier test identities. The two negative controls failed on their expected assertions. The later approval correction above has separate evidence.
+The [Windows and Linux build](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/9d805671f456b790fac121b26a9b77b0827f202b) has the same files as [the end of the five-commit series](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/116d13273d96bb38329ebabcaa8837768e51d1a6). The two histories support different installation paths. They describe the same test population. Its clean Windows checkout completed 24 acceptance steps. An unprivileged Linux guest with no network interface ran the same 6,504 tests, including all 5,694 earlier test identities. The two negative controls failed on their expected assertions on both platforms. The Linux job took 1,420.297 seconds including setup. The later approval correction above has separate evidence.
 
 The earlier and revised workers saw identical additional tests. Operator changes were held constant. All four runtime changes were evaluated together, so this comparison cannot isolate the effect of one change.
 
@@ -48,6 +48,14 @@ The earlier and revised workers saw identical additional tests. Operator changes
 The 60 scripted cases through the serving interface improved from 28 to 60 passes and are included in the table. These tests cover both valid changes and refusals. They do not estimate model accuracy. The separate permission issue below shows a failure outside the original comparison.
 
 At 52 kN, a displacement of 1 mm leaves a 52 N·m moment. A distant unloaded station inflated the previous tolerance. The delivery checks loaded positions and requires a confirmed common coordinate reference. It cannot prove that two identical grid labels denote the same physical datum or account for unmodelled couples.
+
+### Portable example and local models
+
+The same installer restored the 273-file build at [9d80567](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/9d805671f456b790fac121b26a9b77b0827f202b) on Windows and Linux. Each run checked the reopened drawings, workbook, report, schedule, memo and simulated edit. Both refused to replace an existing installation. The first Windows attempt stopped when the drawing library could not find a home directory. Giving the isolated example its own temporary profile fixed that problem without changing the worker.
+
+The Qwen3 1.7B and 0.6B profiles each passed the six local checks for files, model access, startup, smoke, MCP and cancellation. Neither skipped a check. The builder took 190.29 seconds for 1.7B and 160.05 seconds for 0.6B. These timings cover one build per profile and cannot establish a model speed difference.
+
+Each profile changed only the development configuration. Both used the proposed install and serve commands, a preloaded offline builder, the ordinary serving base and the pinned kit’s Python checks. Both warned that official exports were absent. These tests exercised the two local Q8_0 models from one family. For this revision the stock CLI release path, proposed sponsored model and real PLE exports remain unverified.
 
 ### When format approval changes
 
