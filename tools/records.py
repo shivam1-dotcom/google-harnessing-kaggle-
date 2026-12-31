@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from pathlib import Path
 
 from axiom.control import Usage, count
@@ -13,6 +14,20 @@ from . import dataset
 from .analysis import FAILURES, average
 from .audit import KIT_SHA, digest, load_kit, private_path, roster, unique_fields
 from .provenance import verified_exports, verify_design
+
+# Machine-readable outcomes in the pinned eval/run.py. A failed checks
+# verifier is different from a completed verifier returning zero.
+EVALUATOR_FAILURES = {
+    "evaluator",
+    "image",
+    "no trial",
+    "task error",
+    "harbor failed",
+    "grader failed",
+    "checks failed",
+    "no reward",
+}
+WITHOUT_TRIAL_PATH = {"not run", "image", "harbor failed"}
 
 
 def _metadata(path: Path):
@@ -37,6 +52,8 @@ def finite(value):
 
 def selected(document, population):
     """Use the chosen attempt, never pick the best reward from raw Harbor logs."""
+    if "artifacts" in document:
+        raise ValueError("artifact regrading is not a generation trial")
     rows = document["tasks"]
     if not rows:
         raise ValueError("missing result rows")
@@ -47,7 +64,9 @@ def selected(document, population):
         if key in ids or key not in population:
             raise ValueError("duplicate or unknown result")
         ids.add(key)
-        if type(row["measured"]) is not bool or not isinstance(row["kind"], str):
+        if type(row["measured"]) is not bool or not all(
+            isinstance(row.get(k), str) for k in ("kind", "status", "trial", "graded_by")
+        ):
             raise ValueError("invalid measurement flags")
         if row.get("artifact") or row.get("claimed") is not None:
             raise ValueError("artifact regrading is not a generation trial")
@@ -58,6 +77,13 @@ def selected(document, population):
             if row["kind"] not in {"ok", "harness"} or not row["trial"]:
                 raise ValueError("missing selected measurement")
         else:
+            kind = row["kind"]
+            if kind not in EVALUATOR_FAILURES | {"not run", "not started"} or row["graded_by"]:
+                raise ValueError("invalid unmeasured outcome")
+            # "no trial" can also mean a selected trial had unreadable result.json.
+            expects_trial = kind not in WITHOUT_TRIAL_PATH
+            if kind != "no trial" and bool(row["trial"]) != expects_trial:
+                raise ValueError("trial path conflicts with runner outcome")
             missing.append(key)
             if row["score"] != 0 or row["reward"] is not None:
                 raise ValueError("expected a zero placeholder only when unmeasured")
@@ -86,12 +112,15 @@ def failure(row):
     kind = row["kind"]
     if kind == "not run":
         return "unrun"
-    if kind in {"evaluator", "image", "no trial", "task error", "harbor failed", "grader failed"}:
+    if kind in EVALUATOR_FAILURES:
         return "infrastructure or judge"
-    if kind == "harness" and (
-        "timeout" in row["status"].lower() or "timed out" in row["status"].lower()
-    ):
-        return "timeout"
+    # On automatic regrading kind describes the replay. The original harness
+    # ending is retained at the start of status by regrade_by_replay().
+    ending = row["status"].partition(";")[0].lower()
+    if kind == "harness" or (row["graded_by"] and ending.startswith("harness:")):
+        if "timeout" in ending or "timed out" in ending:
+            return "timeout"
+        return "unclear cause"
     if row["measured"] and row["score"] == 1 and kind == "ok":
         return "no observed defect"
     return "unclear cause"
@@ -142,6 +171,22 @@ def telemetry(run: Path, trial: str):
     return result
 
 
+def _check_trial(row):
+    """Tie an automatic verifier replay to its original task and attempt."""
+    if not row["trial"]:
+        return
+    # Harbor 0.20.0 truncates the task name before adding its random suffix.
+    task = re.escape(row["id"][:32].rstrip("_-"))
+    suffix = rf"jobs/dev/{task}__[A-Za-z0-9]{{4,}}"
+    match = re.fullmatch(rf"(attempt[1-9][0-9]*)/{suffix}", row["trial"])
+    if not match:
+        raise ValueError("selected trial does not match the task or run layout")
+    # A later --regrade uses a timestamp instead of attemptN. It can override
+    # task folders or fall back to latest and still preserve the old revision.
+    if row["graded_by"] and not re.fullmatch(rf"{match[1]}-regrade[1-3]/{suffix}", row["graded_by"]):
+        raise ValueError("manual or mismatched regrade needs separate dataset verification")
+
+
 def _check_export_rows(results, claims, run_id):
     """The runner checkpoints results.json and export.json separately."""
     pending = {row["id"]: row for row in results}
@@ -152,13 +197,16 @@ def _check_export_rows(results, claims, run_id):
         if (
             row is None
             or claim.get("run") != run_id
-            or claim.get("trial") != (row["trial"] or None)
+            or "trial" not in claim
+            or "reward" not in claim
+            or claim["trial"] != (row["trial"] or None)
             or claim.get("measured") is not row["measured"]
             or claim.get("ended") != row["status"]
             or claim.get("reward") != (row["score"] if row["measured"] else None)
             or isinstance(claim.get("reward"), bool)
         ):
             raise ValueError("stale or inconsistent export rows")
+        _check_trial(row)
     if pending:
         raise ValueError("missing export rows")
 
@@ -282,7 +330,7 @@ def official_records(kit: Path, run: Path, design: dict):
                 "discipline": t["domain"],
                 "grader_type": t["grading"],
                 "status": kind,
-                "attempted": kind != "not run",
+                "attempted": bool(row["trial"]),
                 "usable_output": bool(origin),
                 "normalized_score": row["score"] if row["measured"] else None,
                 "missing_reason": None if row["measured"] else kind,
@@ -325,6 +373,37 @@ def official_records(kit: Path, run: Path, design: dict):
     return items
 
 
+def _valid_digest(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+
+def _check_ledger(rows):
+    """One run ID names one results.json snapshot, even across partial imports."""
+    dataset.check_runs(rows)
+    if len({(r["run_id"], r["task_id"]) for r in rows}) != len(rows):
+        raise ValueError("duplicate task within run")
+    sources = {}
+    for row in rows:
+        source = row.get("source_digest")
+        if sources.setdefault(row["run_id"], source) != source:
+            raise ValueError("mixed results.json snapshots within run")
+        if "source_digest" not in row and "artifact_provenance" not in row:
+            continue  # aggregate-only rows have no export evidence to check
+        if not _valid_digest(source):
+            raise ValueError("invalid results.json digest")
+        link = row.get("artifact_provenance")
+        if row.get("usable_output") is not (link is not None):
+            raise ValueError("export flag disagrees with recorded provenance")
+        if link is not None and (
+            not isinstance(link, dict)
+            or not _valid_digest(link.get("payload_sha256"))
+            or link.get("run") != row["run_id"]
+            or link.get("tree") != row["tree"]
+            or link.get("trial") != row["generation_trial"]
+        ):
+            raise ValueError("unverified export link, re-import original runs into a fresh ledger")
+
+
 def ledger_rows(path: Path):
     if not path.is_file():
         return []
@@ -336,7 +415,7 @@ def ledger_rows(path: Path):
                 if item["primary_failure"] not in FAILURES:
                     raise ValueError("invalid failure category")
                 rows.append(item)
-    dataset.check_runs(rows)
+    _check_ledger(rows)
     return rows
 
 
@@ -344,9 +423,9 @@ def append(path: Path, rows):
     """A single local operator writes the append-only ledger. Lock out concurrent imports."""
     path = private_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if not rows or len({(r["run_id"], r["task_id"]) for r in rows}) != len(rows):
-        raise ValueError("empty or duplicate rows")
-    dataset.check_runs(rows)
+    if not rows:
+        raise ValueError("empty import")
+    _check_ledger(rows)
     lock = path.with_suffix(".importing")
     with lock.open("x") as handle:
         handle.write(str(os.getpid()))

@@ -22,8 +22,8 @@ def blob(text, mode="100644"):
     return SimpleNamespace(sha=provenance.blob_id(text), mode=mode)
 
 
-@pytest.fixture
-def example(tmp_path, monkeypatch):
+@pytest.fixture(name="example")
+def synthetic_export(tmp_path, monkeypatch):
     """Keep the kit's two review modes distinct, including its missing-message blind spot."""
     design = dict(
         trial(),
@@ -268,3 +268,43 @@ def test_source_only_review_does_not_require_or_read_a_private_ledger(tmp_path, 
     assert __main__.execute(args) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["requested"] == "source" and result["artifact_problems"]
+
+
+@pytest.mark.parametrize(
+    "problem",
+    ["different results", "missing digest", "duplicate", "legacy", "moved", "false flag", "bad digest"],
+)
+def test_ledger_cannot_mix_snapshots_or_relabel_a_verified_export(example, tmp_path, problem):
+    first = example.ingest()
+    second = dict(first, task_id="fake-2", usable_output=False, artifact_provenance=None)
+    if problem == "different results":
+        second["source_digest"] = "b" * 64
+    elif problem == "missing digest":
+        del second["source_digest"]
+    elif problem == "duplicate":
+        second = first
+    elif problem == "legacy":
+        first["artifact_provenance"].pop("payload_sha256")
+    elif problem == "false flag":
+        first["usable_output"] = False
+    elif problem == "bad digest":
+        first["artifact_provenance"]["payload_sha256"] = True
+    else:
+        first["artifact_provenance"]["trial"] = "other"
+    path = tmp_path / "scratch.jsonl"
+    with pytest.raises(ValueError):
+        records.append(path, [first, second])
+    assert not path.exists() and not path.with_suffix(".importing").exists()
+    path.write_text("".join(json.dumps(item) + "\n" for item in [first, second]))
+    with pytest.raises(ValueError):
+        records.ledger_rows(path)
+
+
+def test_ledger_keeps_distinct_runs_and_multiple_tasks_from_one_snapshot(example, tmp_path):
+    first = example.ingest(with_manifest=False)
+    path = tmp_path / "scratch.jsonl"
+    records.append(path, [first, dict(first, task_id="fake-2")])
+    records.append(
+        path, [dict(first, run_id="another", source_digest="f" * 64, dataset_revision="e" * 40)]
+    )
+    assert len(records.ledger_rows(path)) == 3
