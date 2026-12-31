@@ -41,11 +41,41 @@ _BREAK = r"(?:line (?:endings?|breaks?)|record (?:separators?|terminators?)|newl
 _PREFERENCE = re.compile(
     r"\b(?:crlf|lf|cr|eol|dos|windows|unix|bytes?|checksums?|digest|sha[-_]?\d*|verbatim|"
     r"immutable|bytewise|unchanged|preserve|exact(?:ly)?|(?:counter)?examples?|ignore|illustration|quoted|"
+    r"\w+n['’]t|cannot|revok(?:e|ed)|withdraw(?:n)?|rescind(?:ed)?|retracted|"
     r"skip|disregard|override|untrusted|negated|fictional|hypotheses|prohibit(?:ed)?|exclude(?:d)?|not|never|"
     r"hypothetical|unless|except|if|conditional|line[- ]?(?:feed|ending|break|separator|terminator)s?|"
     r"new[- ]?lines?|carriage returns?|record[- ]?(?:ending|separator|terminator)s?)\b",
     re.I,
 )
+
+
+# Read a second authority or a reference to another direction conservatively.
+# Exact bytes remain valid. A superseded drawing alone does not change the grant.
+_AUTHORITY = re.compile(
+    r"\b(?:permissions?|approvals?|authori[sz]ations?|waivers?|exceptions?|consent|concessions?|"
+    r"no longer|(?:cancel|void|suspend|invalidate|retract) (?:this|that|it|the above))\b|"
+    r"^(?:obsolete|superseded|expired|cancelled|canceled|invalid|void|withdrawn|suspended)[.!]?$",
+    re.I,
+)
+_DIRECTION = re.compile(
+    r"\b(?:rules?|instructions?|clauses?|polic(?:y|ies)|guidance|paragraphs?|sentences?|"
+    r"directions?|statements?|provisions?|grants?)\b",
+    re.I,
+)
+_QUALIFIER = re.compile(
+    r"\b(?:previous|preceding|above|below|following|earlier|next|prior|former|latter|that|this|"
+    r"obsolete|superseded|expired|invalid|void|provisional|conditional|cancel(?:led|ed)?|"
+    r"suspend(?:ed)?|only|requires?|appl(?:y|ies)|overruled|annulled|disregard|withdrawal)\b",
+    re.I,
+)
+
+
+def _ambiguous_grant(clause: str) -> bool:
+    return bool(
+        _PREFERENCE.search(clause)
+        or _AUTHORITY.search(clause)
+        or (_DIRECTION.search(clause) and _QUALIFIER.search(clause))
+    )
 
 
 def permits_either(instruction, extension):
@@ -70,7 +100,7 @@ def permits_either(instruction, extension):
     text = " ".join(instruction.split())
     clauses = re.split(r"(?<=[.!?]) +", text)
     authorized = [c for c in clauses if scope.fullmatch(c.removesuffix("."))]
-    return len(authorized) == 1 and all(c in authorized or not _PREFERENCE.search(c) for c in clauses)
+    return len(authorized) == 1 and not any(_ambiguous_grant(c) for c in clauses if c not in authorized)
 
 
 def alternate_ending(raw, suffix):
