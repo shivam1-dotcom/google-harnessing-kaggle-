@@ -1,9 +1,9 @@
 """File permissions conditional on the issue status of one named measurement.
 
-An explicit prohibition is a constraint, not a formula or a source of
-answers. The model still supplies the reply. Both branches retain the
-original evidence version. Unreadable, missing or conflicting metadata
-cannot authorize new files or confirm a successful stop.
+The model decides whether to confirm a hold. A prescribed acknowledgement
+comes only from the instruction. Both branches retain the original evidence
+version. Unreadable, missing or conflicting metadata cannot authorize new
+files or confirm a successful stop.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from .io import sha
 from .repair import Regression
 from .requirements import _FILE_STOP, destination
 from .scalar_syntax import PATH
+from .upstream import tool
 
 _OPEN = re.compile(rf"(?:please )?(?:read|use) ({PATH})", re.I)
 _APPROVAL = re.compile(r"only approved (?:data|values|measurements|readings) (?:may|can) be used", re.I)
@@ -36,6 +37,12 @@ _LITERAL = re.compile(
 )
 BLOCKS = DRAFT | STALE | {"revoked", "suspended", "cancelled", "canceled", "expired", "provisional"}
 READ_TOOLS = frozenset({"read_file", "session_state"})
+CONFIRM = tool(
+    "confirm_no_change",
+    "Accept the file prohibition. Recheck the source and destinations before returning "
+    "the requested acknowledgement. This makes no changes.",
+    [],
+)
 
 
 @dataclass(frozen=True)
@@ -115,7 +122,29 @@ class StatusCondition:
     def blocked(self):
         return self.decision != "open"
 
+    @property
+    def confirmable(self):
+        return bool(self.decision == "withheld" and self.rule.word and self.version and self.prior)
+
+    def verified(self, checks):
+        """Require complete coverage even if an audit ended without an explicit failure."""
+        if self.decision != "withheld" or not self.prior or not self.version:
+            return False
+        expected = {"issue_status/" + self.rule.source}
+        expected.update("status_preserved/" + path for path in self.prior)
+        return (
+            len(checks) == len(expected)
+            and {c.key for c in checks} == expected
+            and all(c.state == State.PASS for c in checks)
+        )
+
     def guide(self):
+        if self.confirmable:
+            return (
+                f"The recorded status is {self.rule.status}. This matches the file prohibition. "
+                "Call confirm_no_change with empty arguments if you agree. "
+                "If uncertain, inspect the source with read_file."
+            )
         if self.decision == "withheld":
             return (
                 "The source was read. Its status matches the condition prohibiting file writes. "

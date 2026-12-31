@@ -53,7 +53,7 @@ from axiom.repair import (
 )
 from axiom.requirements import Contracts
 from axiom.schedules import ProposedSchedule, Schedule
-from axiom.status_condition import READ_TOOLS, StatusCondition, inspect_status
+from axiom.status_condition import CONFIRM, READ_TOOLS, StatusCondition, inspect_status
 from axiom.threshold import Threshold
 from axiom.tools import APP_TOOLS, catalog, measurement_preview
 from axiom.transfer import Transfer, agreement_required
@@ -334,6 +334,7 @@ class Worker:
         # still apply if the model requests the wider tool menu.
         self.quantity_contract: quantity_request.Offer | None = None
         self.status_condition: StatusCondition | None = None
+        self.status_requested = False
         self.quantity_offered = False
         self.quantity_response: str | None = None
         self.quantity_saved = False
@@ -858,6 +859,11 @@ class Worker:
         return f"Nothing written. Proposed change: {change}. Check the premises. Call approve_formula to accept or show_tools to replan. {exc.check.reason}"
 
     async def dispatch(self, name: str, args: dict):
+        if name == "confirm_no_change":
+            if args or not self.is_single_call or not self.can_confirm_status():
+                raise ValueError("review the applicable prohibition in a single call")
+            self.status_requested = True
+            return {"review": "rechecking the original files"}
         if self.status_condition and (
             name == "bash" or (self.status_condition.blocked and name not in READ_TOOLS)
         ):
@@ -1619,7 +1625,11 @@ class Worker:
     def closing(self, text: str = ""):
         assertion = self.gateway.clean(text)[:24000]
         if self.status_condition and self.status_condition.blocked:
-            if self.audit_pending or not self.checks or not complete(self.checks):
+            if (
+                self.audit_pending
+                or not self.status_scope()
+                or not self.status_condition.verified(self.checks)
+            ):
                 return "The source status or preservation of the original files remains unverified."
             word = self.status_condition.rule.word
             if word and assertion.strip() != word:
@@ -1882,7 +1892,9 @@ class Worker:
         remaining = round(self.budget.left, 2)
         cue = (
             " Save a usable first version now."
-            if self.budget.save_due and not self.contracts.require_issue
+            if self.budget.save_due
+            and not self.contracts.require_issue
+            and not self.contracts.no_file_writes
             else ""
         )
         message = {
@@ -2092,6 +2104,48 @@ class Worker:
             and requested_conversion(self.contracts) == request
         )
 
+    def status_scope(self):
+        gate = self.status_condition
+        return bool(
+            gate
+            and gate.decision == "withheld"
+            and self.contracts.no_file_writes
+            and not self.session.cancelled.is_set()
+            and not self.io.written
+            and not self.faults
+            and not self.projects
+            and not self.method_holds.pending
+            and not self.apps.actions
+            and not self.session.mcp_servers
+            and not self.review_specs
+            and self.session.instruction == self.contracts.instruction == gate.rule.instruction
+            and self.contracts.sources == {gate.rule.source}
+            and set(self.contracts.outputs) == set(gate.prior)
+        )
+
+    def can_confirm_status(self):
+        return self.status_scope() and self.status_condition.confirmable
+
+    async def finish_status(self):
+        """Accept one explicit decision only after rereading every named file."""
+        self.status_requested = False
+        gate = self.status_condition
+        if not self.can_confirm_status() or self.budget.left <= self.budget.reserve:
+            return False
+        issues = await self.audit()
+        if (
+            issues
+            or self.status_condition is not gate
+            or not self.is_single_call
+            or self.budget.left <= 0
+            or not self.can_confirm_status()
+            or self.closing(gate.rule.word) != gate.rule.word
+        ):
+            return False
+        self.stop_reason = "withheld"
+        self.session.final_message = gate.rule.word
+        return True
+
     async def finish_hold(self):
         """Report an unresolved request only after proving no observed file changed."""
         if not self.hold_review_due:
@@ -2260,6 +2314,9 @@ class Worker:
                 if t["function"]["name"] != "bash"
                 and (not locked or t["function"]["name"] in READ_TOOLS)
             ]
+            if self.can_confirm_status():
+                reads = [t for t in self.tools if t["function"]["name"] == "read_file"]
+                self.tools = self.standard = [CONFIRM, *reads]
             self.messages[1]["content"] += "\n\n" + self.status_condition.guide()
         elif self.interface == "guided" and self.session.mcp_servers:
             await self.focus_read()
@@ -2554,6 +2611,8 @@ class Worker:
                 self.session.final_message = self.closing("Work in progress. Final review incomplete.")
             self.messages.append(reply.message())
             self.messages.extend(results)
+            if self.status_requested and await self.finish_status():
+                break
             if self.hold_review_due and await self.finish_hold():
                 break
             if self.conversion_review_due and await self.finish_conversion():
@@ -2687,6 +2746,12 @@ class Worker:
             "form_saved": self.form_saved,
             "quantity_offered": self.quantity_offered,
             "status_condition": self.status_condition.decision if self.status_condition else None,
+            "status_acknowledged": bool(
+                clean
+                and self.can_confirm_status()
+                and self.status_condition.verified(self.checks)
+                and self.session.final_message.strip() == self.status_condition.rule.word
+            ),
             "status_verified": bool(
                 clean
                 and self.status_condition
