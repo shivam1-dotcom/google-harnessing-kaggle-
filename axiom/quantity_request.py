@@ -18,6 +18,7 @@ from fractions import Fraction
 import taskbridge
 
 from .checks import State, result
+from .checks.lumped import Group, Network
 from .checks.sources import DRAFT, STALE, subject
 from .evidence import describe, exact_convert, exact_unit, expression
 from .forms import COLUMN, ENTITY, catalogued, extension, index, positive_inputs
@@ -71,6 +72,7 @@ class Request:
     show_unit: bool
     places: int | None
     selector: tuple[str, str] | None
+    network: Network | None = None
 
 
 def request(c: Contracts) -> Request | None:
@@ -287,6 +289,8 @@ class Offer:
                 matched = (spec.places is None or digits == spec.places) and (
                     Fraction(literal) == Fraction(expected.split()[0])
                 )
+                if matched and spec.network:
+                    matched = spec.network.matches(Fraction(literal))
         return result(
             "requested_quantity/" + spec.path,
             State.PASS if matched else State.FAIL,
@@ -333,6 +337,7 @@ class Offer:
                 "sources": fields,
                 "quantity": self.spec.target,
                 "expression": self.spec.formula,
+                **({"assumption": self.spec.network.description()} if self.spec.network else {}),
                 "before_display": canonical_measurement(answer.magnitude, answer.unit),
                 "units": self.spec.unit,
                 "file": self.spec.path,
@@ -354,7 +359,10 @@ class Offer:
         if project.saved != {self.spec.path: self.expected} or project.source_versions != self.versions:
             return ""
         value = display(project.facts["result"], self.spec.places, fixed=self.spec.places is not None)
-        return f"Verified {self.spec.target} = {value} {self.spec.unit} using {self.spec.formula}."
+        line = f"Verified {self.spec.target} = {value} {self.spec.unit} using {self.spec.formula}."
+        if self.spec.network:
+            line += " Checked by pairwise reduction for " + self.spec.network.description() + "."
+        return line
 
 
 async def prepare_quantity(io, budget, policy):
@@ -363,7 +371,11 @@ async def prepare_quantity(io, budget, policy):
     c = io.contracts
     try:
         spec = request(c)
-        if not spec or spec.path in io.written or any(p in io.written for p in c.sources):
+        group = None if spec else Group.match(c)
+        if not spec and not group:
+            return None
+        output = spec.path if spec else group.output
+        if output in io.written or any(p in io.written for p in c.sources):
             return None
         blocks = {}
         for path in sorted(c.sources):
@@ -371,8 +383,20 @@ async def prepare_quantity(io, budget, policy):
             if not raw or len(raw) > 16000 or len(raw.splitlines()) > 80:
                 return None
             blocks[path] = raw
-        if await io.read(spec.path, missing=True) is not None:
+        if await io.read(output, missing=True) is not None:
             return None
+        if group:
+            network = group.bind(blocks[group.source])
+            spec = Request(
+                output,
+                "resistance" if group.resistance else "stiffness",
+                network.expression,
+                group.unit,
+                group.show_unit,
+                group.places,
+                None,
+                network,
+            )
         plan, fields = await asyncio.to_thread(calculate, c, blocks, spec)
         versions = {p: sha(raw) for p, raw in blocks.items()}
         project = Project(io, budget, policy)
@@ -382,7 +406,10 @@ async def prepare_quantity(io, budget, policy):
             return None
         if project.coordinate_checks()[1] or project.conditions(spec.path):
             return None
-        expected = printed(spec, project.facts["result"])
+        answer = project.facts["result"]
+        if spec.network and spec.network.equivalent() != answer.magnitude:
+            return None
+        expected = printed(spec, answer)
         if not complete(project.validate({spec.path: expected})):
             return None
         offer = Offer(project, spec, versions, fields, expected)
