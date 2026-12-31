@@ -19,6 +19,36 @@ The example uses scripted proposals and temporary storage. The original run and 
 
 ## Check history
 
+### Correction approval and branch checks
+
+A change to the bytes between rows requires a single clear grant in the task instructions. The [reviewed guard](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/7cfa73570a01d60bdf58659880f34bdb65c4b92d) falls back to the original digest when the permission is contested. A correct table with that original digest can still be used. A separate instruction to replace a superseded drawing does not revoke the grant.
+
+The 12 explicit and withdrawn permission controls went from 2 to 12 passing on the first local revision. Follow-up wording checks found 16 incorrect permissions among 30 probes. After adding the context checks, all 30 matched their expected decisions. All 68 focused tests then passed, including the original 12. These development examples guided the change and do not establish general language understanding. A conservative refusal can require an exact-byte copy.
+
+To repeat the focused checks on the reviewed revision, run this in its clean checkout with the locked development dependencies.
+
+```bash
+python -m pytest -q tests/test_dispatch_permission.py tests/test_permission_context.py
+```
+
+### Earlier paired delivery
+
+The [Windows-tested build](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/9d805671f456b790fac121b26a9b77b0827f202b) has the same files as [the end of the five-commit series](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/116d13273d96bb38329ebabcaa8837768e51d1a6). The two histories support different installation paths. They describe the same test population. Its clean Windows checkout passed 24 acceptance steps. The 6,504 tests included all 5,694 earlier test identities. The two negative controls failed on their expected assertions. The later approval correction above has separate evidence.
+
+The earlier and revised workers saw identical additional tests. Operator changes were held constant. All four runtime changes were evaluated together, so this comparison cannot isolate the effect of one change.
+
+| Synthetic checks | Before | After | Newly passing | Regressions |
+|---|---:|---:|---:|---:|
+| Coordinate references | 60/128 | 128/128 | 68 | 0 |
+| Balance at loaded stations | 56/108 | 108/108 | 52 | 0 |
+| Output destinations | 34/257 | 257/257 | 223 | 0 |
+| Table record separators | 121/231 | 231/231 | 110 | 0 |
+| Total | 271/724 | 724/724 | 453 | 0 |
+
+The 60 scripted cases through the serving interface improved from 28 to 60 passes and are included in the table. These tests cover both valid changes and refusals. They do not estimate model accuracy. The separate permission issue below shows a failure outside the original comparison.
+
+At 52 kN, a displacement of 1 mm leaves a 52 N·m moment. A distant unloaded station inflated the previous tolerance. The delivery checks loaded positions and requires a confirmed common coordinate reference. It cannot prove that two identical grid labels denote the same physical datum or account for unmodelled couples.
+
 ### When format approval changes
 
 A later instruction can withdraw an earlier permission. At [116d132](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/116d13273d96bb38329ebabcaa8837768e51d1a6) the application preview can accept a change between LF and CRLF in a newly generated table if it recognizes permission in the task. An independent follow-up tested 15 wordings on each of CSV and TSV. The permission check gave 20 incorrect approvals and no incorrect refusals in those 30 targeted probes. These observations cover the decision function only. They do not show that an external application was changed.
