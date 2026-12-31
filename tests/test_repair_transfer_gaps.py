@@ -6,6 +6,7 @@ from axiom.checks import State
 from axiom.checks.sources import spreadsheet
 from axiom.repair import Regression
 from tests.memory import project
+from tests.simulator import Evaluator, Model, call, server
 from tests.test_repair_transfer_selective import DUTY, ENERGY, GAUGES, REGISTER, TASK, pump
 
 TRAVEL = "/app/travel.txt"
@@ -92,3 +93,43 @@ async def test_review_cannot_replace_or_lose_the_proof_for_another_held_input(li
     with pytest.raises(Regression):
         await p.reconsider([{**suction, "value": 265, "sources": [extra]}])
     assert mem.step == 1 and p.facts["discharge"].value == 430 and not p.repairs
+
+
+@pytest.mark.asyncio
+async def test_manual_proposal_cannot_ignore_a_known_gap_in_the_same_calculation():
+    files, plan = pump()
+    suction, discharge = plan["inputs"][:2]
+    pair = [{**suction, "value": 265}, {**discharge, "value": 505}]
+    suction["sources"] = []
+    p, mem = project(files, TASK, "B")
+    await p.run(**plan)
+    assert not p.evidence
+    with pytest.raises(Regression):
+        await p.reconsider(pair[1:])
+    assert mem.step == 1 and mem.files[ENERGY] == b"Energy 38.4 kWh\n"
+    revised = await p.reconsider(pair)
+    assert revised.changed == [GAUGES] and set(revised.evidence) == {"suction", "discharge"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("supply_missing", [False, True])
+async def test_worker_review_releases_only_the_verified_calibration(supply_missing):
+    files, plan = pump()
+    suction, discharge = plan["inputs"][:2]
+    change = {**suction, "value": 265} if supply_missing else {**discharge, "value": 505}
+    suction["sources"] = []
+    steps = [
+        [call("linked_outputs", plan, "pump")],
+        [call("review_inputs", dict(path=GAUGES, changes=[change]), "resolve")],
+        "Ready.",
+        "Reviewed.",
+    ]
+    async with Model(steps) as script, server(script, "E", injected={"AXIOM_INTERFACE": "full"}) as url:
+        ev = Evaluator(files, TASK, script, real_storage=True)
+        await ev.run(url)
+    audit = next(row for row in ev.logs if row["event"] == "source_audit")
+    assert audit["repaired"] == audit["regenerated"] == 0
+    assert [k for step, k, _ in ev.memory.promoted if step > 1] == ([GAUGES] if supply_missing else [])
+    assert ev.memory.files[ENERGY] == b"Energy 38.4 kWh\n"
+    assert ev.logs[-1]["repairs"] == int(supply_missing)
+    assert ev.logs[-1]["unknown_checks"] == ev.logs[-1]["check_failures"] == int(not supply_missing)

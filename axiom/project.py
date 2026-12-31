@@ -1072,9 +1072,10 @@ class Project:
         all_inputs = fork.readings
         if self.policy == "B":
             # The general reviewer must explicitly find the suspect input and
-            # propose its value. Do not discover other errors on its behalf.
+            # propose its value. Keep empty locators as known gaps without
+            # opening any additional unproposed readings on its behalf.
             fork.readings = {
-                k: v for k, v in all_inputs.items() if k in proposals or k in self.evidence
+                k: v for k, v in all_inputs.items() if k in proposals or k in self.evidence or not v
             }
         await fork._audit(proposals, guard)
         fork.readings = all_inputs
