@@ -321,6 +321,8 @@ _units((0, 1, 0, 0, 0), "kg", {"kg": "1", "g": ".001", "t": "1000"})
 _units((0, 0, 1, 0, 0), "s", {"s": "1", "min": "60", "h": "3600"})
 _units((0, 0, -1, 0, 0), "Hz", {"Hz": "1", "kHz": "1000"})
 _units((0, 0, 0, 1, 0), "A", {"A": "1", "mA": ".001", "kA": "1000"})
+# Retain the existing ambiguity guard for bare C on project documents.
+_units((0, 0, 1, 1, 0), "A*s", {"A*s": "1", "Ah": "3600", "mAh": "3.6", "kAh": "3.6e6"})
 _units((0, 0, 0, 0, 1), "K", {"K": "1", "delta_C": "1"})
 _units(
     (1, 1, -2, 0, 0),
