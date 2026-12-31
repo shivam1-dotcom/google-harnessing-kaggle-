@@ -78,6 +78,77 @@ def verify_design(design, source):
         raise ValueError("generation files differ from the registered source")
 
 
+def _payload(task, entry, header):
+    """Compare what the kit would replay with what its Linux exporter wrote."""
+    if task.edited or not task.message or not task.message.sha:
+        return None
+    files = {path.lstrip("/"): item.sha for path, item in task.files.items()}
+    deleted = entry.get("deleted")
+    if (
+        not all(files.values())
+        or files != entry.get("files")
+        or task.message.sha != entry.get("final_message")
+        or not isinstance(deleted, list)
+        or not all(isinstance(path, str) for path in deleted)
+        or bool(deleted) != (task.deleted is not None)
+    ):
+        return None
+    if deleted:
+        listing = "".join(path + "\n" for path in deleted).encode()
+        if task.deleted.sha != blob_id(listing):
+            return None
+    # Merging a partial run may drop trajectories or compact the header. Neither
+    # changes the graded files. Include modes, since a replay can execute files.
+    modes = {path: item.mode for path, item in task.files.items()}
+    evidence = [header, entry["ended"], files, modes, task.message.sha, deleted]
+    return digest(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode())
+
+
+def verified_exports(art, review, manifest, dev_digest, source=None):
+    """Bind private imports and committed exports to the same reviewed content."""
+    if not review.accepted or not review.usable:
+        return {}
+    if not isinstance(manifest, dict):
+        raise ValueError("invalid export manifest")
+    harness = manifest.get("harness")
+    if (
+        review.provenance.get("manifest") != "ok"
+        or review.provenance.get("dev_set") != "same"
+        or type(manifest.get("format")) is not int
+        or manifest["format"] != art.FORMAT
+        or manifest.get("dev_set") != dev_digest
+        or not isinstance(manifest.get("tasks"), dict)
+        or not isinstance(harness, dict)
+        or harness.get("dirty") is not False
+    ):
+        raise ValueError("invalid export manifest, roster or generation source")
+    header = {k: harness.get(k) for k in ("name", "model_api", "commit", "tree")}
+    if not all(isinstance(v, str) and v for v in header.values()):
+        raise ValueError("missing generation source in export manifest")
+    if source is not None and (
+        any(source.get(k) != v for k, v in header.items())
+        or (harness.get("files") is not None and harness["files"] != source["files"])
+    ):
+        raise ValueError("export manifest differs from generating harness")
+    outputs = {}
+    for key in review.usable:
+        entry = manifest["tasks"].get(key)
+        if (
+            not isinstance(entry, dict)
+            or entry.get("dev_set") != dev_digest
+            or entry.get("tree") != header["tree"]
+            or not all(isinstance(entry.get(k), str) and entry[k] for k in ("run", "trial", "ended"))
+            or type(entry.get("reward")) not in (int, float)
+            or not 0 <= entry["reward"] <= 1
+        ):
+            raise ValueError("missing or inconsistent task export provenance")
+        stamp = _payload(review.tasks[key], entry, header)
+        if stamp:
+            outputs[key] = {k: entry[k] for k in ("run", "trial", "tree", "dev_set", "reward")}
+            outputs[key]["payload_sha256"] = stamp
+    return outputs
+
+
 def receipt(check: Path, design):
     """Write only after a real successful check and a second clean-tree check."""
     record = {k: design[k] for k in (*DIMENSIONS, "entry_name", "kit_sha", "arm", "run_id")}

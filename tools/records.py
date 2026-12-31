@@ -11,15 +11,8 @@ from axiom.control import Usage, count
 
 from . import dataset
 from .analysis import FAILURES, average
-from .audit import KIT_SHA, digest, load_kit, private_path, roster
-from .provenance import verify_design
-
-
-def _unique(pairs):
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError("ambiguous duplicate metadata field")
-    return fields
+from .audit import KIT_SHA, digest, load_kit, private_path, roster, unique_fields
+from .provenance import verified_exports, verify_design
 
 
 def _metadata(path: Path):
@@ -33,7 +26,7 @@ def _metadata(path: Path):
 
 
 def read_json(path: Path):
-    return json.loads(_metadata(path), object_pairs_hook=_unique)
+    return json.loads(_metadata(path), object_pairs_hook=unique_fields)
 
 
 def finite(value):
@@ -149,6 +142,27 @@ def telemetry(run: Path, trial: str):
     return result
 
 
+def _check_export_rows(results, claims, run_id):
+    """The runner checkpoints results.json and export.json separately."""
+    pending = {row["id"]: row for row in results}
+    if not isinstance(claims, list):
+        raise ValueError("missing export rows")
+    for claim in claims:
+        row = pending.pop(claim.get("task"), None) if isinstance(claim, dict) else None
+        if (
+            row is None
+            or claim.get("run") != run_id
+            or claim.get("trial") != (row["trial"] or None)
+            or claim.get("measured") is not row["measured"]
+            or claim.get("ended") != row["status"]
+            or claim.get("reward") != (row["score"] if row["measured"] else None)
+            or isinstance(claim.get("reward"), bool)
+        ):
+            raise ValueError("stale or inconsistent export rows")
+    if pending:
+        raise ValueError("missing export rows")
+
+
 def confirm_export(row, raw, manifest, approved, run_id, tree, dev_digest):
     if not row["measured"] or row["id"] not in approved:
         return None
@@ -166,6 +180,7 @@ def confirm_export(row, raw, manifest, approved, run_id, tree, dev_digest):
         and entry.get("trial") == Path(row["trial"]).name
         and entry.get("tree") == tree
         and entry.get("dev_set") == dev_digest
+        and entry.get("ended") == claim.get("ended")
     ):
         raise ValueError("stale or inconsistent export")
     return {k: entry[k] for k in ("run", "trial", "tree", "dev_set")}
@@ -177,7 +192,7 @@ def official_records(kit: Path, run: Path, design: dict):
     art, _ = load_kit(kit)
     population = roster(kit)
     original = _metadata(run / "results.json")
-    data = json.loads(original, object_pairs_hook=_unique)
+    data = json.loads(original, object_pairs_hook=unique_fields)
     source_digest = digest(original)
     results = selected(data, population)
     if (
@@ -206,15 +221,23 @@ def official_records(kit: Path, run: Path, design: dict):
         or raw["dev_set"] != dev_digest
     ):
         raise ValueError("harness or roster provenance changed")
-    manifest = {}
-    approved = set()
-    if (run / "artifacts/manifest.json").is_file():
-        reviewed = art.review_directory(run, harness=False)
+    manifest_path = run / "artifacts/manifest.json"
+    manifest = None
+    approved = {}
+    # Source metadata alone may preserve a measurement, never a verified export.
+    has_manifest = manifest_path.is_file()
+    if "rows" in raw or has_manifest:
+        _check_export_rows(results, raw.get("rows"), run.name)
+    if has_manifest:
+        manifest = read_json(manifest_path)
+        # harness=False also suppresses artifact blob IDs in this kit. In that
+        # mode TaskReview.edited cannot rule out changed deliverables.
+        reviewed = art.review_directory(run, harness=True)
         if reviewed.unreadable:
             raise ValueError("unreadable run export")
-        manifest = read_json(run / "artifacts/manifest.json")
-        if reviewed.accepted:
-            approved = {key for key in reviewed.usable if not reviewed.tasks[key].edited}
+        approved = verified_exports(art, reviewed, manifest, dev_digest, source)
+        if approved.keys() - {row["id"] for row in results if row["measured"]}:
+            raise ValueError("run export includes an unmeasured or unselected task")
     common = {
         k: design[k]
         for k in (
@@ -246,6 +269,8 @@ def official_records(kit: Path, run: Path, design: dict):
         if trace.get("missing_usage_bound"):
             estimate = None
         origin = confirm_export(row, raw, manifest, approved, run.name, source["tree"], dev_digest)
+        if origin:
+            origin["payload_sha256"] = approved[key]["payload_sha256"]
         kind = row["kind"]
         items.append(
             {
@@ -291,6 +316,12 @@ def official_records(kit: Path, run: Path, design: dict):
         )
     if _metadata(run / "results.json") != original:
         raise ValueError("results changed during import, inspect the completed run")
+    if (
+        read_json(run / "export.json") != raw
+        or has_manifest != manifest_path.is_file()
+        or (has_manifest and read_json(manifest_path) != manifest)
+    ):
+        raise ValueError("export changed during import, inspect the completed run")
     return items
 
 
@@ -300,7 +331,7 @@ def ledger_rows(path: Path):
     rows = []
     with path.open(encoding="utf8") as stream:
         for line in stream:
-            item = json.loads(line, object_pairs_hook=_unique)
+            item = json.loads(line, object_pairs_hook=unique_fields)
             if item.get("kind") == "official":
                 if item["primary_failure"] not in FAILURES:
                     raise ValueError("invalid failure category")
