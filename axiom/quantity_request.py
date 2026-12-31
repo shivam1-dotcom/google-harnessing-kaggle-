@@ -26,7 +26,7 @@ from .project import Project, complete
 from .render import display
 from .repair import Regression, merge_versions
 from .requirements import Contracts, destination
-from .scalar_syntax import LITERAL, NAME, PATH, SCALAR, UNIT
+from .scalar_syntax import LITERAL, NAME, PATH, SCALAR, UNIT, verbal_formula
 from .symbols import bind
 from .upstream import tool
 
@@ -54,8 +54,9 @@ _METHOD = re.compile(
     r"(?:for (?P<key>id|tag|asset|member|component|circuit|station|part|item|equipment) "
     r"(?P<entity>[A-Za-z0-9][A-Za-z0-9_/-]{0,49}), )?"
     rf"(?:(?:convert|express) (?P<field>{NAME}) (?:to|in) (?P<unit>{UNIT})"
-    rf"|(?:calculate|compute|evaluate|find) (?P<target>{NAME})\s*=\s*"
-    r"(?P<formula>[A-Za-z0-9_ +*/().-]{1,200}))",
+    rf"|(?:calculate|compute|evaluate|find) (?P<target>{NAME})"
+    r"(?:\s*=\s*(?P<formula>[A-Za-z0-9_ +*/().-]{1,200})| by (?P<named>.{1,200}))"
+    r"|(?P<direct>.{1,200}))",
     re.I,
 )
 
@@ -104,7 +105,12 @@ def request(c: Contracts) -> Request | None:
     units = {u for u in (method["unit"], out["unit"]) if u}
     if len(units) != 1:
         return None
-    target = method["target"] or method["field"]
+    target = method["target"] or method["field"] or "result"
+    formula = method["formula"] or method["field"]
+    if not formula:
+        formula = verbal_formula(method["named"] or method["direct"], named=bool(method["named"]))
+        if formula is None:
+            return None
     label, style = out["label"].lower(), out["style"]
     if label in ("the result", "the value") or out["label"] == target:
         if not style:
@@ -116,7 +122,7 @@ def request(c: Contracts) -> Request | None:
     return Request(
         path,
         target,
-        method["formula"] or method["field"],
+        formula,
         unit,
         "unit" in (style or label).lower(),
         int(out["places"]) if out["places"] else None,
