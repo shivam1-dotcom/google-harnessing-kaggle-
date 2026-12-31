@@ -309,6 +309,29 @@ class Offer:
     fields: dict
     expected: bytes
 
+    def observed(self, path, view):
+        """Only a complete, correctly versioned page counts as an inspection."""
+        return (
+            self.versions.get(path) == view.get("sha256")
+            and path in self.versions
+            and view.get("start") == 1
+            and "find" not in view
+            and view.get("next") is None
+            and not view.get("omitted_rows")
+            and not view.get("omitted_chars")
+            and not view.get("partial_rows")
+            and ("text" in view or "sample" in view)
+        )
+
+    def same_review(self, other):
+        return (
+            other is not None
+            and self.versions == other.versions
+            and self.spec == other.spec
+            and self.expected == other.expected
+            and self.preview() == other.preview()
+        )
+
     def verify(self, raw):
         """Compare one reopened line without using the worker's renderer or parser."""
         spec = self.spec
