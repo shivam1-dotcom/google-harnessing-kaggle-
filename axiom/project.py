@@ -738,9 +738,16 @@ class Project:
                     raise ValueError("project exceeds memory budget")
             if guard:
                 versions = merge_versions(versions, await guard(proposed))
-            self.saved = await self.tx.replace(
-                proposed, before, lambda f: complete(self.validate(f)), dependencies=versions
-            )
+            # The transaction validates proposed, staged and reopened bytes.
+            # Keep only its last result and publish it only after success.
+            verified: list[Check] = []
+
+            def accepted(data):
+                nonlocal verified
+                verified = self.validate(data)
+                return complete(verified)
+
+            self.saved = await self.tx.replace(proposed, before, accepted, dependencies=versions)
         self.io.contracts.sources.update(
             loc["path"] for group in self.readings.values() for loc in group
         )
@@ -748,7 +755,7 @@ class Project:
             req = self.graph.nodes[stable("req", path)]
             self.io.contracts.declare(path, req.predicate, soft=req.strength == "soft")
         self.record_files()
-        self.checks = self.validate(self.saved)
+        self.checks = verified
 
     def record_files(self):
         self.reports.remember(self.saved)
@@ -1164,11 +1171,22 @@ class Project:
             if proposals:
                 raise Regression("verification reserve reached")
             return
-        snapshot = copy.deepcopy((self.graph, self.facts))
+        before_graph, before_facts = copy.deepcopy((self.graph, self.facts))
         try:
             affected = self.apply_corrections(cause, decisions)
             new = dict(self.saved)
             for path, spec in self.specs.items():
+                # A literal Office document can have new ZIP timestamps but
+                # identical printed values. Templates and live formulas have
+                # additional obligations beyond the materialized cells.
+                if (
+                    path in affected
+                    and PurePosixPath(path).suffix.lower() in {".xlsx", ".docx"}
+                    and "template" not in spec
+                    and "_links" not in spec
+                    and render.material(spec, before_facts) == render.material(spec, self.facts)
+                ):
+                    affected.remove(path)
                 if path in affected or self.policy == "C":
                     raw = await self.compose(path, spec, self.saved[path])
                     self.regenerated.append(path)
@@ -1177,22 +1195,28 @@ class Project:
             corrected, _ = self.source_checks()
             corrected.extend(self.coordinate_checks()[0])
 
+            verified: list[Check] = []
+
             def accepted(data):
-                return prefer(self.initial, self.validate(data) + corrected)
+                nonlocal verified
+                verified = self.validate({**self.saved, **data}) + corrected
+                return prefer(self.initial, verified)
 
             if any(new[k] != self.saved[k] for k in new.keys() - affected):
                 raise Regression("unaffected output changed")
             # A check-only source can resolve a failed claim without changing
             # any output bytes. Still re-read its files and check all versions.
             reviewed = affected | {p for k in cause for p in self.graph.review_outputs(k)}
-            if not accepted(new) or not reviewed:
+            # The transaction always checks its candidate. A guard needs
+            # a separate check before it can inspect or alter the proposal.
+            if not reviewed or (guard and not accepted(new)):
                 raise Regression("no measurable improvement")
             candidate = {p: new[p] for p in sorted(reviewed)}
             retained = await guard(candidate) if guard else None
             saved = await self.tx.replace(
                 candidate,
                 {p: self.saved[p] for p in reviewed},
-                lambda data: accepted({**self.saved, **data}),
+                accepted,
                 dependencies=merge_versions(
                     self.source_versions,
                     {p: sha(raw) for p, raw in self.saved.items() if p not in reviewed},
@@ -1205,10 +1229,10 @@ class Project:
             self.saved.update(saved)
             self.repairs += int(bool(self.changed))
             self.record_files()
-            self.checks = self.validate(self.saved) + corrected
+            self.checks = verified
             self.findings(self.checks)
         except BaseException:
-            self.graph, self.facts = snapshot
+            self.graph, self.facts = before_graph, before_facts
             raise
 
     async def run(
