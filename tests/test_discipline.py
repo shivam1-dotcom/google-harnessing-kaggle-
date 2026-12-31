@@ -338,3 +338,196 @@ class TestTableFrames:
         assert not model.errors and len(ev.completed) == 1
         assert "PASS" in model.seen[2]["messages"][-1]["content"]
         assert ev.memory.files["/app/station.csv"] == raw and ev.logs[-1]["check_failures"] == 0
+
+
+def loaded_table(kind="csv", *, mirror=1, shift=0, drift=0, spare=0, split=False, order=False):
+    values = [
+        ["L", 1_000_000, 26_000],
+        ["W", 1_003_250 + drift, -52_000],
+        ["R", 1_006_500, 26_000],
+    ]
+    if split:
+        values[1][-1] = -32_000
+        values.append(["S", values[1][1], -20_000])
+    if spare is not None:
+        values.append(["spare", spare, 0])
+    points = [[key, shift + mirror * x, f] for key, x, f in values]
+
+    def populate(table):
+        table[:] = points
+
+    raw, options = saved(kind=kind, edit=populate, order=order)
+    options.update(**GRID, expected_ids=[r[0] for r in points])
+    return raw, options
+
+
+def signed_moments(points, *, units=None, rel="0.000001"):
+    values = {str(i): p for i, p in enumerate(points)}
+    raw, columns = data(FORCE, values, units=units)
+    return invariant(
+        raw,
+        "test.csv",
+        FORCE,
+        columns,
+        applicable=True,
+        id_column="ID",
+        expected_ids=list(values),
+        frame="site",
+        frame_column="frame",
+        tolerance=rel,
+    )
+
+
+class TestLoadedOrigins:
+    """A signed balance should hold under any consistent choice of moment datum."""
+
+    @pytest.mark.parametrize("kind", ["csv", "tsv", "xlsx"])
+    @pytest.mark.parametrize("drift", [0, 1, -1])
+    @pytest.mark.parametrize("spare", [None, 0, 3_000_000])
+    @pytest.mark.parametrize("mirror", [-1, 1])
+    def test_arbitrary_station(self, kind, drift, spare, mirror):
+        raw, args = loaded_table(kind, drift=drift, spare=spare, mirror=mirror)
+        outcome = invariant(raw, **args)
+        assert outcome[-2].state == State.PASS and outcome[-2].key.endswith("/vertical")
+        m = outcome[-1]
+        assert m.key.endswith("/moment") and m.unit == "N*m"
+        assert m.observed == str(-52 * drift * mirror)
+        if drift:
+            assert m.state == State.FAIL
+        else:
+            assert complete(outcome)
+
+    @pytest.mark.parametrize("kind", TYPES)
+    @pytest.mark.parametrize("shift", [-9_000_000, 0, 7_000_000])
+    @pytest.mark.parametrize("drift", [0, 1])
+    def test_repeated_station_and_reversed_rows(self, kind, shift, drift):
+        raw, opts = loaded_table(kind, shift=shift, split=True, order=True, drift=drift)
+        result = invariant(raw, **opts)
+        assert complete(result) == (drift == 0)
+        assert result[-1].observed == str(-52 * drift)
+        # At the central load the arm sum is 26,000 times the 6.5 m span.
+        assert result[-1].tolerance == "169/1000"
+
+    @pytest.mark.parametrize("kind", TYPES)
+    def test_spare_station_still_has_coverage(self, kind):
+        raw, opts = loaded_table(kind)
+        opts["expected_ids"].remove("spare")
+        result = invariant(raw, **opts)
+        assert result[-1].key.endswith("/coverage") and result[-1].state == State.FAIL
+
+    @pytest.mark.parametrize("kind", TYPES)
+    def test_spare_station_still_has_frame(self, kind):
+        raw, args = saved(kind=kind, last="pier-W", edit=lambda t: t.append(["S", 500, 0]))
+        args["expected_ids"].append("S")
+        uncertain(raw, args, **GRID)
+
+    @pytest.mark.parametrize("empty", [True, False])
+    @pytest.mark.parametrize("padding", [[], [(500, 0)], [(500, 0), (-100, 0)]])
+    def test_require_distinct_load_locations(self, empty, padding):
+        f = 0 if empty else 100
+        assert signed_moments([(7, f), (7, -f), *padding])[-1].state == State.UNKNOWN
+
+    @pytest.mark.parametrize(
+        "x,ok",
+        [
+            ("1", True),
+            ("1.000001", True),
+            ("0.999999", True),
+            ("1.00000100000000000000000000001", False),
+            ("0.99999899999999999999999999999", False),
+        ],
+    )
+    @pytest.mark.parametrize("sign", [-1, 1])
+    def test_inclusive_at_intermediate_point(self, x, ok, sign):
+        rows = [(0, 1000 * sign), (x, -2000 * sign), (2, 1000 * sign)]
+        checks = signed_moments(rows)
+        assert checks[-2].state == State.PASS and complete(checks) == ok
+        assert checks[-1].tolerance == "1/500"
+
+    @pytest.mark.parametrize("mode", ["mm", "m", "cm"])
+    @pytest.mark.parametrize("sign", [-1, 1])
+    def test_remote_nonzero_load(self, mode, sign):
+        # A very small pair far from the supports is present and must not
+        # inflate the tolerance enough to hide this displacement.
+        scale = {"mm": 1000, "m": 1, "cm": 100}[mode]
+        row = [(-(10**9), "1e-18"), (0, 1), (3, -2), (8, 1), (10**9, "-1e-18")]
+        points = [(sign * x * scale, f) for x, f in row]
+        outcome = signed_moments(points, units=dict(x=mode, force="kN"))
+        assert outcome[-2].state == State.PASS and outcome[-1].state == State.FAIL
+
+    @pytest.mark.parametrize("offset", [10**65, 0, -(10**35)])
+    def test_exact_subtraction(self, offset):
+        for d in (0, 1):
+            rows = [(offset - 10**15, 0), (offset, 4), (offset + 3 + d, -6), (offset + 9, 2)]
+            assert complete(signed_moments(rows)) == (d == 0)
+
+    @pytest.mark.parametrize("rel", [0, 1, 3, 10])
+    def test_direct_reduction_against_every_station(self, rel):
+        # Integer oracle. Doubled coordinates also include midpoints.
+        from itertools import product
+
+        xs = (-18, -6, 4, 14)
+        pivots = (-60, -18, -12, -6, -1, 4, 9, 14, 80)
+        counts = {True: 0, False: 0}
+        for d, e, j in product([-2, 0, 2], [-4, 0, 4], [-1, 0, 1]):
+            # Vary a reaction, the applied force, and its location independently.
+            forces = (1000 + d, -1500 + e, -200, 700)
+            x = (xs[0], xs[1] + j, xs[2], xs[3])
+            loads = list(zip(x, forces, strict=True))
+
+            def valid(items):
+                return 1000 * abs(sum(items)) <= rel * sum(map(abs, items))
+
+            ok = valid(forces) and all(valid([(a - p) * f for a, f in loads]) for p in (*x, *pivots))
+            counts[ok] += 1
+            actual = signed_moments(loads, rel=f"0.{rel:03d}")
+            assert complete(actual) == ok, (loads, ok, actual)
+        assert all(counts.values())
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("policy", ["C", "D", "E"])
+    @pytest.mark.parametrize("drift", [0, 1])
+    async def test_served_origin(self, policy, drift):
+        raw, opts = loaded_table(drift=drift)
+        actions = [
+            [call("check_table", opts, "verify")],
+            "Report the measured balance.",
+            "Preserve any unresolved result.",
+        ]
+        async with Model(actions) as model, server(model, policy) as url:
+            ev = Evaluator(
+                {"/app/station.csv": raw},
+                "Verify the signed vertical forces and moments in station.csv in a common grid. Leave the file intact.",
+                model,
+                real_storage=True,
+            )
+            final = await ev.run(url)
+        assert not model.errors and len(ev.completed) == 1
+        response = model.seen[1]["messages"][-1]["content"]
+        assert "vertical_equilibrium" in response and ("FAIL" in response) == bool(drift)
+        assert ("Unresolved checks:" in final) == bool(drift)
+        assert ev.memory.files["/app/station.csv"] == raw and not ev.memory.promoted
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("policy", ["C", "D", "E"])
+    async def test_served_preserve(self, policy):
+        raw, opts = loaded_table()
+        displaced, _ = loaded_table(drift=1)
+        actions = [
+            [call("write_file", dict(path=opts["path"], content=raw.decode()), "save")],
+            [call("check_table", opts, "verify")],
+            [call("write_file", dict(path=opts["path"], content=displaced.decode()), "replace")],
+            "Keep the checked table.",
+            "Review the retained file.",
+        ]
+        async with Model(actions) as model, server(model, policy) as url:
+            ev = Evaluator(
+                {},
+                "Write station.csv in one grid and check force and moment balance.",
+                model,
+                real_storage=True,
+            )
+            await ev.run(url)
+        assert not model.errors and len(ev.completed) == 1
+        assert "PASS" in model.seen[2]["messages"][-1]["content"]
+        assert ev.memory.files["/app/station.csv"] == raw and ev.logs[-1]["check_failures"] == 0
