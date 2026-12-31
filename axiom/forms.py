@@ -311,7 +311,7 @@ def describe(c: Contracts, *, schedule=False) -> Layout | None:
     return Layout(*choices[0], next(iter(rows), ""), sheet)
 
 
-def selectors(path, raw):
+def selectors(path, raw, *, identity=""):
     """Enumerate locators from the original labels, never a chosen numeric answer."""
     text = raw.decode("utf-8-sig")
     if "\x00" in text:
@@ -338,7 +338,13 @@ def selectors(path, raw):
         or any(n.strip() != n for n in names)
     ):
         raise ValueError("ambiguous source header")
-    keys = [n for k, n in lower.items() if k in ENTITY | ATTRIBUTE or subject(k)]
+    # Certain column names can denote either identifiers or quantities.
+    # The instruction, never the printed values, can disambiguate the name.
+    keys = [
+        n
+        for k, n in lower.items()
+        if k in ENTITY | ATTRIBUTE or subject(k) or (identity and k == identity)
+    ]
     measures = [n for k, n in lower.items() if n not in keys and k not in TITLE_FIELDS | {"unit"}]
     if not keys or not measures:
         raise ValueError("use explicit entity and field selectors")
@@ -361,11 +367,11 @@ def selectors(path, raw):
         raise ValueError("empty register")
 
 
-def index(blocks):
+def index(blocks, *, identity=""):
     groups = {}
     cache = {}
     for path, raw in blocks.items():
-        for loc in selectors(path, raw):
+        for loc in selectors(path, raw, identity=identity):
             readings = read_series(raw, loc, cache=cache)
             first = readings[0]
             locs, rows = groups.setdefault((first.field, first.entity), ([], []))

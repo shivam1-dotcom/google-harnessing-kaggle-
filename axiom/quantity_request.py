@@ -20,7 +20,7 @@ import taskbridge
 from .checks import State, result
 from .checks.sources import DRAFT, STALE, subject
 from .evidence import describe, exact_convert, exact_unit, expression
-from .forms import COLUMN, catalogued, extension, index, positive_inputs
+from .forms import COLUMN, ENTITY, catalogued, extension, index, positive_inputs
 from .io import sha
 from .project import Project, complete
 from .render import display
@@ -50,8 +50,9 @@ _SOURCE = re.compile(
     rf"(?:please )?(?:read|use) (?P<paths>{PATH}(?:(?:, | and |, and ){PATH}){{0,3}})",
     re.I,
 )
+_IDENTITIES = ENTITY | {"circuit", "station", "equipment"}
 _METHOD = re.compile(
-    r"(?:for (?P<key>id|tag|asset|member|component|circuit|station|part|item|equipment) "
+    rf"(?:for (?P<key>{NAME}) "
     r"(?P<entity>[A-Za-z0-9][A-Za-z0-9_/-]{0,49}), )?"
     rf"(?:(?:convert|express) (?P<field>{NAME}) (?:to|in) (?P<unit>{UNIT})"
     rf"|(?:calculate|compute|evaluate|find) (?P<target>{NAME})"
@@ -91,6 +92,8 @@ def request(c: Contracts) -> Request | None:
         rx.fullmatch(s) for rx, s in zip((_SOURCE, _METHOD, SCALAR), parts, strict=True)
     )
     if not start or not method or not out:
+        return None
+    if method["key"] and method["key"].lower() not in _IDENTITIES:
         return None
     sources = re.split(r", and |, | and ", start["paths"], flags=re.I)
     if len(sources) != len(c.sources) or {destination(p, c.workdir) for p in sources} != c.sources:
@@ -199,7 +202,7 @@ def calculate(c, blocks, spec):
         ):
             # A margin note could restrict use of the otherwise legible fields.
             raise ValueError("review unparsed lines before using a measurement")
-    groups = index(blocks)
+    groups = index(blocks, identity=spec.selector[0] if spec.selector else "")
     if not unambiguous(groups):
         raise ValueError("review source metadata")
     candidate = catalogued(c, groups, printed_units=True)
