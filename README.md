@@ -6,6 +6,8 @@ A single-worker harness for [Physical-Engineering’s Last Exam](https://github.
 
 **Try the [worked integration test](tests/test_integrated_delivery.py).** One revised measurement changes a schedule, workbook, report, drawing, model and memo before an application edit. The [verification guide](VERIFICATION.md) covers reproduction, policy comparisons and remaining failure cases.
 
+**Current checks.** The [combined Windows and Linux run](VERIFICATION.md#check-the-merged-worker) uses the same test identities on both systems. See the [offline operator guide](OPERATOR.md) before reviewing any private result. No PLE task has been attempted here.
+
 ## Start offline
 
 Use Git, uv and CPython 3.12 on a CPU. Keep the entry, the **unmodified** [kit at `40357c9`](https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3) and a private output directory as siblings named `axiomforge-x`, `ple` and `work`. The pure test suite needs no dataset, model, secrets or kit checkout. Several diagnostics require the pinned kit to read the actual configuration parser, protocol and public roster. Keep gated inputs out of CI.
@@ -104,6 +106,7 @@ Use `read_file` to navigate a complete task file. An optional `find` argument se
 
 A missing match on an extracted page says nothing about drawings, unexamined pages or OCR. Check `partial_rows`, `omitted_sheets`, `formula_cells` and `next` before relying on a table. The Word browsing preview reads paragraphs followed by table cells and omits headers, drawings and footers. Use the original file and an independent source check for a governing number. Search hits alone never authorize a repair.
 
+- If a route leads to a single JSON reading, include a printed station or equipment identifier in `match`. An array index alone cannot authorize moving to a different issue. A conflicting unit scale, changed dimension or missing member of a coupled calculation can require review. If a corrected difference stays exactly the same, the selective worker skips unchanged descendants while keeping their files in the transaction checks.
 - For a supported measurement the independent reader considers all eligible named inputs as a group. It can match records in CSV, TSV, JSON and XLSX and look for the same identified entity in labelled text, Word and PDF inputs. A previously omitted replacement needs a printed link to the earlier issue. Missing authority, conflicting active records or a partial search leave the result unresolved. The project read limit is 32,000,000 bytes, with at most 64 observations in one decision. The scheduler applies its limit to groups of optional checks. Required reads retain priority. Use explicit primary locators for complex layouts.
 - A labelled PDF search can inspect up to 256 pages when the task permits whole-document reading. A page restriction prevents an automatic whole-document search. Within a task the worker rereads the source bytes and can reuse the extraction for a matching digest and request. The cache holds at most 128 entries and 2 MiB of serialized evidence. A new task starts empty.
 

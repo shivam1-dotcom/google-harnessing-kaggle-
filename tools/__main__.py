@@ -75,6 +75,10 @@ def arguments():
             p.add_argument("--entry", type=Path, default=audit.ROOT)
             p.add_argument("--split", type=Path, default=WORK / "pilots.json")
             p.add_argument("--selection", choices=["first", "pilot", "frozen"], default="first")
+            p.add_argument(
+                "--expect-dataset-revision",
+                help="Check the full dataset commit in results.json. The kit still selects the revision.",
+            )
             p.add_argument("--url")
             p.add_argument("--env-file", type=Path)
             p.add_argument("--arm", choices=["A", "A-custom", *list("BCDE")])
@@ -153,7 +157,7 @@ def execute(args):
             {"imported": len(items), "verified_run_exports": sum(r["usable_output"] for r in items)}
         )
         return 0
-    rows = records.ledger_rows(args.ledger)
+    rows = [] if cmd == "release-check" and args.source_only else records.ledger_rows(args.ledger)
     if cmd == "compare":
         keys = records.read_json(args.population) if args.population else None
         diff = report.contrast(audit.roster(args.kit), rows, args.control, args.candidate, keys)

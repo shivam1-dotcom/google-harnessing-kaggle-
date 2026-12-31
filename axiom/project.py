@@ -558,16 +558,18 @@ class Project:
 
     def apply_corrections(self, cause, decisions) -> set[str]:
         """Use the same dependency invalidation before or after first publication."""
+        changed = set()
         affected = set()
+        already_stale = self.graph.stale.copy()
         for name in cause:
             choice = decisions[name]
             original = self.facts[name]
             if choice.exact is None:
                 raise Regression("missing exact authority")
-            if choice.exact == original.magnitude and original.revisions:
+            if choice.exact != original.magnitude:
+                changed.add(name)
+            elif original.revisions:
                 affected.update(p for p, spec in self.specs.items() if name in render.citations(spec))
-            else:
-                affected.update(self.graph.outputs(name))
             q = replace(
                 original.with_exact(choice.exact),
                 revisions=issue_ids(self.evidence[name], choice.proven) if original.revisions else (),
@@ -581,18 +583,31 @@ class Project:
             )
             self.facts[name] = q
             self.graph.put(q)
+        # Invalidate transitively for review, but propagate numerical changes
+        # in topological order. Two corrected readings can have the same
+        # difference. A second changed operand must still reach a later join.
         for key in self.calcs:
-            if "calc/" + key in self.graph.stale or self.policy == "C":
-                self.graph.confirm("calc/" + key)
+            step = "calc/" + key
+            if step not in self.graph.stale and self.policy != "C":
+                continue
+            self.graph.confirm(step)
+            if (
+                self.policy == "C"
+                or step in already_stale
+                or not changed.isdisjoint(self.graph.upstream[step])
+            ):
+                before = self.facts[key]
                 self.calculate(key)
-                self.graph.confirm(key)
                 self.recomputed.append(key)
+                if self.facts[key] != before:  # Includes the exact ratio behind the display.
+                    changed.add(key)
+            self.graph.confirm(key)
         for check in self.physical(probe=True):
             if check.state != State.PASS:
                 raise Regression(
                     "method is unreliable at the corrected operating point. " + check.reason
                 )
-        return affected
+        return affected | self.graph.direct_outputs(changed)
 
     async def verify_issue(self):
         """Honor an explicit no-draft condition on the first real destination."""
@@ -723,9 +738,16 @@ class Project:
                     raise ValueError("project exceeds memory budget")
             if guard:
                 versions = merge_versions(versions, await guard(proposed))
-            self.saved = await self.tx.replace(
-                proposed, before, lambda f: complete(self.validate(f)), dependencies=versions
-            )
+            # The transaction validates proposed, staged and reopened bytes.
+            # Keep only its last result and publish it only after success.
+            verified: list[Check] = []
+
+            def accepted(data):
+                nonlocal verified
+                verified = self.validate(data)
+                return complete(verified)
+
+            self.saved = await self.tx.replace(proposed, before, accepted, dependencies=versions)
         self.io.contracts.sources.update(
             loc["path"] for group in self.readings.values() for loc in group
         )
@@ -733,7 +755,7 @@ class Project:
             req = self.graph.nodes[stable("req", path)]
             self.io.contracts.declare(path, req.predicate, soft=req.strength == "soft")
         self.record_files()
-        self.checks = self.validate(self.saved)
+        self.checks = verified
 
     def record_files(self):
         self.reports.remember(self.saved)
@@ -814,7 +836,12 @@ class Project:
         self.graph.unconfirmed = set(self.graph.nodes)
 
     def reconcile(
-        self, sources: dict[str, str | None], observed: dict[str, str | None], blocked: set[str]
+        self,
+        sources: dict[str, str | None],
+        observed: dict[str, str | None],
+        blocked: set[str],
+        *,
+        record_endings=None,
     ) -> list[Check]:
         """Reconcile current evidence without rewriting the original transaction."""
         if not self.audit_complete:
@@ -871,7 +898,15 @@ class Project:
                 and node.path == path
                 and node.read_back == "PASS"
                 and node.version
-                and node.version == self.io.written.get(path) == observed.get(path)
+                and node.version == self.io.written.get(path)
+                and (
+                    node.version == observed.get(path)
+                    or (
+                        record_endings
+                        and path in record_endings
+                        and record_endings[path].equivalent(self, path, observed.get(path))
+                    )
+                )
                 and key not in self.graph.stale
             ):
                 if path not in blocked:
@@ -1037,9 +1072,10 @@ class Project:
         all_inputs = fork.readings
         if self.policy == "B":
             # The general reviewer must explicitly find the suspect input and
-            # propose its value. Do not discover other errors on its behalf.
+            # propose its value. Keep empty locators as known gaps without
+            # opening any additional unproposed readings on its behalf.
             fork.readings = {
-                k: v for k, v in all_inputs.items() if k in proposals or k in self.evidence
+                k: v for k, v in all_inputs.items() if k in proposals or k in self.evidence or not v
             }
         await fork._audit(proposals, guard)
         fork.readings = all_inputs
@@ -1081,10 +1117,16 @@ class Project:
                 if decisions[key].exact != proposed or decisions[key].state != State.PASS:
                     raise Regression("proposed value lacks governing evidence")
             prior = {c.key: c.state for c in previous}
+            # Filling a gap can release an earlier correction without another
+            # proposal for it. Require exactly the same governing source IDs
+            # (including locators and digests) and retain the manual B policy.
+            proven = {c.key: c.evidence for c in previous if c.state == State.FAIL and c.evidence}
             for c in sources:
-                if c.key.split("/", 1)[1] not in proposals and (
-                    c.state == State.FAIL or (prior.get(c.key) == State.PASS and c.state != State.PASS)
-                ):
+                if c.key.split("/", 1)[1] in proposals or c.state == State.PASS:
+                    continue
+                if c.state == State.FAIL and self.policy != "B" and proven.get(c.key) == c.evidence:
+                    continue
+                if c.state == State.FAIL or prior.get(c.key) in {State.PASS, State.FAIL}:
                     raise Regression("new evidence compromises another quantity")
         for c in sources:
             name = c.key.split("/", 1)[1]
@@ -1114,11 +1156,14 @@ class Project:
         if not complete(saved_checks):
             # Never silently discard a concurrent edit, even if a source correction is proven.
             return
-        cause = [
-            name
-            for c in sources
-            if c.state == State.FAIL and c.outputs and (name := c.key.split("/", 1)[1]) not in blocked
-        ]
+        differences = [c.key.split("/", 1)[1] for c in sources if c.state == State.FAIL and c.outputs]
+        missing = {c.key.split("/", 1)[1] for c in sources if c.state == State.UNKNOWN and c.outputs}
+        held = self.graph.blocked_corrections(
+            set(differences), missing | blocked.intersection(differences)
+        )
+        if proposals and held.intersection(proposals):
+            raise Regression("resolve the other inputs to this calculation before repair")
+        cause = [key for key in differences if key not in held]
         if not cause:
             if proposals and not any(prior.get("source/" + key) != State.PASS for key in proposals):
                 raise Regression("no new evidence or correction")
@@ -1127,11 +1172,22 @@ class Project:
             if proposals:
                 raise Regression("verification reserve reached")
             return
-        snapshot = copy.deepcopy((self.graph, self.facts))
+        before_graph, before_facts = copy.deepcopy((self.graph, self.facts))
         try:
             affected = self.apply_corrections(cause, decisions)
             new = dict(self.saved)
             for path, spec in self.specs.items():
+                # A literal Office document can have new ZIP timestamps but
+                # identical printed values. Templates and live formulas have
+                # additional obligations beyond the materialized cells.
+                if (
+                    path in affected
+                    and PurePosixPath(path).suffix.lower() in {".xlsx", ".docx"}
+                    and "template" not in spec
+                    and "_links" not in spec
+                    and render.material(spec, before_facts) == render.material(spec, self.facts)
+                ):
+                    affected.remove(path)
                 if path in affected or self.policy == "C":
                     raw = await self.compose(path, spec, self.saved[path])
                     self.regenerated.append(path)
@@ -1140,22 +1196,28 @@ class Project:
             corrected, _ = self.source_checks()
             corrected.extend(self.coordinate_checks()[0])
 
+            verified: list[Check] = []
+
             def accepted(data):
-                return prefer(self.initial, self.validate(data) + corrected)
+                nonlocal verified
+                verified = self.validate({**self.saved, **data}) + corrected
+                return prefer(self.initial, verified)
 
             if any(new[k] != self.saved[k] for k in new.keys() - affected):
                 raise Regression("unaffected output changed")
             # A check-only source can resolve a failed claim without changing
             # any output bytes. Still re-read its files and check all versions.
             reviewed = affected | {p for k in cause for p in self.graph.review_outputs(k)}
-            if not accepted(new) or not reviewed:
+            # The transaction always checks its candidate. A guard needs
+            # a separate check before it can inspect or alter the proposal.
+            if not reviewed or (guard and not accepted(new)):
                 raise Regression("no measurable improvement")
             candidate = {p: new[p] for p in sorted(reviewed)}
             retained = await guard(candidate) if guard else None
             saved = await self.tx.replace(
                 candidate,
                 {p: self.saved[p] for p in reviewed},
-                lambda data: accepted({**self.saved, **data}),
+                accepted,
                 dependencies=merge_versions(
                     self.source_versions,
                     {p: sha(raw) for p, raw in self.saved.items() if p not in reviewed},
@@ -1168,10 +1230,10 @@ class Project:
             self.saved.update(saved)
             self.repairs += int(bool(self.changed))
             self.record_files()
-            self.checks = self.validate(self.saved) + corrected
+            self.checks = verified
             self.findings(self.checks)
         except BaseException:
-            self.graph, self.facts = snapshot
+            self.graph, self.facts = before_graph, before_facts
             raise
 
     async def run(

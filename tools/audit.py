@@ -17,6 +17,8 @@ from pathlib import Path, PurePosixPath
 
 import yaml
 
+from . import dataset
+
 ROOT = Path(__file__).resolve().parents[1]
 KIT_SHA = "40357c967e22240509792623c54ffd4a61e044d3"
 DEFAULT_KIT = ROOT.parent / "ple"
@@ -97,6 +99,13 @@ def private_path(directory: Path, repo: Path = ROOT) -> Path:
 
 def digest(raw):
     return hashlib.sha256(raw).hexdigest()
+
+
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("ambiguous duplicate metadata field")
+    return fields
 
 
 def validate_config(kit: Path, entry: Path = ROOT):
@@ -182,7 +191,7 @@ def batch_reader(entry, blobs):
 
 
 def committed(kit: Path, entry: Path = ROOT):
-    from .provenance import snapshot
+    from .provenance import snapshot, verified_exports
 
     art, spec = load_kit(kit)
     revision = head(entry)
@@ -234,7 +243,17 @@ def committed(kit: Path, entry: Path = ROOT):
         or rv.provenance.get("dev_set") != "same"
     ):
         blockers.append("unverified or modified export")
-    manifest = json.loads(read("artifacts/manifest.json") or b"{}")
+    exports = {}
+    if rv.accepted and rv.usable and not blockers:
+        try:
+            manifest = json.loads(
+                read("artifacts/manifest.json") or b"{}", object_pairs_hook=unique_fields
+            )
+            exports = verified_exports(art, rv, manifest, dev_digest)
+            if set(exports) != set(rv.usable):
+                blockers.append("committed payload differs from the original export")
+        except ValueError:
+            blockers.append("invalid or inconsistent export manifest")
     return {
         "scope": "source and committed artifacts only, separate live stages required",
         "sha": revision,
@@ -253,7 +272,7 @@ def committed(kit: Path, entry: Path = ROOT):
         "warnings": rv.warnings,
         "artifact_problems": blockers,
         "provenance": rv.provenance,
-    }, {key: manifest.get("tasks", {}).get(key, {}) for key in rv.usable}
+    }, exports
 
 
 def origin_errors(exports: dict, records: list[dict]):
@@ -267,6 +286,11 @@ def origin_errors(exports: dict, records: list[dict]):
         if key in expected:
             errors.append("multiple selected origins for " + key)
         expected[key] = row
+    try:
+        if len({dataset.recorded(row) for row in expected.values()}) > 1:
+            errors.append("selected exports mix dataset revisions")
+    except ValueError:
+        errors.append("verify dataset identity against original results")
     if set(exports) != set(expected):
         errors.append("unmatched or missing tasks compared with selected run origins")
     for name in sorted(exports.keys() & expected.keys()):
@@ -277,6 +301,8 @@ def origin_errors(exports: dict, records: list[dict]):
             for k in ("run", "trial", "tree", "dev_set")
         ):
             errors.append("stale export provenance " + name)
+        if prev and current.get("payload_sha256") != prev.get("payload_sha256"):
+            errors.append("export content differs from the verified run " + name)
         if current.get("reward") != expected[name]["normalized_score"]:
             errors.append("score and export disagree " + name)
     return errors

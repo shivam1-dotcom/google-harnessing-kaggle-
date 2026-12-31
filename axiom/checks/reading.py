@@ -237,10 +237,7 @@ class Reader:
                 (loc, r)
                 for loc, r in sorted(explicit, key=lambda pair: pair[1].source.id)
                 if (loc.get("match") and PurePosixPath(r.source.path).suffix.lower() in TABLES)
-                or (
-                    (r.source.method == "labelled text" or loc.get("cell"))
-                    and any(subject(k) for k, _ in r.entity)
-                )
+                or any(subject(k) for k, _ in r.entity)
             ),
             None,
         )
@@ -250,14 +247,21 @@ class Reader:
         identified = any(subject(k) for k, _ in selected.entity)
         if selected.source.method == "labelled text" or locator.get("cell"):
             locator = {"match": dict(selected.entity), "field": selected.field}
+        elif not locator.get("match"):
+            # A single table row can print an identity even without a selector.
+            # Use it to find competing issues, never to choose a different row.
+            locator = {**locator, "match": dict(selected.entity)}
         formats = TABLES | TEXT if identified else TABLES
         known = {r.source.path for r in readings}
-        # The unit of evidence is a register, not just a file. The worker
-        # may cite one issue while a later approved tab supersedes it.
-        cited: dict[str, set[str]] = {}
+        # An addressed row may have a competing record in another worksheet,
+        # a sibling JSON register or the rest of an indexed JSON array.
+        cited: dict[str, set[str | tuple[str, ...]]] = {}
         for loc, reading in explicit:
             src = reading.source
-            if (
+            if src.method == "json" and reading.entity:
+                route = tuple(map(str, loc.get("json_path", ())))
+                cited.setdefault(src.path, set()).add(route)
+            elif (
                 loc.get("sheet")
                 and src.path.lower().endswith(".xlsx")
                 and any(subject(k) for k, _ in reading.entity)
@@ -344,9 +348,11 @@ class Reader:
             readings.extend(extra)
         elif extra:
             incomplete = True
-        if len(readings) > len(explicit) and any(loc.get("cell") for loc, _ in explicit):
-            # A hidden successor can invalidate a precise cell. It cannot
-            # silently retarget that address to a different record.
+        if len(readings) > len(explicit) and any(
+            not loc.get("match") and r.source.method != "labelled text" for loc, r in explicit
+        ):
+            # A competing issue can invalidate an exact cell or unfiltered
+            # record. Require an explicit reference to its replacement.
             proof = resolve(readings, selected.unit).proven
             if proof and set(proof).isdisjoint(r.source.id for _, r in explicit):
                 incomplete = True

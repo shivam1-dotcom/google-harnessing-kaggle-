@@ -17,6 +17,40 @@ python -m pytest -q tests/test_dc_limit.py tests/test_linked_action.py
 
 The example uses scripted proposals and temporary storage. The original run and a repeat from the reconstructed source ZIP gave the same measurements. The blank PDF page and character advances in `axiom/report-paper.pdf` and `axiom/report-fonts.json` were generated locally with ReportLab 4.4.10. The page uses standard PDF font names and contains no embedded font program. A local Poppler installation warned about its missing Symbol display font. The measured labels and bars remained visible on both inspected pages.
 
+## Check the merged worker
+
+The [tested source](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/981f8d3c5d5c473a91ac36e2f2e24f6eea060ad9) joins the [register and repair changes](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/96e29b0bff616da4a85c6446a5379d7bd2f8557c), the [operator changes](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/b5803a2aceef2987c8e2b1a438eb1dee0808102b) and the permission fix below. Its clean Windows run passed all 24 stages. The Windows suite and the unprivileged Linux guest each passed the same 6,729 tests. Two intentionally broken controls failed as expected on both systems. The Linux run took 1,392.235 seconds including setup, with the guest network disabled. The two suite totals cover the same test identities.
+
+For the most relevant regression checks, use the [locked environment](README.md#start-offline) and run these commands from the entry root.
+
+```bash
+python -m pytest -q tests/test_repair_transfer.py tests/test_repair_transfer_gaps.py tests/test_repair_transfer_registers.py tests/test_repair_transfer_selective.py
+python -m pytest -q tests/test_dispatch_permission.py tests/test_permission_context.py
+python -m pytest -q tests/test_operator_exports.py tests/test_operator_outcomes.py
+```
+
+### When a later reading should change a file
+
+A new setting-out survey can move two stations by the same amount. The coordinate table must change. The length between stations and the area computed from it should stay the same. An old record still present at an explicitly cited JSON index is a poor reason to undo a correct calculation. An approved successor needs a matching station and a printed revision link. An unresolved station blocks a coupled change while an unrelated reserve quantity can still be fixed.
+
+A separate comparison used 12 invented surveys with eight variations each. The observer computed integer reference values, checked the original and saved files through the in-memory bridge and counted unsupported replacements. Each policy saw the same inputs on the [earlier delivery](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/116d13273d96bb38329ebabcaa8837768e51d1a6) and the integrated worker. The 36 deliberately unresolved cases required deferral of the coupled change and a successful independent repair.
+
+| Synthetic survey check, per policy | Earlier | Integrated |
+|---|---:|---:|
+| Projects meeting all conditions | 12/96 | 96/96 |
+| Files correctly kept byte-for-byte | 204/228 | 228/228 |
+| Previously correct files damaged | 24 | 0 |
+
+Policies C and E each gained 84 cases and lost none. Across the 96 correct pairs on the integrated worker, C regenerated 384 files and recomputed 192 expressions. E regenerated 156 files and recomputed 60 expressions. Both promoted 156 changed files and made 3,516 file requests. The 59.4% reduction in regeneration establishes no savings in model calls, time or fees. The public tests above illustrate these mechanisms. The additional 96-case comparison is separate from the test suite.
+
+### Recheck permission at the moment of application
+
+A separate scripted check sent 12 jobs through the full worker and reopened the results on local storage. The earlier worker completed 9 correctly and attempted three unauthorized edits after a permission changed. The integrated worker passed all 12, with no unauthorized edit, missed authorized edit, duplicate or incorrect confirmation. In every job six related files changed and two remained untouched. The model and application were simulated. This exercise included a lost reply and changes to source and record contents after preview.
+
+### Review a completed evaluation
+
+Follow [the operator guide](OPERATOR.md) for the kit commands and version assumptions. The importer checks the attempt count, selected result rows, dataset revision, run manifest and export hashes. A missing result stays unmeasured. Re-import verified entries that lack file digests from the trusted original run into a fresh private ledger. Recording an attempt and obtaining a usable export are separate requirements.
+
 ## Check history
 
 ### Correction approval and branch checks

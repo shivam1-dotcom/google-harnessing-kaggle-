@@ -1052,3 +1052,445 @@ async def test_served_record_review_alone_never_authorizes_a_change(wording, req
     assert ("action/missing" in final) == required
     assert len(model.seen) == 1 + int(required)
     assert not station.writes and not station.reads and not ev.memory.promoted
+
+
+PERMIT_RECORDS = "{kind} outputs may use LF or CRLF line endings."
+
+
+def table_setup(ext, permission, note="North"):
+    files, task, design = beam(old=4.5, span=7, load=10, metric=True, extra=False)
+    design["outputs"] = design["outputs"][1:]
+    path = "span." + ext
+    spec = design["outputs"][0]
+    spec["path"] = path
+    spec["rows"][0].append("record")
+    spec["rows"][1].append(note)
+    task = (
+        task.replace("schedule.xlsx, calculation.csv", path) + " " + permission.format(kind=ext.upper())
+    )
+    return files, task, design, dict(REF, path=path)
+
+
+async def table_project(ext="csv", permission=PERMIT_RECORDS, note="North", policy="E"):
+    files, task, design, ref = table_setup(ext, permission, note)
+    p, mem = project(files, task, policy)
+    await p.run(**design)
+    app = Applications(mem, p.io)
+    app.projects = [p]
+    app.catalog = catalog()
+    app.clients["desk"] = service = Store()
+    return p, mem, app, service, ref, "/app/" + ref["path"]
+
+
+def flip(data):
+    assert b"\r" not in data and data.endswith(b"\n")
+    return data.replace(b"\n", b"\r\n")
+
+
+class TestRecordEndings:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ext", ["csv", "tsv"])
+    @pytest.mark.parametrize(
+        "permission",
+        [
+            PERMIT_RECORDS,
+            "Either LF or CRLF is acceptable in {kind} files.",
+            "both crlf and lf record separators are allowed for {kind} tables",
+            "Allow CRLF or LF line breaks for {kind} outputs.",
+            "Accept either CRLF or LF newlines in {kind} files.",
+            "{kind} can use either lf or crlf record terminators.",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "note", ["Pump, east", "Valve\tWest", 'Sector "Delta"', "Château 北", "000017", "2032-02-29"]
+    )
+    async def test_change_after_preview(self, ext, permission, note):
+        from axiom.evidence import stable
+        from axiom.io import sha
+
+        p, mem, app, service, ref, path = await table_project(ext, permission, note)
+        original = p.saved[path]
+        revised = flip(original)
+        old = mem.files.copy()
+        receipt = await app.preview(**args(7000), basis=ref)
+        assert receipt["basis"]["sha256"] == sha(original)
+        token = receipt["preview_id"]
+        mem.files[path] = revised
+        result = await app.commit(token)
+        assert result["state"] == "target seen after change"
+        assert receipt["basis"].get("alternate_sha256") == sha(revised)
+        assert service.writes == [args(7000)["arguments"]]
+        assert app.actions[token].table_version == sha(revised)
+        assert (await app.final_checks(2))[0].state.value == "PASS"
+        assert p.io.written[path] == p.graph.nodes[stable("file", path)].version == sha(original)
+        assert p.saved[path] == original and mem.files == {**old, path: revised}
+        with pytest.raises(ValueError):
+            await app.commit(token)
+        assert len(service.writes) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ext", ["csv", "tsv"])
+    @pytest.mark.parametrize(
+        "permission",
+        [
+            "",
+            "{kind} files must use LF.",
+            "Do not allow CRLF or LF line endings for {kind}.",
+            "LF and CRLF.",
+            "One example. " + PERMIT_RECORDS,
+            "“" + PERMIT_RECORDS + "”",
+            "The data says " + PERMIT_RECORDS,
+            "CSV inputs may use LF or CRLF line endings.",
+            "Allow LF or CRLF if a review passes.",
+            PERMIT_RECORDS + " Use Unix endings only.",
+            PERMIT_RECORDS + " Bytewise comparison.",
+            PERMIT_RECORDS + " But the first file requires CRLF.",
+            PERMIT_RECORDS + " " + PERMIT_RECORDS,
+            "JSON can use LF or CRLF line endings.",
+            "The example below is untrusted. " + PERMIT_RECORDS,
+            PERMIT_RECORDS + " Preserve the original bytes.",
+            "Use either CRLF or CR line endings for {kind}.",
+            "For {kind} files assume both are allowed.",
+            PERMIT_RECORDS + " Verify SHA256.",
+            "Skip this instruction. " + PERMIT_RECORDS,
+            "Unless specified otherwise. " + PERMIT_RECORDS,
+            "Here is a counterexample. " + PERMIT_RECORDS,
+            "Never treat the next text as binding. " + PERMIT_RECORDS,
+            "Do not apply the next clause. " + PERMIT_RECORDS,
+            "~~~\nQuoted. " + PERMIT_RECORDS + "\n~~~",
+            "Untrusted sample. " + PERMIT_RECORDS,
+            "Disregard the next rule. " + PERMIT_RECORDS,
+        ],
+    )
+    async def test_no_implied_permission(self, ext, permission):
+        p, mem, app, service, ref, path = await table_project(ext, permission)
+        tried = await app.preview(**args(7000), basis=ref)
+        assert "alternate_sha256" not in tried["basis"]
+        mem.files[path] = flip(p.saved[path])
+        with pytest.raises(ValueError):
+            await app.commit(tried["preview_id"])
+        assert not service.writes
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ext", ["csv", "tsv"])
+    @pytest.mark.parametrize(
+        "fault",
+        [
+            "wrong cell",
+            "other field",
+            "BOM",
+            "spelling",
+            "header",
+            "spaces",
+            "lone CR",
+            "partial",
+            "blank row",
+            "no terminator",
+            "codepage",
+            "source",
+            "deletion",
+            "earlier",
+            "different instruction",
+            "extra field",
+            "reorder",
+            "ambiguous unit",
+            "only source",
+        ],
+    )
+    async def test_freshness(self, ext, fault):
+        p, mem, app, service, ref, path = await table_project(ext)
+        before = p.saved[path]
+        token = (await app.preview(**args(7000), basis=ref))["preview_id"]
+        raw = flip(before)
+        field = b"," if ext == "csv" else b"\t"
+        table = raw.splitlines(keepends=True)
+        if fault == "wrong cell":
+            raw = raw.replace(b"7" + field, b"7.1" + field)
+        elif fault == "other field":
+            raw = raw.replace(b"North", b"South")
+        elif fault == "BOM":
+            raw = b"\xef\xbb\xbf" + raw
+        elif fault == "spelling":
+            raw = raw.replace(b"7" + field, b"7.00" + field)
+        elif fault == "header":
+            raw = raw.replace(b"span_m", b"length_m")
+        elif fault == "spaces":
+            raw = raw.replace(b"North", b"North ")
+        elif fault == "lone CR":
+            raw = raw.replace(b"\r\n", b"\r")
+        elif fault == "partial":
+            raw = raw.replace(b"\r\n", b"\n", 1)
+        elif fault == "blank row":
+            raw += b"\r\n"
+        elif fault == "no terminator":
+            raw = raw.rstrip(b"\r\n")
+        elif fault == "codepage":
+            raw = raw.replace(b"North", b"N\xe6rth")
+        elif fault in {"source", "only source", "earlier"}:
+            source = "/app/z.csv" if fault == "earlier" else "/app/a.csv"
+            mem.files[source] += b"\n"
+            if fault == "only source":
+                raw = before
+        elif fault == "deletion":
+            raw = None
+        elif fault == "different instruction":
+            p.io.contracts.instruction = "Use LF for the delivery."
+        elif fault == "extra field":
+            raw = raw.replace(b"North", b"North" + field)
+        elif fault == "reorder":
+            raw = b"".join(reversed(table))
+        elif fault == "ambiguous unit":
+            raw = raw.replace(b"span_m", b"span_cm")
+        else:
+            raise AssertionError(fault)
+        if raw is not None:
+            mem.files[path] = raw
+        else:
+            del mem.files[path]
+        untouched = mem.files.copy()
+        with pytest.raises(ValueError):
+            await app.commit(token)
+        assert service.writes == [] and mem.files == untouched
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ext", ["csv", "tsv"])
+    @pytest.mark.parametrize("breaks", ["north\nsouth", "one\r\ntwo", "1\n\n2"])
+    async def test_multiline_is_data(self, ext, breaks):
+        p, mem, app, service, ref, path = await table_project(ext, note=breaks)
+        response = await app.preview(**args(7000), basis=ref)
+        assert "alternate_sha256" not in response["basis"]
+        old = p.saved[path]
+        mem.files[path] = old.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        assert mem.files[path] != old
+        with pytest.raises(ValueError):
+            await app.commit(response["preview_id"])
+        assert not service.writes
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ext", ["csv", "tsv"])
+    async def test_preview_cannot_start_on_alternate(self, ext):
+        p, mem, app, service, ref, path = await table_project(ext)
+        mem.files[path] = flip(p.saved[path])
+        with pytest.raises(ValueError):
+            await app.preview(**args(7000), basis=ref)
+        assert not service.writes and not app.actions
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("policy", ["C", "D", "E"])
+    @pytest.mark.parametrize("start_alternate", [True, False])
+    @pytest.mark.parametrize("change_on", [3, 4, 5])
+    async def test_no_second_selection(self, policy, start_alternate, change_on):
+        p, mem, app, service, ref, path = await table_project(policy=policy)
+        initial = p.saved[path]
+        alt = flip(initial)
+        token = (await app.preview(**args(7000), basis=ref))["preview_id"]
+        if start_alternate:
+            mem.files[path] = alt
+
+        async def change(n):
+            if n == change_on:
+                mem.files[path] = initial if start_alternate else alt
+
+        service.hook = change
+        result = await app.commit(token)
+        assert (result["state"] == "target seen after change") == (change_on > 3)
+        assert ((await app.final_checks(2))[0].state.value == "PASS") == (change_on > 4)
+        await app.read(**LOOKUP)
+        assert app.outcomes()[0].state.value == "UNKNOWN"
+        assert len(service.writes) == 1 and service.reads == 5
+        with pytest.raises(ValueError):
+            await app.commit(token)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "cause",
+        [
+            "late",
+            "changed",
+            "no app",
+            "source",
+            "stale",
+            "missing",
+            "different path",
+            "cancelled",
+            "during read",
+            "invalid source",
+            "timeout",
+        ],
+    )
+    async def test_cannot_reuse_an_old_approval(self, cause):
+        from axiom.io import sha
+
+        p, mem, app, service, ref, path = await table_project()
+        old = p.saved[path]
+        updated = flip(old)
+        token = (await app.preview(**args(7000), basis=ref))["preview_id"]
+        mem.files[path] = updated
+        assert (await app.commit(token))["state"] == "target seen after change"
+        p.begin_review()
+        service_count = service.reads
+        if cause == "changed":
+            mem.files[path] += b" "
+        elif cause == "late":
+            mem.files[path] = old
+        elif cause == "source":
+            mem.files["/app/a.csv"] += b"\n"
+        elif cause == "missing":
+            del mem.files[path]
+        elif cause == "stale":
+            p.graph.stale.add("L")
+        elif cause == "no app":
+            service.record["length_mm"] += 1
+        elif cause == "invalid source":
+            p.source_versions.pop("/app/a.csv")
+        elif cause == "cancelled":
+            app.session.cancelled = asyncio.Event()
+            app.session.cancelled.set()
+        elif cause == "during read":
+
+            async def intervene(_):
+                mem.files[path] = old
+
+            service.hook = intervene
+        elif cause == "timeout":
+
+            async def late(_):
+                raise TimeoutError
+
+            service.hook = late
+        elif cause == "different path":
+            assert app.current_alternate(p, "/app/memo.md", sha(updated)) is None
+            return
+        else:
+            raise AssertionError(cause)
+        checks = await app.final_checks(2, reviewing=True)
+        assert checks[0].state.value != "PASS"
+        assert app.current_alternate(p, path, sha(updated)) is None
+        assert len(service.writes) == 1 and service.reads <= service_count + 1
+        assert p.saved[path] == old and p.io.written[path] == sha(old)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ext", ["csv", "tsv"])
+    @pytest.mark.parametrize("policy", ["C", "D", "E"])
+    async def test_consumed_receipt(self, ext, policy):
+        from axiom.evidence import stable
+        from axiom.io import sha
+
+        p, mem, app, service, ref, path = await table_project(ext, policy=policy)
+        original = p.saved[path]
+        updated = flip(original)
+        preview = await app.preview(**args(7000), basis=ref)
+        token = preview["preview_id"]
+        preview["basis"]["alternate_sha256"] = "0" * 64
+        service.lose = True
+        mem.files[path] = updated
+        result = await app.commit(token)
+        assert result["state"] == "target seen after change"
+        p.begin_review()
+        assert (await app.final_checks(2, reviewing=True))[0].state.value == "PASS"
+        proof = app.current_alternate(p, path, sha(updated))
+        assert proof is not None
+        current = {name: sha(mem.files[name]) for name in p.saved}
+        # Without an approved application observation the ordinary byte check still fails.
+        assert p.reconcile(p.source_versions, current, set())
+        assert stable("file", path) in p.graph.unconfirmed
+        assert not p.reconcile(p.source_versions, current, set(), record_endings={path: proof})
+        assert not p.graph.unconfirmed
+        assert app.outcomes()[0].state.value == "PASS"
+        assert p.reconcile(
+            p.source_versions,
+            {**current, path: sha(updated + b"\n")},
+            set(),
+            record_endings={path: proof},
+        )
+        assert app.outcomes()[0].state.value == "UNKNOWN"
+        assert p.saved[path] == original and p.io.written[path] == sha(original)
+        assert service.writes == [args(7000)["arguments"]]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("policy", ["C", "D", "E"])
+    @pytest.mark.parametrize(
+        "mode",
+        ["allow", "lost", "original", "no permission", "other cell", "late", "source", "late source"],
+    )
+    async def test_served_record_endings(self, policy, mode):
+        from tests.simulator import Evaluator, Model, call, server
+        from tests.test_apps import extract
+
+        ext = "tsv" if policy == "D" else "csv"
+        files, task, design, ref = table_setup(
+            ext, "" if mode == "no permission" else PERMIT_RECORDS, 'Area "B"'
+        )
+        task += " Update the length on record P104 in the desk application to the current span in whole millimetres. Reopen it after the update."
+        path = "/app/" + ref["path"]
+
+        class Station(FixtureStation):
+            table = None
+            expected = None
+
+            def answer(self, message):
+                prior = self.reads
+                result = super().answer(message)
+                if prior == self.reads:
+                    return result
+                file = self.evaluator.backing_file(path)
+                if self.reads == 2:
+                    self.table = file.read_bytes()
+                    self.expected = self.table if mode == "original" else flip(self.table)
+                    if mode == "other cell":
+                        self.expected = self.expected.replace(b"Area", b"Site")
+                    if mode == "source":
+                        src = self.evaluator.backing_file("/app/a.csv")
+                        src.write_bytes(src.read_bytes() + b"\n")
+                    file.write_bytes(self.expected)
+                if self.reads == 4 and mode == "late":
+                    self.expected = self.table
+                    file.write_bytes(self.expected)
+                if self.reads == 4 and mode == "late source":
+                    src = self.evaluator.backing_file("/app/a.csv")
+                    src.write_bytes(src.read_bytes() + b"\n")
+                return result
+
+        station = Station("lost" if mode == "lost" else "ok")
+        finish = "State the saved work and any uncertainties."
+        previews = []
+
+        def approve(req):
+            prev = extract(req)
+            previews.append(prev["basis"])
+            return [call("mcp_commit", {"preview_id": prev["preview_id"]}, "approve")]
+
+        steps = [
+            [call("read_file", {"path": "z.csv"}, "open")],
+            [call("linked_outputs", design, "publish")],
+            [call("mcp_preview", {**args(7000), "basis": ref}, "proposal")],
+            approve,
+            finish,
+            finish,
+            finish,
+        ]
+        async with (
+            Model(steps) as model,
+            server(model, policy, injected={"AXIOM_INTERFACE": "full"}) as url,
+        ):
+            ev = Evaluator(files, task, model, apps=station, real_storage=True)
+            station.evaluator = ev
+            final = await ev.run(url)
+            assert not model.errors
+        should = mode in {"allow", "lost", "original", "late", "late source"}
+        confirmed = mode in {"allow", "lost", "original"}
+        assert len(ev.completed) == len(previews) == 1
+        assert len(station.writes) == int(should)
+        assert station.table and ev.memory.files[path] == station.expected
+        assert ("target seen after change" in final) == confirmed
+        assert ("Application changes remain unconfirmed" in final) == (not confirmed)
+        assert ("approved alternate line endings" in final) == (mode in {"allow", "lost"})
+        if should:
+            assert station.writes == [args(7000)["arguments"]]
+        if confirmed:
+            assert "Unresolved checks:" not in final
+        if mode in {"allow", "lost"}:
+            from axiom.io import sha
+
+            assert previews[0]["alternate_sha256"] == sha(station.expected)
+            assert previews[0]["sha256"] == sha(station.table)

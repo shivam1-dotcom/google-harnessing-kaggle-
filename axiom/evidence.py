@@ -216,6 +216,39 @@ class Graph:
             )
         )
 
+    def direct_outputs(self, changed: set[str]) -> set[str]:
+        """Files consuming changed quantities directly, after exact recomputation."""
+        return {
+            node.path
+            for key in changed
+            for child in self.downstream.get(key, ())
+            if isinstance(node := self.nodes[child], Deliverable)
+        }
+
+    def blocked_corrections(self, candidates: set[str], unresolved: set[str]) -> set[str]:
+        """Hold joint calculations and checks until their operands can change together.
+
+        A held correction can itself be needed by a second calculation. Propagate
+        through pending changes, never through a confirmed common input or just
+        because two independent results appear in the same file.
+        """
+        if not candidates or not unresolved:
+            return set()
+        by_step = defaultdict(set)
+        for key in candidates:
+            for step in self.descendants(key):
+                if isinstance(self.nodes[step], Calculation):
+                    by_step[step].add(key)
+        held = unresolved.copy()
+        pending = list(held)
+        while pending:
+            for step in self.descendants(pending.pop()):
+                for key in by_step.pop(step, ()):
+                    if key not in held:
+                        held.add(key)
+                        pending.append(key)
+        return held & candidates
+
     def review_outputs(self, node: str) -> tuple[str, ...]:
         """Find deliveries that need rechecking, independently of rerendering."""
         if not self.checked:

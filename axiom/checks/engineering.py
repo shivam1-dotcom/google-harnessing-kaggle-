@@ -7,7 +7,6 @@ are taken from the rows. Nothing here certifies a standard or a safe design.
 from __future__ import annotations
 
 import csv
-import re
 from fractions import Fraction
 from functools import lru_cache
 from time import perf_counter
@@ -17,7 +16,16 @@ from . import Check, State, compare, feeder, result
 from .accumulation import SIGNALS, segment
 from .recalculation import RecalculationError, recalculate
 from .sheet_view import StoredNumber
-from .sources import Computed, Formula, measurement_rows, rows_from, table_records, workbook
+from .sources import (
+    Computed,
+    Formula,
+    heading_unit,
+    identifier,
+    measurement_rows,
+    rows_from,
+    table_records,
+    workbook,
+)
 from .statics import reduce_loads
 
 METHODS = {
@@ -92,15 +100,7 @@ def printed_unit(row: dict, column: str) -> str:
 
 
 def _label(column: str, printed: str, scalar: bool) -> str:
-    matches = re.findall(r"\[([^\]]+)\]|\(([^()]+)\)", column)
-    caption = next((a or b for a, b in reversed(matches)), None)
-    for a, b in matches[:-1]:
-        try:
-            prior = exact_unit(a or b)
-        except ValueError:
-            continue
-        if prior != exact_unit(caption):
-            raise ValueError("ambiguously scaled column")
+    caption = heading_unit(column)
     if printed and caption and exact_unit(printed) != exact_unit(caption):
         raise ValueError("unit labels disagree")
     if not printed and not caption and not scalar:
@@ -210,16 +210,7 @@ def invariant(
                 **base,
             )
         )
-        if method in {"rectangular_clearance", "two_support_actions"} and (
-            not frame or not frame_column
-        ):
-            return unknown("assert a common project frame")
-        if frame and (
-            not frame_column
-            or frame_column in {*columns.values(), id_column}
-            or any(r.get(frame_column) != frame for r in records)
-        ):
-            return unknown("mixed or unidentified frames")
+        spatial = method in {"rectangular_clearance", "two_support_actions", "vertical_equilibrium"}
         if method == "linear_accumulation":
             if len(records) < 2:
                 return unknown("need two or more samples")
@@ -227,11 +218,24 @@ def invariant(
             axes = tuple(unit(label(records[0], columns[k]))[2] for k in keys)
             if axes not in SIGNALS:
                 return unknown("unsupported coordinate, rate and total dimensions")
-            if axes[0] != "s" and (
-                not frame or not frame_column or frame_column in {*columns.values(), id_column}
-            ):
-                return unknown("specify a common spatial reference frame")
+            spatial = axes[0] != "s"
             required = dict(zip(keys, axes, strict=True))
+        if spatial or frame != "" or frame_column != "":
+            # A moment can balance numerically across unrelated origins. Require
+            # a real project reference, independent of row IDs, values and units.
+            try:
+                if not isinstance(frame, str) or identifier(frame) != frame:
+                    raise ValueError
+            except ValueError:
+                return unknown("specify an established common project frame")
+            reserved = {id_column, *columns.values(), *(columns[k] + "_unit" for k in required)}
+            if (
+                not isinstance(frame_column, str)
+                or not frame_column.strip()
+                or frame_column in reserved
+                or any(r.get(frame_column) != frame for r in records)
+            ):
+                return unknown("missing, reused or inconsistent project frame column")
         # Derive exact ratios from the supplied decimal lexemes. Neither measuring
         # a small difference nor comparing a hard limit may round a reading.
         # Only repeated unit metadata can be reused. Include the row's own
@@ -305,6 +309,37 @@ def invariant(
     return outcomes
 
 
+def _controlling_moment(
+    points: list[tuple[Fraction, Fraction]], resultant: Fraction, total: Fraction
+) -> tuple[Fraction, Fraction, Fraction]:
+    """Return the origin, residual and scale at the worst relative moment.
+
+    Use sorted, nonzero vertical loads at two or more distinct stations. Between
+    stations, each of +/- residual minus tolerance times the absolute moment
+    sum is linear. Outside the span neither can increase away from the span
+    if the force test holds. It therefore suffices to test all loaded stations.
+    """
+    prev = points[0][0]
+    moment = sum(f * (x - prev) for x, f in points)
+    scale = sum(abs(f) * (x - prev) for x, f in points)
+    pivot, worst, bound = prev, moment, scale
+    left = Fraction(0)
+    for x, f in points:
+        # Moving the datum increases all left arms and decreases the right
+        # arms. Update both sums once per station, including coincident loads.
+        if x != prev:
+            dx = x - prev
+            moment -= resultant * dx
+            scale += (2 * left - total) * dx
+            prev = x
+            # Compare exact ratios. For equal ratios report the tighter bound.
+            a, b = abs(moment) * bound, abs(worst) * scale
+            if a > b or (a == b and scale < bound):
+                pivot, worst, bound = x, moment, scale
+        left += abs(f)
+    return pivot, worst, bound
+
+
 def _evaluate(data, method, required, ids, prefix, base, tol):
     """Check one numerical interpretation of the saved, unit-normalized rows."""
     outcomes = []
@@ -346,15 +381,28 @@ def _evaluate(data, method, required, ids, prefix, base, tol):
             )
         return outcomes
     if method == "vertical_equilibrium":
-        if len(data) < 2 or len({p["x"] for p in data}) < 2:
-            return unknown("insufficient force locations")
-        forces = [p["force"] for p in data]
-        if not any(forces):
+        points = sorted((p["x"], p["force"]) for p in data if p["force"])
+        if not points:
             return unknown("all-zero free body")
-        origin = min(p["x"] for p in data)
-        moments = [p["force"] * (p["x"] - origin) for p in data]
-        near("vertical", sum(forces), 0, "N", sum(map(abs, forces)))
-        near("moment", sum(moments), 0, "N*m", sum(map(abs, moments)))
+        if points[0][0] == points[-1][0]:
+            return unknown("need at least two distinct loaded stations")
+        resultant = sum(f for _, f in points)
+        total = sum(abs(f) for _, f in points)
+        near("vertical", resultant, 0, "N", total)
+        pivot, moment, scale = _controlling_moment(points, resultant, total)
+        bound = tol * scale
+        outcomes.append(
+            compare(
+                prefix + "/moment",
+                abs(moment) <= bound,
+                moment,
+                0,
+                unit="N*m",
+                tolerance=str(bound),
+                reason=f"Controlling moment about x = {pivot} m in the common frame"[:512],
+                **base,
+            )
+        )
         return outcomes
     for key, row in zip(ids, data, strict=True):
         if method == "two_support_actions":
