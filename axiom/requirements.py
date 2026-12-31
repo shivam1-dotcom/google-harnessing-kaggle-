@@ -337,6 +337,45 @@ def source_opening(text: str, workdir: str) -> Opening | None:
     return Opening(path, sheet, tail.span("sheet"), bool(_CLOSED_SOURCE.match(text, tail.end())))
 
 
+_APPLICATION_NAME = r"(?:the )?(?:[\w-]+ ){0,3}(?:app|application)"
+_APP_POSITION = rf"(?:in|using|via|through|on) {_APPLICATION_NAME}"
+_RECORD_ACTION = re.compile(
+    rf"^(?:(?:you )?(?:must|shall) |please )?(?P<app>{_APP_POSITION},? )?(?:please )?"
+    r"(?:change|edit|update|set|revise|modify) (?P<object>.+)",
+    re.I,
+)
+_RECORD_WORDS = frozenset(
+    "a an the in at from on for of to by with as and or using id number no keeping format type "
+    "structure layout schema template style field fields history example data list table column".split()
+)
+_RECORD_ID = re.compile(r"\brecord (?:id |number |no )?([\w-]{1,80})(?=$|[ ,.!])", re.I)
+
+
+def application_edit(words: str) -> bool:
+    """Recognize an explicit requested edit for review, never to authorize a tool."""
+    if len(words) > 2048 or "?" in words:
+        return False
+    line = " ".join(words.split())
+    if any(pattern.search(line) for pattern in (NEGATED, SOFT, EXAMPLE, _CONDITIONAL)):
+        return False
+    verb = _RECORD_ACTION.match(line)
+    if not verb:
+        return False
+    target = verb["object"]
+    record = _RECORD_ID.search(target)
+    if not record or record.start() > 220:
+        return False
+    if record[1] != "A" and record[1].casefold() in _RECORD_WORDS:
+        return False
+    before = target[: record.start()].strip()
+    after = target[record.end() :].strip()
+    return bool(
+        verb["app"]
+        or re.fullmatch(_APPLICATION_NAME, before, re.I)
+        or re.match(rf"{_APP_POSITION}(?:[,.!]|$| (?:using|with|to|based on) )", after, re.I)
+    )
+
+
 def example_only(prefix: str) -> bool:
     start = max((m.end() for m in EXAMPLE.finditer(prefix)), default=0)
     if not start:
@@ -363,6 +402,18 @@ def directory_clause(line: str, workdir: str) -> tuple[str, str]:
     choices = []
     for m in _DIRECTORY.finditer(line):
         path = m["path"].strip("\"'\x60")
+        # A case-sensitive compound engineering unit can itself look like
+        # a relative folder. Treat only bare "in <unit>" as a scale. A
+        # directory noun, quote, "the", dot or slash prefix, trailing slash
+        # or another location word preserves an explicit path.
+        preposition, phrase = m[0].split(maxsplit=1)
+        if preposition.casefold() == "in" and phrase == path and "/" in path:
+            try:
+                unit(path)
+            except ValueError:
+                pass
+            else:
+                continue
         if not (m["kind"] or m["end"] or "/" in path):
             continue
         if not re.fullmatch(r"(?:\.?/)?[\w+ -]+(?:/[\w+ -]+)*/?", path):
@@ -750,7 +801,7 @@ class Contracts:
                 and (ACTION.search(words) or directive(words) or READ_ONLY.search(words))
             ):
                 context = ""
-            if any(
+            if application_edit(words) or any(
                 not prohibited(words[: m.start()])
                 and not SOFT.search(words[: m.start()])
                 and (m[0].lower() != "record in" or _LEAD.search(words[: m.start()]))
@@ -844,12 +895,14 @@ class Contracts:
                     folder
                     and relative
                     and (
-                        (deny and folder_role == "deny")
+                        (deny and folder_role in {"deny", "results"})
                         or (reading and folder_role == "read")
-                        or (not reading and writing and folder_role in {"write", "optional"})
+                        or (not reading and writing and folder_role in {"write", "optional", "results"})
                     )
                 ):
                     original = path
+                    if deny and folder_role == "results":
+                        result.denied.add(original)
                     if not path.startswith(folder + "/"):
                         try:
                             path = destination(posixpath.join(folder, name), workdir)
@@ -882,6 +935,18 @@ class Contracts:
                 if potential_zip and MEMBER.search(words[zip_start:]):
                     package = potential_zip
                 context = heading_role(words)
+                # A results heading supplies a location for explicit writes
+                # and prohibitions, not permission to write every listed name.
+                if (
+                    local
+                    and not context
+                    and re.fullmatch(
+                        r"\s*(?:#{1,6}\s+)?(?:(?:required|final)\s+)?results?(?:\s+files?)?\s*:\s*",
+                        words,
+                        re.I,
+                    )
+                ):
+                    context = "results"
                 directory = local
             elif listed and potential_zip:
                 # Inline member names consumed this item. A following sibling

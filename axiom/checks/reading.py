@@ -70,6 +70,7 @@ class Reader:
     touched: set[str] = field(default_factory=set)
     pdf_issues: dict[tuple, list | None] = field(default_factory=dict)
     planned_fields: list[str] = field(default_factory=list)
+    form_versions: dict[str, str] = field(default_factory=dict)
 
     def pdf_cache(self, *, register=False):
         # PendingFiles and FinalReads are views of the same task. Their
@@ -147,6 +148,7 @@ class Reader:
                         cache=self.parsed,
                         cited=cited.get(path),
                         only=only,
+                        form_version=self.form_versions.get(path),
                     )
             except (taskbridge.Cancelled, Exhausted):
                 raise
