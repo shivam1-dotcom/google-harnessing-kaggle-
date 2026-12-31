@@ -2119,7 +2119,7 @@ class Worker:
             and not self.session.mcp_servers
             and not self.review_specs
             and self.session.instruction == self.contracts.instruction == gate.rule.instruction
-            and self.contracts.sources == {gate.rule.source}
+            and self.contracts.sources == set(gate.rule.sources)
             and set(self.contracts.outputs) == set(gate.prior)
         )
 
@@ -2755,9 +2755,7 @@ class Worker:
             "status_verified": bool(
                 clean
                 and self.status_condition
-                and any(
-                    c.key == "issue_status/" + self.status_condition.rule.source for c in self.checks
-                )
+                and any(c.key == self.status_condition.rule.key for c in self.checks)
             ),
             "quantity_response": self.quantity_response,
             "quantity_saved": self.quantity_saved,
