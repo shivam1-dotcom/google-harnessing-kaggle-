@@ -18,6 +18,7 @@ from fractions import Fraction
 import taskbridge
 
 from .checks import State, result
+from .checks.arithmetic import display_value, recalculate
 from .checks.lumped import Group, Network
 from .checks.sources import DRAFT, STALE, subject
 from .evidence import describe, exact_convert, exact_unit, expression
@@ -332,25 +333,56 @@ class Offer:
             and self.preview() == other.preview()
         )
 
+    def matches_line(self, raw, target):
+        """Check one file against the independent result including requested precision."""
+        if not raw or len(raw) > 512:
+            return False
+        spec = self.spec
+        suffix = b" " + spec.unit.encode("utf-8") if spec.show_unit else b""
+        number = re.fullmatch(
+            rb"([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))" + re.escape(suffix) + rb"(?:\r?\n)?",
+            raw,
+        )
+        if not number:
+            return False
+        literal = number[1].decode("ascii")
+        digits = len(literal.partition(".")[2])
+        return (spec.places is None or digits == spec.places) and Fraction(literal) == target
+
     def verify(self, raw):
         """Compare one reopened line without using the worker's renderer or parser."""
         spec = self.spec
-        expected = self.expected.decode("utf-8").removesuffix("\n")
-        matched = False
-        if raw and len(raw) <= 512:
-            suffix = b" " + spec.unit.encode("utf-8") if spec.show_unit else b""
-            number = re.fullmatch(
-                rb"([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))" + re.escape(suffix) + rb"(?:\r?\n)?",
-                raw,
+        try:
+            exact = recalculate(spec.formula, self.fields, spec.unit)
+            answer = self.project.facts["result"]
+            agrees = answer.unit == spec.unit and answer.magnitude == exact
+            target = display_value(exact, spec.places)
+            if spec.network:
+                agrees = agrees and spec.network.matches(target)
+        except (ArithmeticError, KeyError, ValueError, TypeError):
+            return result(
+                "requested_quantity/" + spec.path,
+                State.UNKNOWN,
+                "could not reconstruct the expression",
+                "checked calculation",
+                unit=spec.unit,
+                evidence=tuple(sorted(self.versions)),
+                outputs=(spec.path,),
+                reason="Review the selected measurements, expression and units.",
             )
-            if number:
-                literal = number[1].decode("ascii")
-                digits = len(literal.partition(".")[2])
-                matched = (spec.places is None or digits == spec.places) and (
-                    Fraction(literal) == Fraction(expected.split()[0])
-                )
-                if matched and spec.network:
-                    matched = spec.network.matches(Fraction(literal))
+        if not agrees or not self.matches_line(self.expected, target):
+            return result(
+                "requested_quantity/" + spec.path,
+                State.FAIL,
+                "calculation or preview differs from the independent reading",
+                "agreement on exact value and display",
+                unit=spec.unit,
+                outputs=(spec.path,),
+                evidence=tuple(sorted(self.versions)),
+                reason="Check field binding and recompute before saving.",
+            )
+        expected = self.expected.decode("utf-8").removesuffix("\n")
+        matched = self.matches_line(raw, target)
         return result(
             "requested_quantity/" + spec.path,
             State.PASS if matched else State.FAIL,
@@ -410,6 +442,8 @@ class Offer:
     async def guard(self, proposed, retain):
         if proposed != {self.spec.path: self.expected}:
             raise Regression("the reviewed result changed")
+        if self.verify(self.expected).state != State.PASS:
+            raise Regression("the calculation could not be confirmed")
         return merge_versions(self.versions, await retain(proposed))
 
     def receipt(self):
@@ -417,6 +451,8 @@ class Offer:
         if not project.audit_complete or not complete(project.checks) or project.graph.pending():
             return ""
         if project.saved != {self.spec.path: self.expected} or project.source_versions != self.versions:
+            return ""
+        if self.verify(project.saved[self.spec.path]).state != State.PASS:
             return ""
         value = display(project.facts["result"], self.spec.places, fixed=self.spec.places is not None)
         line = f"Verified {self.spec.target} = {value} {self.spec.unit} using {self.spec.formula}."
@@ -475,6 +511,8 @@ async def prepare_quantity(io, budget, policy, *, condition=None):
         if not complete(project.validate({spec.path: expected})):
             return None
         offer = Offer(project, spec, versions, fields, expected)
+        if offer.verify(expected).state != State.PASS:
+            return None
         if len(offer.preview()) <= 3500 and budget.left - budget.reserve >= 3:
             return offer
     except (
