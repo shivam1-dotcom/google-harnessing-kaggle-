@@ -1,0 +1,14 @@
+# Copyright 2026 Google LLC. Apache-2.0. Adapted from custom-openai, see NOTICE.
+name: axiomforge-x
+model_api: google-cloud/gemini-4-neon
+install: >-
+  uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+serve: /opt/harness/venv/bin/python {src}/serve.py
+env:
+  REASONING_EFFORT: "xhigh"
+  AXIOM_POLICY: "E"
+  AXIOM_TOKEN_CAP: "100000000"
+  MAX_OUTPUT_TOKENS: "24000"
+  COMPACT_AT_TOKENS: "90000"
+  PYTHONDONTWRITEBYTECODE: "1"
