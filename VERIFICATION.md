@@ -101,6 +101,24 @@ print("Six passing checks, including two binary workbooks")
 
 This short check reports its own six outcomes. It does not perform the full cross-platform comparison. Keep generated XML outside Git because the labels can include complete file contents.
 
+## Which development set was evaluated?
+
+No development task has been graded here. A loader returning a table would still leave the evaluation and artifact export to the [competition kit](https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3). Google supplies each task as a directory for Harbor. Follow the [dataset card](https://huggingface.co/datasets/google/physical-engineerings-last-exam) for individual access, attribution and permitted use. Keep the data private and use it only for permitted inference. Do not train, fine-tune or distill on it.
+
+On 31 December 2026, an anonymous metadata comparison found 29 task directories under each of two revisions. Seven directories differed by file metadata. Matching task names alone cannot establish a matched comparison.
+
+| Public metadata source | Hugging Face revision |
+|---|---|
+| [Kit roster at export](https://github.com/google-research/ple/blob/40357c967e22240509792623c54ffd4a61e044d3/eval/dev_set.yaml) | `b3857a3fea39a695e18f845d4a88f29442e96e75` |
+| Hub main when checked | `a10b6d1b56534e2b029615b9df903e13d0a20ad7` |
+
+No task body was used to obtain this count. The Hub returned `401 GatedRepo` for anonymous access. The Python `datasets` loader raised `DatasetNotFoundError`. Neither response is a measured zero.
+
+1. After personal approval, configure an account read token privately for the kit. Keep credentials out of source, model inputs, command history and reports.
+2. Use the [official runner](https://github.com/google-research/ple/blob/40357c967e22240509792623c54ffd4a61e044d3/eval/run.py#L838-L962) for the actual evaluation. Check the selected commit even when the network is unavailable. The runner may reuse a completed cache.
+3. Read `tasks_repo` and `tasks_revision` from each run's `results.json`. Confirm the repository is `google/physical-engineerings-last-exam`. Keep different revisions in separate groups. A local `--tasks-dir` records a path and needs independent evidence of its contents. Never substitute the roster's export revision for an unknown one.
+4. Compare only verified records. [The comparison code](tools/report.py) checks configuration within each run, between repeats and across arms. Review every exported task against its generating run before making a submission claim.
+
 ## Baseline limitations
 
 - The original two-wire check can accept a reported drop just over a hard limit when the recomputed value is on the boundary. Check both values against the stated maximum.
