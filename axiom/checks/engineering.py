@@ -7,7 +7,6 @@ are taken from the rows. Nothing here certifies a standard or a safe design.
 from __future__ import annotations
 
 import csv
-import re
 from fractions import Fraction
 from functools import lru_cache
 from time import perf_counter
@@ -17,7 +16,16 @@ from . import Check, State, compare, feeder, result
 from .accumulation import SIGNALS, segment
 from .recalculation import RecalculationError, recalculate
 from .sheet_view import StoredNumber
-from .sources import Computed, Formula, identifier, measurement_rows, rows_from, table_records, workbook
+from .sources import (
+    UNIT_MARK,
+    Computed,
+    Formula,
+    identifier,
+    measurement_rows,
+    rows_from,
+    table_records,
+    workbook,
+)
 from .statics import reduce_loads
 
 METHODS = {
@@ -92,7 +100,7 @@ def printed_unit(row: dict, column: str) -> str:
 
 
 def _label(column: str, printed: str, scalar: bool) -> str:
-    matches = re.findall(r"\[([^\]]+)\]|\(([^()]+)\)", column)
+    matches = UNIT_MARK.findall(column)
     caption = next((a or b for a, b in reversed(matches)), None)
     for a, b in matches[:-1]:
         try:

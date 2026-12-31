@@ -17,7 +17,16 @@ from pathlib import PurePosixPath
 from time import perf_counter
 from typing import Any
 
-from ..evidence import Quantity, Source, decimal_view, describe, exact_convert, number, stable, unit
+from ..evidence import (
+    Quantity,
+    Source,
+    decimal_view,
+    describe,
+    exact_convert,
+    exact_unit,
+    number,
+    stable,
+)
 from ..jsondata import decode
 from . import Check, State, compare
 from .sheet_view import ConcealedSheet, SheetVisibility, StoredNumber, TablePosition
@@ -329,8 +338,21 @@ def entity_fields(row: dict, match: dict, field: str) -> tuple[tuple[str, str], 
     return tuple(sorted(selected.items()))
 
 
+# A parenthesized unit can itself contain a grouped denominator, e.g.
+# "U (kW/(m²·K))". Extract the entire caption before testing its scale.
+# Only the measurement name may be folded. The unit grammar is case sensitive.
+UNIT_MARK = re.compile(r"\[([^\[\]]+)\]|\((?=[^)])([^()]*(?:\([^()]*\)[^()]*)?)\)")
+UNIT_SUFFIX = re.compile(r"(?:" + UNIT_MARK.pattern + r")\Z")
+
+
+def metric(name: str) -> str:
+    name = name.strip()
+    mark = UNIT_SUFFIX.search(name)
+    return (name[: mark.start()].rstrip() if mark else name).casefold()
+
+
 def _measurement(digest, path, row, selector, method, raw_value, label, field, match) -> Reading:
-    unit(label)
+    exact_unit(label)
     status = _metadata(row, "status").casefold()
     revision = _metadata(row, "revision")
     supersedes = _metadata(row, "supersedes")
@@ -354,14 +376,12 @@ def _measurement(digest, path, row, selector, method, raw_value, label, field, m
     )
     # A printed unit can change with the issue. The measured quantity and
     # physical asset cannot. Keep identifiers case-sensitive, including zeros.
-    metric = field.strip().casefold()
-    if method != "labelled text":
-        metric = re.sub(r"\s*(?:\[[^\]]+\]|\([^()]+\))\s*$", "", metric).strip()
-    if not metric:
+    name = field.strip().casefold() if method == "labelled text" else metric(field)
+    if not name:
         raise ValueError("missing measurement name")
     if isinstance(raw_value, Computed):
-        return Reading(source, raw_value.exact, label, metric, entity, raw_value)
-    return Reading(source, number(raw_value), label, metric, entity)
+        return Reading(source, raw_value.exact, label, name, entity, raw_value)
+    return Reading(source, number(raw_value), label, name, entity)
 
 
 class RecordIndex:
@@ -559,14 +579,17 @@ def records_to_readings(
             declared = _metadata(row, unit_field.strip().casefold())
             if not declared:
                 raise ValueError("missing requested unit field")
-            if label and unit(label) != unit(declared):
+            if label and exact_unit(label) != exact_unit(declared):
                 raise ValueError("unit columns disagree")
             label = declared
         # A second, contradictory label is a data conflict even for two
         # units with the same dimensions. Never silently pick one scale.
-        for square, rounded in re.findall(r"\[([^\]]+)\]|\(([^()]+)\)$", field):
-            caption = (square or rounded).strip()
-            if label and unit(label) != unit(caption):
+        heading = field.rstrip()
+        for mark in UNIT_MARK.finditer(heading):
+            if mark[1] is None and mark.end() != len(heading):
+                continue
+            caption = (mark[1] or mark[2]).strip()
+            if label and exact_unit(label) != exact_unit(caption):
                 raise ValueError("field and row unit labels disagree")
             label = label or caption
         if not label:

@@ -11,14 +11,11 @@ from .sources import (
     TITLE_FIELDS,
     RecordIndex,
     identifier,
+    metric,
     records_to_readings,
     resolve,
     subject,
 )
-
-
-def metric(name: str) -> str:
-    return re.sub(r"\s*(?:\[[^\]]+\]|\([^()]+\))\s*$", "", name.strip().casefold()).strip()
 
 
 def units(name: str) -> bool:

@@ -26,6 +26,7 @@ from .sources import (
     WorkbookRecords,
     document,
     guard_zip,
+    metric,
     read_series,
     records_to_readings,
     rows_from,
@@ -56,13 +57,6 @@ class Register:
         if not self._aligned_view:
             self._aligned_view[labels] = view
         return view
-
-
-def _metric(caption: str) -> str:
-    # Unit changes are permitted, but both printed units will be checked by
-    # records_to_readings and resolve. Match the normalized Reading.field,
-    # including its case fold. Asset identifier values remain case sensitive.
-    return re.sub(r"\s*(?:\[[^\]]+\]|\([^()]+\))\s*$", "", caption.strip()).strip().casefold()
 
 
 def _json_tables(raw: bytes):
@@ -290,14 +284,14 @@ def discover(
         tables = read_tables(raw, path, form_fields=form_fields)
         if len(cache) < 8 and sum(len(r) for t in tables for r in t.rows) <= MAX_CELLS:
             cache[cache_key] = tables
-    expected = _metric(anchor.get("field", "value"))
+    expected = metric(anchor.get("field", "value"))
     found = []
     for table in tables:
         rows = table.view(anchor["match"])
         # Only material columns in rows with the requested entity can bear
         # evidence. A different attribute in a separate table is irrelevant.
         candidates = {k for _, row in rows.select(anchor["match"]) for k in row}
-        columns = {k for k in candidates if _metric(k) == expected}
+        columns = {k for k in candidates if metric(k) == expected}
         if not columns:
             continue
         if len(columns) != 1:
