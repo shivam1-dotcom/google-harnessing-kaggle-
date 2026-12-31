@@ -1,6 +1,6 @@
 # Checking AxiomForge X
 
-The [baseline import](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/e73e7fef6dab52a33c885cf18d447cd17426fc74) has the same source tree as [the offline baseline](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/b08d9d11063a93e47fbe6e11dc73e8c823fa8ec2). These results describe that tree. The examples use invented inputs. No official task, grader, development export, sponsored inference or submission is represented here.
+The [baseline import](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/e73e7fef6dab52a33c885cf18d447cd17426fc74) has the same source tree as [the offline baseline](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/b08d9d11063a93e47fbe6e11dc73e8c823fa8ec2). The matched baseline table describes that tree. Each subsequent check identifies its own revision. The examples use invented inputs. No official task, grader, development export, sponsored inference or submission is represented here.
 
 ## Integrated worker
 
@@ -22,6 +22,8 @@ The example uses scripted proposals and temporary storage. The original run and 
 ### Mixed engineering files and application edits
 
 [690c5f8](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/690c5f80438a6da2cdd71236fac4b40a513cd7fa) passed 5,694 tests on a fresh Windows checkout. This includes all 4,343 baseline identities and 22 combined checks. Earlier checks recur in later suites. Do not add their totals. A disconnected verifier caused the two expected failures and absent exports blocked the release check.
+
+The 270-file source archive from that commit also passed all 5,694 tests in an unprivileged x86-64 Linux guest with no network interface. A host-side reader checked the test identities against the Windows run. The guest ran the pinned kit validator and local scripted sessions for plain files, linked delivery, an application edit and cancellation. Both negative controls failed on the expected assertion when verification was disconnected. The entire guest job took 1,295.312 seconds, including setup. This timing covers the local checks only. No model ran in this guest.
 
 The targeted electrical controls improved from 75/112 to 112/112 before integration. Some tests check error handling and explanations. The three served cases that passed before became nine out of nine. The separate application comparison prevented six incorrect edits, but it also withheld three valid edits when a spreadsheet changed record separators. The initial integrated version still requires exact bytes. Coordinate frames, moment balance and quoted directory headings have separate failure cases described below.
 
