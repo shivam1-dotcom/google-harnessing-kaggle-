@@ -62,6 +62,45 @@ All 64 initial deliveries were internally consistent. All 64 retained the origin
 
 The baseline software suite passed 4,343 tests on Windows and in an unprivileged Linux guest. Those tests include controlled faults and service fixtures. The model specified in [the proposed configuration](submission.yaml) remains untested on the sponsored route.
 
+## Check the binary workbook fixtures
+
+A Windows and Linux comparison can give different test names even on identical code. Two register tests put a generated workbook in a parameter. ZIP and Office creation timestamps change during collection. Also, the default pytest display can print a line feed and the two characters `\n` identically.
+
+In the first portable Linux check the test process exited successfully but the identity reader could not decode one workbook. The transfer failed. The original label was unavailable, so the precise cause remains uncertain. After explicit escaping, an independent clean installation completed all 28 local stages. The 4,343 baseline test identities matched the Windows set. The comparison retained workbook member names, their order and their contents, allowing the creation and modification timestamps to vary. It continued to require the original identity digest.
+
+To exercise the six register cases, save this example outside the checkout and run it with the development interpreter **from the repository root**. Use a fresh output directory. This hook changes how pytest displays binary parameters. Escaping every single byte can exceed the Windows environment variable limit. Keep ordinary printable ASCII and escape the backslash itself.
+
+```python
+from pathlib import Path
+from types import ModuleType
+from xml.etree import ElementTree
+import pytest
+
+
+def pytest_make_parametrize_id(config, val, argname):
+    if argname == "raw" and isinstance(val, bytes) and val.startswith(b"PK\x03\x04"):
+        return "".join(chr(b) if 32 <= b < 127 and b != 92 else f"\\x{b:02x}" for b in val)
+    return None
+
+
+out = Path("../work/register-check-01").resolve()
+out.mkdir(parents=True, exist_ok=False)
+xml = out / "results.xml"
+selection = "tests/test_registers.py::test_invalid_or_oversized_register_cannot_clear"
+plugin = ModuleType("worksheet_labels")
+plugin.pytest_make_parametrize_id = pytest_make_parametrize_id
+code = pytest.main(["-q", "--junitxml", str(xml), selection], plugins=[plugin])
+if code:
+    raise SystemExit(code)
+cases = ElementTree.parse(xml).findall(".//testcase")
+books = [c for c in cases if "extra.xlsx-" in c.get("name", "")]
+if len(cases) != 6 or len(books) != 2 or any(len(c) for c in cases):
+    raise SystemExit("Check the test population and XML")
+print("Six passing checks, including two binary workbooks")
+```
+
+This short check reports its own six outcomes. It does not perform the full cross-platform comparison. Keep generated XML outside Git because the labels can include complete file contents.
+
 ## Baseline limitations
 
 - The original two-wire check can accept a reported drop just over a hard limit when the recomputed value is on the boundary. Check both values against the stated maximum.
