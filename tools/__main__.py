@@ -157,7 +157,7 @@ def execute(args):
             {"imported": len(items), "verified_run_exports": sum(r["usable_output"] for r in items)}
         )
         return 0
-    rows = records.ledger_rows(args.ledger)
+    rows = [] if cmd == "release-check" and args.source_only else records.ledger_rows(args.ledger)
     if cmd == "compare":
         keys = records.read_json(args.population) if args.population else None
         diff = report.contrast(audit.roster(args.kit), rows, args.control, args.candidate, keys)
