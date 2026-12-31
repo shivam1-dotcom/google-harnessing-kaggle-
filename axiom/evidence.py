@@ -365,7 +365,24 @@ _units(
 )
 _units((2, 1, -3, 0, 0), "W", {"mW": ".001", "W": "1", "kW": "1000", "MW": "1e6"})
 _units((2, 1, -3, -1, 0), "V", {"V": "1", "mV": ".001", "kV": "1000"})
-_units((2, 1, -3, -2, 0), "ohm", {"ohm": "1", "Ω": "1", "mΩ": ".001"})
+# Keep the prefix literal. In particular, mΩ and MΩ differ by nine orders
+# of magnitude. The same spelling rules apply to measurements per length.
+_units(
+    (2, 1, -3, -2, 0),
+    "ohm",
+    {
+        label: factor
+        for factor, labels in (
+            ("1e-6", "µΩ μΩ µohm μohm microohm microohms"),
+            ("1e-3", "mΩ mohm mohms milliohm milliohms"),
+            ("1", "Ω ohm ohms"),
+            ("1e3", "kΩ kohm kohms kilohm kilohms kiloohm kiloohms"),
+            ("1e6", "MΩ Mohm Mohms megohm megohms megaohm megaohms"),
+            ("1e9", "GΩ Gohm Gohms gigaohm gigaohms"),
+        )
+        for label in labels.split()
+    },
+)
 _units(
     (1, 1, -3, -2, 0),
     "ohm/m",
