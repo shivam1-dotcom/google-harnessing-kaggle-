@@ -413,7 +413,9 @@ def _evaluate(data, method, required, ids, prefix, base, tol):
                 continue
             drop = 2 * amps * row["resistance_per_m"] * length
             near(key + "/drop", row["drop"], drop, "V")
-            percent = 100 * drop / row["nominal"]
+            # Agreement can be approximate. The project maximum applies to
+            # both the saved value and the independent calculation.
+            percent = 100 * max(row["drop"], drop) / row["nominal"]
             test(key + "/limit", percent <= row["limit"], percent, row["limit"], "%")
             capacity = row["ampacity"] * row["factor"]
             test(key + "/derated", amps <= capacity, amps, capacity, "A")

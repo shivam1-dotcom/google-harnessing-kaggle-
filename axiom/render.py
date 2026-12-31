@@ -139,6 +139,10 @@ def render(spec: dict, facts: dict[str, Quantity], previous: bytes | None = None
                 files[name] = render(child, facts)
         return pack(files)
     body = material(spec, facts)
+    if "template" in spec:
+        from .workbook_template import render as fill_form
+
+        return fill_form(spec, facts, body)
     if ext in {".csv", ".tsv"}:
         out = io.StringIO(newline="")
         csv.writer(out, delimiter="\t" if ext == ".tsv" else ",", lineterminator="\n").writerows(body)
@@ -214,6 +218,16 @@ def verify(spec: dict, raw: bytes | None, facts: dict[str, Quantity]):
             for c in verify(m, files[m["path"]], facts)
         ]
     value = material(spec, facts)
+    if "template" in spec:
+        from .checks.template import verify as check_form
+        from .workbook_template import claims
+
+        return check_form(
+            spec,
+            raw,
+            claims(spec, facts, value),
+            worksheet.obligations(spec, facts) if "_links" in spec else {},
+        )
     kwargs = {"expected_rows": value} if isinstance(value, list) else {"expected_text": value}
     rules = worksheet.obligations(spec, facts) if "_links" in spec else None
     checks = inspect_file(

@@ -2,6 +2,29 @@
 
 The [baseline import](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/e73e7fef6dab52a33c885cf18d447cd17426fc74) has the same source tree as [the offline baseline](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/b08d9d11063a93e47fbe6e11dc73e8c823fa8ec2). These results describe that tree. The examples use invented inputs. No official task, grader, development export, sponsored inference or submission is represented here.
 
+## Integrated worker
+
+Start with [the combined example](tests/test_integrated_delivery.py). The measurement changes from 4 to 5 m while the width stays at 2 m. This takes the area from 8 to 10 m². Adding 12.5% raises the corrected requirement to 11.25 m².
+
+```sh
+python -m pytest -q tests/test_integrated_delivery.py
+python -m pytest -q tests/test_dc_limit.py tests/test_linked_action.py
+```
+
+- **Evidence.** The [project reader](axiom/project.py) tracks two issues and relates a proposed application edit to its saved [measurement](axiom/action_basis.py). A conflicting approval prevents the worker from choosing a length.
+- **Verification.** The worker checks the formula cells and preserved layout in the [workbook](axiom/checks/template.py), the [printed totals and bars](axiom/checks/report.py) and the [geometry](axiom/checks/envelope_geometry.py). It checks both the computed and the reported voltage drop against a hard project limit.
+- **Repair.** In the packaged exercise the worker regenerated six files and retained two unaffected outputs. It issued a single 5,000 mm edit to the simulated record. A lost reply calls for a fresh observation. A later source change can leave the result unresolved because application state and files cannot be committed atomically.
+
+The example uses scripted proposals and temporary storage. The original run and a repeat from the reconstructed source ZIP gave the same measurements. The blank PDF page and character advances in `axiom/report-paper.pdf` and `axiom/report-fonts.json` were generated locally with ReportLab 4.4.10. The page uses standard PDF font names and contains no embedded font program. A local Poppler installation warned about its missing Symbol display font. The measured labels and bars remained visible on both inspected pages.
+
+## Check history
+
+### Mixed engineering files and application edits
+
+[690c5f8](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/690c5f80438a6da2cdd71236fac4b40a513cd7fa) passed 5,694 tests on a fresh Windows checkout. This includes all 4,343 baseline identities and 22 combined checks. Earlier checks recur in later suites. Do not add their totals. A disconnected verifier caused the two expected failures and absent exports blocked the release check.
+
+The targeted electrical controls improved from 75/112 to 112/112 before integration. Some tests check error handling and explanations. The three served cases that passed before became nine out of nine. The separate application comparison prevented six incorrect edits, but it also withheld three valid edits when a spreadsheet changed record separators. The initial integrated version still requires exact bytes. Coordinate frames, moment balance and quoted directory headings have separate failure cases described below.
+
 ## Follow one correction
 
 Suppose the first design uses a superseded span. Recalculating its formulas from that same span will reproduce the error. The test starts with an internally consistent delivery and checks whether the worker can recognize and correct that problem.

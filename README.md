@@ -4,7 +4,7 @@ A single-worker harness for [Physical-Engineering’s Last Exam](https://github.
 
 **Development source.** The default policy has been exercised on artificial projects. The model in [submission.yaml](submission.yaml) is a proposed deployment. A passing local test establishes software behavior only. No official run, usable task export, professional sign-off, prize eligibility or sponsored-model test is implied.
 
-Read the [verification guide](VERIFICATION.md) to reproduce a scripted repair, compare four policies and review known failure cases.
+**Try the [worked integration test](tests/test_integrated_delivery.py).** One revised measurement changes a schedule, workbook, report, drawing, model and memo before an application edit. The [verification guide](VERIFICATION.md) covers reproduction, policy comparisons and remaining failure cases.
 
 ## Start offline
 

@@ -55,6 +55,24 @@ def child():
         from .checks.visible import inspect_rows
 
         reply = inspect_rows(raw, **request["options"])
+    elif request["name"] == "report":
+        from .checks.report import inspect
+        from .paper import draw
+
+        try:
+            sheet = request["options"]["sheet"]
+            document = draw(sheet)
+            reply = {
+                "file": base64.b64encode(document).decode(),
+                "inspection": inspect(document, sheet),
+                "reviewed_sha256": hashlib.sha256(document).hexdigest(),
+            }
+        except ValueError as exc:
+            reply = {"reason": str(exc)[:160]}
+    elif request["name"] == "envelopes":
+        from .envelope_writer import build
+
+        reply = build(request["path"], **request["options"])
     elif request["name"] == "cad":
         from .checks.geometry import model_report
 

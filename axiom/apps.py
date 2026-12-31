@@ -12,6 +12,7 @@ from decimal import Decimal
 
 import taskbridge
 
+from .action_basis import Basis, require
 from .checks import Check, State, result
 from .evidence import Deliverable, Graph, Source, stable
 from .io import TaskIO
@@ -101,6 +102,9 @@ def object_read(words: str, description: str, spec: dict) -> bool:
     )
 
 
+UNBOUND = object()
+
+
 @dataclass
 class Pending:
     server: str
@@ -110,6 +114,8 @@ class Pending:
     before: str
     target: str
     state: str = "preview"
+    basis: Basis | None = None
+    read_generation: int = 0
 
     @property
     def query(self) -> str:
@@ -209,13 +215,15 @@ def matches_record(obj, args: dict) -> bool:
 
 
 class Applications:
-    def __init__(self, session, io: TaskIO | None = None):
+    def __init__(self, session, io: TaskIO | None = None, *, projects=()):
         self.session = session
         self.io = io
         self.catalog = {}
         self.clients = {}
         self.failures = []
         self.actions: dict[str, Pending] = {}
+        self.projects = projects
+        self.references: dict[tuple[str, str], str | None] = {}
         self.reads: set[str] = set()
         self.graph = Graph()
         self.rechecks = 0
@@ -380,7 +388,7 @@ class Applications:
                 break
         return result
 
-    async def _raw(self, key: str, arguments: dict, *, reading: bool = False) -> dict:
+    async def _raw(self, key: str, arguments: dict, *, reading: bool = False, authorize=None) -> dict:
         if not self.allowed(key):
             raise ValueError("task prohibits this application tool")
         if key not in self.catalog or not isinstance(arguments, dict):
@@ -390,6 +398,8 @@ class Applications:
         if reading:
             # Failed file gates do not consume an application read allowance.
             self._room(key, claim=True)
+        if authorize is not None:
+            await authorize()
         response = await self.clients[server].call_tool(name, arguments)
         if (
             not isinstance(response, dict)
@@ -433,18 +443,34 @@ class Applications:
         """Bind a record to its exact read query. Keep only fingerprints in the graph."""
         key = item.query
         self.graph.put(Source(key, item.readback["tool"], version, "observed", key, "MCP", "task", key))
+        sources = (key,)
+        if ref := item.basis:
+            self.graph.put(
+                Source(
+                    ref.key,
+                    ref.path,
+                    ref.signature,
+                    "observed",
+                    ref.quantity,
+                    "project",
+                    "task",
+                    ref.key,
+                )
+            )
+            sources += (ref.key,)
         self.graph.put(
             Deliverable(
                 token,
                 item.server + "/" + item.name + "/" + item.target,
                 "application",
                 tuple(sorted(item.args)),
-                (key,),
+                sources,
                 version,
                 "PASS" if confirmed else "UNKNOWN",
             )
         )
-        self.graph.link(key, "written-to", token)
+        for source in sources:
+            self.graph.link(source, "written-to", token)
         if confirmed:
             self.graph.confirm(token)
             item.state = "target seen after change"
@@ -453,39 +479,60 @@ class Applications:
             item.state = "uncertain"
 
     async def read(self, tool: str, arguments: dict) -> dict:
+        return await self._read(tool, arguments, False)
+
+    async def _read(self, tool, arguments, reviewing):
         if not self.allowed(tool):
             raise ValueError("task prohibits this application tool")
         if tool not in self.catalog or not self.is_read(tool):
             raise ValueError("select a read tool, mutations require preview")
         schema = self.catalog[tool].get("inputSchema", {})
         compatible(arguments, schema)
+        # A read that began before a write cannot reconcile it. A later read
+        # of the same target also takes precedence over a delayed reply.
+        watching = []
+        query = {"tool": tool, "arguments": arguments}
+        for token, item in self.actions.items():
+            if item.state in {"uncertain", "target seen after change"} and same(item.readback, query):
+                item.read_generation += 1
+                if item.basis:
+                    # Even a manual refresh supersedes the older proof. A timed out,
+                    # cancelled or overlapping observation must not leave it visible.
+                    item.state = "uncertain"
+                    self.graph.stale.add(token)
+                watching.append((token, item, item.read_generation))
         data = await self._raw(tool, arguments, reading=True)
         self.reads.add(tool)
         version = None
-        for token, item in self.actions.items():
-            if item.state not in {"uncertain", "target seen after change"} or not same(
-                item.readback, {"tool": tool, "arguments": arguments}
-            ):
+        for token, item, generation in watching:
+            if item.read_generation != generation:
                 continue
             version = version or identity("state", data)
             _, related = target_records(data["data"], item.args, item.target)
-            self._observe(
-                token,
-                item,
-                version,
+            matches = (
                 len(related) == 1
                 and len(item.args) > 1
                 and version != item.before
-                and matches_record(related[0], item.args),
+                and matches_record(related[0], item.args)
             )
+            if matches and item.basis:
+                # An interrupted re-read cannot leave an old confirmation live.
+                self._observe(token, item, version, False)
+                try:
+                    await item.basis.verify(self, item, reviewing=reviewing)
+                except (ValueError, ArithmeticError, KeyError, TypeError):
+                    continue
+            if generation == item.read_generation:
+                self._observe(token, item, version, matches)
         return data
 
-    async def final_checks(self, seconds: float) -> list[Check]:
+    async def final_checks(self, seconds: float, *, reviewing=False) -> list[Check]:
         """Reconcile only attempted changes, once per read query in this audit."""
         queries = {}
         for item in self.actions.values():
             if item.state in {"target seen after change", "uncertain"}:
                 # Invalidate before yielding so interruption cannot confirm stale evidence.
+                item.read_generation += 1
                 self.graph.invalidate(item.query)
                 item.state = "uncertain"
                 queries[item.query] = item.readback
@@ -500,12 +547,70 @@ class Applications:
                 self._room(query["tool"])
                 self.rechecks += 1
                 async with asyncio.timeout(remaining / (len(queries) - i)):
-                    await self.read(**query)
+                    if reviewing and self.references:
+                        await self._read(query["tool"], query["arguments"], True)
+                    else:
+                        await self.read(**query)
             except (taskbridge.TaskError, taskbridge.MCPError, OSError, ValueError):
                 # Never replay a change when read-back fails or times out.
                 continue
+        return self.outcomes(reviewing=reviewing)
+
+    def _measurement_current(self, token, item, reviewing):
+        """Require both witnessed inputs and the matching application receipt."""
+        basis = item.basis
+        graph = self.graph
+        cancelled = getattr(self.session, "cancelled", None)
+        if not basis or (cancelled is not None and cancelled.is_set()):
+            return False
+        parents = (item.query, basis.key)
+        record = graph.nodes.get(token)
+        query = graph.nodes.get(item.query)
+        source = graph.nodes.get(basis.key)
+        return (
+            {token, *parents}.isdisjoint(graph.stale | graph.unconfirmed)
+            and isinstance(record, Deliverable)
+            and record.read_back == "PASS"
+            and record.dependencies == parents
+            and isinstance(query, Source)
+            and query.path == item.readback["tool"]
+            and query.revision == record.version
+            and isinstance(source, Source)
+            and source.path == basis.path
+            and source.revision == basis.signature
+            and set(parents) == graph.upstream.get(token)
+            and all(
+                token in graph.downstream.get(name, ()) and (name, "written-to", token) in graph.links
+                for name in parents
+            )
+            and token
+            == identity(
+                "action",
+                item.server + "/" + item.name,
+                item.args,
+                basis.signature,
+                item.query,
+                item.before,
+            )
+            and basis.valid(self, item, reviewing=reviewing)
+        )
+
+    def outcomes(self, *, reviewing=False) -> list[Check]:
+        """Resolve provisional action receipts after the common file review."""
         checks = []
         for i, (token, item) in enumerate(self.actions.items()):
+            evidence = (item.query,) if item.query in self.graph.nodes else ()
+            if item.basis:
+                if item.basis.key in self.graph.nodes:
+                    evidence += (item.basis.key,)
+                if item.state == "target seen after change":
+                    try:
+                        valid = self._measurement_current(token, item, reviewing)
+                    except (ValueError, ArithmeticError, KeyError, TypeError):
+                        valid = False
+                    if not valid:
+                        self.graph.stale.add(token)
+                        item.state = "uncertain"
             current = (
                 item.state == "target seen after change"
                 and token in self.graph.nodes
@@ -517,8 +622,10 @@ class Applications:
                     f"action/{i}",
                     State.PASS if current else State.UNKNOWN,
                     item.state,
-                    "unique current record matching the attempted update",
-                    evidence=(item.query,) if item.query in self.graph.nodes else (),
+                    "record and linked measurement confirmed"
+                    if item.basis
+                    else "unique current record matching the attempted update",
+                    evidence=evidence,
                     outputs=(token,),
                     reason=""
                     if current
@@ -527,7 +634,37 @@ class Applications:
             )
         return checks
 
-    async def preview(self, tool: str, arguments: dict, readback: dict, target: str) -> dict:
+    def missing_reference(self) -> bool:
+        """Keep a rejected request visible until there is a bound preview to audit."""
+        return bool(
+            self.references.keys()
+            - {(item.server, item.target) for item in self.actions.values() if item.basis}
+        )
+
+    def binding(self, item):
+        scope = (item.server, item.target)
+        if scope in self.references or item.basis is not None:
+            require(
+                item.basis is not None
+                and self.references.get(scope) == stable("intent", item.name, item.basis.key),
+                "retain the measurement reference for this record",
+            )
+
+    async def preview(
+        self, tool: str, arguments: dict, readback: dict, target: str, basis=UNBOUND
+    ) -> dict:
+        # Keep private copies through all awaits. A caller cannot change what is presented for approval.
+        arguments, readback, basis = (
+            copy.deepcopy(arguments),
+            copy.deepcopy(readback),
+            (copy.deepcopy(basis) if basis is not UNBOUND else UNBOUND),
+        )
+        if (
+            not isinstance(readback, dict)
+            or set(readback) != {"tool", "arguments"}
+            or not isinstance(target, str)
+        ):
+            raise ValueError("expected a read-back query and a target")
         if not self.allowed(tool) or not self.allowed(readback.get("tool", "")):
             raise ValueError("task prohibits this application tool")
         if tool not in self.catalog or self.is_read(tool) or not target.strip():
@@ -546,6 +683,33 @@ class Applications:
             for p in self.actions.values()
         ):
             raise ValueError("ambiguous earlier write. Reconcile by reading, do not retry")
+        scope = (server, target)
+        ref = None
+        if basis is not UNBOUND:
+            require(scope in self.references or len(self.references) < 100, "reference limit")
+            self.references.setdefault(scope, None)
+            ref = Basis.resolve(
+                self.projects,
+                self.io,
+                basis,
+                arguments,
+                target,
+                self.catalog[tool].get("inputSchema", {}),
+            )
+            ident = stable("intent", name, ref.key)
+            require(
+                self.references[scope] in (None, ident), "a different measurement was already requested"
+            )
+            self.references[scope] = ident
+        if scope in self.references:
+            require(ref is not None, "retain the measurement reference for this record")
+            require(
+                not any(
+                    (p.server, p.target) == scope and p.state == "target seen after change"
+                    for p in self.actions.values()
+                ),
+                "the record was already updated",
+            )
         token = identity("action", tool, arguments)
         if token in self.actions and self.actions[token].state != "preview":
             raise ValueError("already attempted. Reconcile by reading")
@@ -558,20 +722,44 @@ class Applications:
             raise ValueError("read-back does not address the intended target")
         if len(arguments) > 1 and matches_record(state, arguments):
             raise ValueError("requested record already present. Do not replay")
-        self.actions[token] = Pending(
-            server,
-            name,
-            copy.deepcopy(arguments),
-            copy.deepcopy(readback),
-            identity("state", before),
-            target,
+        item = Pending(server, name, arguments, readback, identity("state", before), target, basis=ref)
+        self.binding(item)
+        extra = {}
+        if ref:
+            require(
+                len(related) == 1 and type(related[0].get(ref.argument)) in (int, float, Decimal),
+                "the record must expose the same numeric field",
+            )
+            await ref.verify(self, item, editing=True)
+            self.binding(item)
+            token = identity("action", tool, arguments, ref.signature, item.query, item.before)
+            extra = {"basis": {**ref.public(), "sha256": ref.version, "cell": list(ref.cell)}}
+        require(
+            token not in self.actions or self.actions[token].state == "preview",
+            "preview was already attempted",
         )
+        if ref:
+            # Only the latest preview of this record remains actionable. A
+            # return to its earlier value must not re-enable a second write.
+            same_record = {k: p for k, p in self.actions.items() if (p.server, p.target) == scope}
+            require(
+                not any(
+                    p.state in {"checking", "uncertain", "target seen after change"}
+                    for p in same_record.values()
+                ),
+                "action in progress or already issued",
+            )
+            for key, record in same_record.items():
+                if record.state == "preview":
+                    del self.actions[key]
+        self.actions[token] = item
         return {
             "preview_id": token,
             "existing": before,
             "tool": tool,
-            "arguments": arguments,
+            "arguments": copy.deepcopy(arguments),
             "instruction": "Check exact destination and existing state before committing once.",
+            **extra,
         }
 
     async def commit(self, preview_id: str) -> dict:
@@ -582,12 +770,16 @@ class Applications:
             other is not item
             and other.server == item.server
             and other.target == item.target
-            and other.state in {"checking", "uncertain"}
+            and (
+                other.state in {"checking", "uncertain"}
+                or (item.basis is not None and other.state == "target seen after change")
+            )
             for other in self.actions.values()
         ):
             raise ValueError("pending change on this target. Read first, do not retry")
         # Claim the preview before yielding. A second commit cannot race the
         # precondition read or use another pending preview after a timeout.
+        self.binding(item)
         item.state = "checking"
         try:
             current = await self.read(**item.readback)
@@ -598,11 +790,24 @@ class Applications:
         if identity("state", current) != item.before:
             item.state = "changed before commit"
             raise ValueError("state changed. Reconcile first")
-        self._observe(preview_id, item, item.before, False)
+
+        async def authorize():
+            self.binding(item)
+            if item.basis:
+                await item.basis.verify(self, item, editing=True)
+                self.binding(item)
+            self._observe(preview_id, item, item.before, False)
+
         try:
-            await self._raw(item.server + "/" + item.name, item.args)
+            await self._raw(item.server + "/" + item.name, item.args, authorize=authorize)
         except (taskbridge.TaskError, taskbridge.MCPError, TimeoutError):
-            pass
+            if item.state == "checking":
+                item.state = "precondition unavailable"
+                raise
+        except BaseException:
+            if item.state == "checking":
+                item.state = "precondition unavailable"
+            raise
         try:
             after = await self.read(**item.readback)
         except (taskbridge.TaskError, taskbridge.MCPError, TimeoutError):
