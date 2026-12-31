@@ -17,6 +17,7 @@ from fractions import Fraction
 
 import taskbridge
 
+from .checks import State, result
 from .checks.sources import DRAFT, STALE, subject
 from .evidence import describe, exact_convert, exact_unit, expression
 from .forms import COLUMN, catalogued, extension, index, positive_inputs
@@ -275,6 +276,56 @@ class Offer:
     versions: dict[str, str]
     fields: dict
     expected: bytes
+
+    def verify(self, raw):
+        """Compare one reopened line without using the worker's renderer or parser."""
+        spec = self.spec
+        expected = self.expected.decode("utf-8").removesuffix("\n")
+        matched = False
+        if raw and len(raw) <= 512:
+            suffix = b" " + spec.unit.encode("utf-8") if spec.show_unit else b""
+            number = re.fullmatch(
+                rb"([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))" + re.escape(suffix) + rb"(?:\r?\n)?",
+                raw,
+            )
+            if number:
+                literal = number[1].decode("ascii")
+                digits = len(literal.partition(".")[2])
+                matched = (spec.places is None or digits == spec.places) and (
+                    Fraction(literal) == Fraction(expected.split()[0])
+                )
+        return result(
+            "requested_quantity/" + spec.path,
+            State.PASS if matched else State.FAIL,
+            "matched" if matched else "missing or different number, precision or unit",
+            expected,
+            unit=spec.unit,
+            outputs=(spec.path,),
+            evidence=tuple(sorted(self.versions)),
+            reason="Check the requested expression and the output format against the primary measurements.",
+        )
+
+    def current(self, source, observed):
+        matched = self.versions[source] == observed
+        return result(
+            "quantity_source/" + source,
+            State.PASS if matched else State.UNKNOWN,
+            "same" if matched else "missing or changed",
+            "same source version",
+            outputs=(self.spec.path,),
+            evidence=(source,),
+            reason="The result depends on the original measurement and its issue.",
+        )
+
+    def require(self, proposed):
+        if self.spec.path not in proposed:
+            return None
+        check = self.verify(proposed[self.spec.path])
+        if check.state != State.PASS:
+            raise ValueError(
+                check.reason + " Expected line from the original readings: " + check.expected
+            )
+        return self.versions
 
     def preview(self):
         fields = {}

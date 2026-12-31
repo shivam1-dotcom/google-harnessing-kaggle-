@@ -329,6 +329,9 @@ class Worker:
         self.form_errors = 0
         self.form_saved = False
         self.quantity_offer: quantity_request.Offer | None = None
+        # The invitation is consumed once. Its verified task requirements
+        # still apply if the model requests the wider tool menu.
+        self.quantity_contract: quantity_request.Offer | None = None
         self.quantity_offered = False
         self.quantity_response: str | None = None
         self.quantity_saved = False
@@ -416,7 +419,7 @@ class Worker:
                 )
             return checks
         await self.printed_phrases.prepare(path, raw, options, self.budget.left - 0.5)
-        return await asyncio.to_thread(
+        checks = await asyncio.to_thread(
             inspect_file,
             path,
             raw,
@@ -427,6 +430,9 @@ class Worker:
                 "_printed": self.printed_phrases,
             },
         )
+        if self.quantity_contract and path == self.quantity_contract.spec.path:
+            return [*checks, self.quantity_contract.verify(raw)]
+        return checks
 
     def review_path(self, name, args):
         return self.io.path(args["output"]["path"] if name == "verify_claim" else args["path"])
@@ -476,6 +482,10 @@ class Worker:
         return verified
 
     async def save(self, proposed, *, projection: Projection | None = None):
+        if self.quantity_contract:
+            # Reject an incorrect first proposal before staging. A correction
+            # can then proceed without having to restore a damaged file.
+            self.quantity_contract.require(proposed)
         if self.contracts.require_issue and any(
             not path.startswith(self.io.scratch + "/") for path in proposed
         ):
@@ -589,6 +599,14 @@ class Worker:
             self.notice.versions if self.notice and self.notice.path in proposed else None,
             self.locations.versions if self.locations and self.locations.output in proposed else None,
         )
+        if self.quantity_contract and self.quantity_contract.spec.path in proposed:
+            required = self.quantity_contract.require(proposed)
+            # Stop before staging if a source changed while the reviewer
+            # considered the offer. The transaction checks again on promotion.
+            fresh = await self.io.read_set(required, missing=True)
+            if any(sha(fresh[path]) != version for path, version in required.items()):
+                raise Regression("the reviewed measurements changed before delivery")
+            dependencies = merge_versions(dependencies, required)
         if self.ordered and self.ordered.path in proposed:
             if (
                 not self.ordered.in_scope(self.contracts)
@@ -847,7 +865,13 @@ class Worker:
             raise ValueError("review the calculation in a single action")
         if name == "show_tools":
             self.expand()
-            return {"available": [t["function"]["name"] for t in self.tools]}
+            menu = {"available": [t["function"]["name"] for t in self.tools]}
+            if self.quantity_contract:
+                menu["original_measurements"] = self.quantity_contract.preview()
+                menu["requirement"] = (
+                    "Keep the requested expression, units and file format. Source versions will be checked."
+                )
+            return menu
         if self.gateway.key in application_json(args):
             raise ValueError("credential in proposed task action")
         if self.measurement_offer and name == "write_file":
@@ -958,6 +982,8 @@ class Worker:
                 )
             if self.conversion_hold:
                 raise ValueError(self.conversion_hold.explanation)
+            if self.quantity_contract:
+                raise ValueError("use transactional file tools to preserve the requested calculation")
             if self.printed:
                 raise ValueError("use the transactional file tools to verify the requested conversion")
             if self.record_rule:
@@ -1392,6 +1418,14 @@ class Worker:
                     except (taskbridge.TaskError, ValueError, OSError):
                         observed_sources[source] = None
                 checks.append(self.locations.current(source, observed_sources[source]))
+        if self.quantity_contract:
+            for source in self.quantity_contract.versions:
+                if source not in observed_sources:
+                    try:
+                        observed_sources[source] = sha(await self.io.read(source, missing=True))
+                    except (taskbridge.TaskError, ValueError, OSError):
+                        observed_sources[source] = None
+                checks.append(self.quantity_contract.current(source, observed_sources[source]))
         for p in self.projects:
             if not p.audit_complete:
                 checks.append(
@@ -2210,6 +2244,8 @@ class Worker:
                     preview = proposal.preview()
                     if self.gateway.clean(preview) == preview:
                         self.quantity_offer = proposal
+                        self.quantity_contract = proposal
+                        self.standard = [t for t in self.standard if t["function"]["name"] != "bash"]
             if not self.form and not self.notice and not self.coverage and not self.quantity_offer:
                 conversion = requested_conversion(self.contracts)
                 self.locations = await prepare_locations(
@@ -2617,6 +2653,15 @@ class Worker:
             "quantity_response": self.quantity_response,
             "quantity_saved": self.quantity_saved,
             "quantity_verified": self.quantity_verified and clean,
+            "quantity_checked": bool(
+                clean
+                and self.quantity_contract
+                and self.quantity_contract.spec.path in self.io.written
+                and any(
+                    c.key == "requested_quantity/" + self.quantity_contract.spec.path
+                    for c in self.checks
+                )
+            ),
             "schedule_offered": self.schedule_offered,
             "schedule_accepted": self.schedule_accepted,
             "table_receipt": self.table_receipt,
