@@ -1229,6 +1229,8 @@ class Worker:
         if self.record_graph:
             self.record_graph.unconfirmed.update(self.record_graph.nodes)
         reviewed_outputs = {}
+        changed_tables = {}
+        record_endings = {}
         for project in self.projects:
             project.begin_review()
         for proof in self.projections.values():
@@ -1311,6 +1313,7 @@ class Worker:
                 if path in linked:
                     project = linked[path]
                     if raw != project.saved[path]:
+                        changed_tables[path] = len(checks)
                         checks.append(
                             result(
                                 "changed/" + path,
@@ -1404,6 +1407,20 @@ class Worker:
             if reviewing:
                 provisional = slice(len(checks), len(checks) + len(actions))
             checks.extend(actions)
+            if reviewing:
+                for path, idx in changed_tables.items():
+                    actual = reviewed_outputs.get(path)
+                    proof = self.apps.current_alternate(linked[path], path, actual)
+                    if proof is not None:
+                        record_endings[path] = proof
+                        checks[idx] = result(
+                            "record-endings/" + path,
+                            State.PASS,
+                            actual,
+                            proof.alternate,
+                            outputs=(path,),
+                            evidence=(proof.key,),
+                        )
         if requested != self.contracts.outputs:
             checks.append(
                 result(
@@ -1462,7 +1479,11 @@ class Worker:
         if self.projects:
             blocked = {path for c in checks if c.hard and c.state != State.PASS for path in c.outputs}
             for project in self.projects:
-                checks.extend(project.reconcile(observed_sources, reviewed_outputs, blocked))
+                checks.extend(
+                    project.reconcile(
+                        observed_sources, reviewed_outputs, blocked, record_endings=record_endings
+                    )
+                )
         if provisional is not None:
             checks[provisional] = self.apps.outcomes()
         self.checks = checks
@@ -1689,6 +1710,10 @@ class Worker:
         ):
             pieces.append("Assumption. " + ASSUMPTION)
         if self.apps.actions:
+            if any(c.key.startswith("record-endings/") and c.state == State.PASS for c in self.checks):
+                pieces.append(
+                    "The table uses the approved alternate line endings. The original save receipt is unchanged."
+                )
             if any(a.state != "target seen after change" for a in self.apps.actions.values()):
                 pieces.insert(0, "Application changes remain unconfirmed. Do not repeat them.")
             pieces.append(

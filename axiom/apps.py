@@ -116,6 +116,8 @@ class Pending:
     state: str = "preview"
     basis: Basis | None = None
     read_generation: int = 0
+    # Fixed immediately before execution and never selected again on read-back.
+    table_version: str | None = None
 
     @property
     def query(self) -> str:
@@ -449,7 +451,7 @@ class Applications:
                 Source(
                     ref.key,
                     ref.path,
-                    ref.signature,
+                    ref.observation(item.table_version),
                     "observed",
                     ref.quantity,
                     "project",
@@ -577,7 +579,9 @@ class Applications:
             and query.revision == record.version
             and isinstance(source, Source)
             and source.path == basis.path
-            and source.revision == basis.signature
+            and item.table_version is not None
+            and item.table_version in (basis.version, basis.alternate)
+            and source.revision == basis.observation(item.table_version)
             and set(parents) == graph.upstream.get(token)
             and all(
                 token in graph.downstream.get(name, ()) and (name, "written-to", token) in graph.links
@@ -594,6 +598,28 @@ class Applications:
             )
             and basis.valid(self, item, reviewing=reviewing)
         )
+
+    def current_alternate(self, project, path, observed):
+        """Every attempted reference must agree with the actual file at this review."""
+        refs = [
+            (token, item)
+            for token, item in self.actions.items()
+            if item.basis and item.basis.path == path and item.table_version is not None
+        ]
+        if not refs or observed is None:
+            return None
+        try:
+            for token, item in refs:
+                if not (
+                    item.state == "target seen after change"
+                    and item.table_version == observed
+                    and self._measurement_current(token, item, True)
+                    and item.basis.equivalent(project, path, observed)
+                ):
+                    return None
+        except (ValueError, ArithmeticError, KeyError, TypeError):
+            return None
+        return refs[0][1].basis
 
     def outcomes(self, *, reviewing=False) -> list[Check]:
         """Resolve provisional action receipts after the common file review."""
@@ -734,6 +760,11 @@ class Applications:
             self.binding(item)
             token = identity("action", tool, arguments, ref.signature, item.query, item.before)
             extra = {"basis": {**ref.public(), "sha256": ref.version, "cell": list(ref.cell)}}
+            if ref.alternate:
+                extra["basis"].update(
+                    alternate_sha256=ref.alternate,
+                    approval="LF or CRLF between records only. Bind one version before the edit.",
+                )
         require(
             token not in self.actions or self.actions[token].state == "preview",
             "preview was already attempted",
@@ -794,7 +825,7 @@ class Applications:
         async def authorize():
             self.binding(item)
             if item.basis:
-                await item.basis.verify(self, item, editing=True)
+                item.table_version = await item.basis.verify(self, item, editing=True, selecting=True)
                 self.binding(item)
             self._observe(preview_id, item, item.before, False)
 

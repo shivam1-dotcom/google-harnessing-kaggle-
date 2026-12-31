@@ -814,7 +814,12 @@ class Project:
         self.graph.unconfirmed = set(self.graph.nodes)
 
     def reconcile(
-        self, sources: dict[str, str | None], observed: dict[str, str | None], blocked: set[str]
+        self,
+        sources: dict[str, str | None],
+        observed: dict[str, str | None],
+        blocked: set[str],
+        *,
+        record_endings=None,
     ) -> list[Check]:
         """Reconcile current evidence without rewriting the original transaction."""
         if not self.audit_complete:
@@ -871,7 +876,15 @@ class Project:
                 and node.path == path
                 and node.read_back == "PASS"
                 and node.version
-                and node.version == self.io.written.get(path) == observed.get(path)
+                and node.version == self.io.written.get(path)
+                and (
+                    node.version == observed.get(path)
+                    or (
+                        record_endings
+                        and path in record_endings
+                        and record_endings[path].equivalent(self, path, observed.get(path))
+                    )
+                )
                 and key not in self.graph.stale
             ):
                 if path not in blocked:
