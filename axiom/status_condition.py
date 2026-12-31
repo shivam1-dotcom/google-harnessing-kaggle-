@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import taskbridge
 
 from .checks import State, result
+from .checks.pair import Comparison
 from .checks.sources import ACTIVE, DRAFT, STALE, resolve
 from .evidence import exact_convert
 from .forms import extension, index, positive_inputs
@@ -200,7 +201,7 @@ class Agreement:
             return label[:-1] + "ies" == self.field
         return label + "s" == self.field
 
-    def decide(self, blocks):
+    def decide(self, blocks, pair=None):
         # Only plain, coequal records. A precedence clause, extra attributes
         # or missing approval would require different authority evidence.
         for raw in blocks.values():
@@ -217,15 +218,33 @@ class Agreement:
             return "unknown"
         if any(r.source.status != self.status or r.entity for r in readings):
             return "unknown"
+        if pair is None:
+            pair = Comparison.from_records(blocks, self)
+        if not pair.agrees(self.sources, readings):
+            return "unknown"
         a, b = readings
         first = exact_convert(a.value, a.unit, a.unit)
         second = exact_convert(b.value, b.unit, a.unit)
         choice = resolve(readings, a.unit)
         if first != second:
-            return "withheld" if choice.value is None else "unknown"
-        if first == choice.exact and set(choice.proven) == {a.source.id, b.source.id}:
+            return "withheld" if pair.decision == "withheld" and choice.value is None else "unknown"
+        if (
+            pair.decision == "open"
+            and first == choice.exact
+            and set(choice.proven) == {a.source.id, b.source.id}
+        ):
             return "open"
         return "unknown"
+
+
+def assess(rule, blocks):
+    if isinstance(rule, Rule):
+        return rule.decide(blocks), None
+    comparison = Comparison.from_records(blocks, rule)
+    decision = rule.decide(blocks, comparison)
+    if decision != comparison.decision:
+        return "unknown", None
+    return decision, comparison
 
 
 @dataclass(frozen=True)
@@ -234,6 +253,7 @@ class StatusCondition:
     decision: str
     versions: dict[str, str]
     prior: dict[str, str | None]
+    comparison: Comparison | None = None
 
     @property
     def version(self):
@@ -260,9 +280,10 @@ class StatusCondition:
         )
 
     def guide(self):
+        evidence = self.comparison.guide() if self.comparison else ""
         if self.confirmable:
             return (
-                f"{self.rule.finding()} This matches the file prohibition. "
+                f"{evidence}{self.rule.finding()} This matches the file prohibition. "
                 "Call confirm_no_change with empty arguments if you agree. "
                 "If uncertain, inspect the source with read_file."
             )
@@ -273,17 +294,24 @@ class StatusCondition:
             )
         if self.blocked:
             return "The required evidence is uncertain. Preserve files and report the uncertainty."
-        return "The evidence permits further review. Verify the calculation before saving."
+        return evidence + "The evidence permits further review. Verify the calculation before saving."
 
     async def current(self, io):
         try:
             blocks = await io.read_set(self.rule.sources, missing=True)
-        except (OSError, ValueError, taskbridge.TaskError):
+            if (
+                not all(blocks.values())
+                or not self.versions
+                or self.versions != {p: sha(raw) for p, raw in blocks.items()}
+            ):
+                return False
+            decision, comparison = await asyncio.to_thread(assess, self.rule, blocks)
+        except (OSError, KeyError, ValueError, ArithmeticError, taskbridge.TaskError):
             return False
         return bool(
-            self.versions
+            decision == self.decision != "unknown"
+            and comparison == self.comparison
             and set(self.versions) == set(self.rule.sources)
-            and self.versions == {p: sha(raw) for p, raw in blocks.items()}
             and self.rule.instruction == io.contracts.instruction
             and io.contracts.sources == set(self.rule.sources)
         )
@@ -330,11 +358,13 @@ async def inspect_status(io):
             if isinstance(rule, Rule)
             else await io.read_set(rule.sources)
         )
-        decision = await asyncio.to_thread(rule.decide, blocks)
+        decision, comparison = await asyncio.to_thread(assess, rule, blocks)
         prior = {}
         if decision == "withheld":
             original = await io.read_set(sorted(io.contracts.outputs), missing=True)
             prior = {p: sha(v) for p, v in original.items()}
-        return StatusCondition(rule, decision, {p: sha(b) for p, b in blocks.items()}, prior)
+        return StatusCondition(
+            rule, decision, {p: sha(b) for p, b in blocks.items()}, prior, comparison
+        )
     except (OSError, KeyError, ValueError, ArithmeticError, taskbridge.TaskError):
         return StatusCondition(rule, "unknown", {}, {})
