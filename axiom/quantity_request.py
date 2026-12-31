@@ -26,6 +26,7 @@ from .project import Project, complete
 from .render import display
 from .repair import Regression, merge_versions
 from .requirements import Contracts, destination
+from .scalar_syntax import LITERAL, NAME, PATH, SCALAR, UNIT
 from .symbols import bind
 from .upstream import tool
 
@@ -45,27 +46,16 @@ CHOICE = (
     "If unsure or incorrect, call show_tools to inspect or change the plan."
 )
 
-_NAME = r"[A-Za-z][A-Za-z0-9_]{0,39}"
-_PATH = r"(?:/)?(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:txt|md|csv|tsv)"
-_UNIT = r"[A-Za-z0-9µμΩ°²³⁴·*^/()%-]{1,32}"
 _SOURCE = re.compile(
-    rf"(?:please )?(?:read|use) (?P<paths>{_PATH}(?:(?:, | and |, and ){_PATH}){{0,3}})",
+    rf"(?:please )?(?:read|use) (?P<paths>{PATH}(?:(?:, | and |, and ){PATH}){{0,3}})",
     re.I,
 )
 _METHOD = re.compile(
     r"(?:for (?P<key>id|tag|asset|member|component|circuit|station|part|item|equipment) "
     r"(?P<entity>[A-Za-z0-9][A-Za-z0-9_/-]{0,49}), )?"
-    rf"(?:(?:convert|express) (?P<field>{_NAME}) (?:to|in) (?P<unit>{_UNIT})"
-    rf"|(?:calculate|compute|evaluate|find) (?P<target>{_NAME})\s*=\s*"
+    rf"(?:(?:convert|express) (?P<field>{NAME}) (?:to|in) (?P<unit>{UNIT})"
+    rf"|(?:calculate|compute|evaluate|find) (?P<target>{NAME})\s*=\s*"
     r"(?P<formula>[A-Za-z0-9_ +*/().-]{1,200}))",
-    re.I,
-)
-_OUTPUT = re.compile(
-    rf"(?:save|write|store|report) (?P<label>{_NAME}|the result|the value|only the number|"
-    rf"the number only|the number|the value and unit|the number and unit)"
-    rf"(?: in (?P<unit>{_UNIT}))? (?:to|in) (?P<file>{_PATH})"
-    r"(?: as (?P<style>a number only|a number and unit|a number with its unit|a bare number))?"
-    r"(?: (?:rounded )?to (?P<places>[0-9]) decimal places?)?",
     re.I,
 )
 
@@ -97,7 +87,7 @@ def request(c: Contracts) -> Request | None:
     if len(parts) != 3:
         return None
     start, method, out = (
-        rx.fullmatch(s) for rx, s in zip((_SOURCE, _METHOD, _OUTPUT), parts, strict=True)
+        rx.fullmatch(s) for rx, s in zip((_SOURCE, _METHOD, SCALAR), parts, strict=True)
     )
     if not start or not method or not out:
         return None
@@ -119,13 +109,7 @@ def request(c: Contracts) -> Request | None:
     if label in ("the result", "the value") or out["label"] == target:
         if not style:
             return None
-    elif style or label not in {
-        "only the number",
-        "the number only",
-        "the number",
-        "the value and unit",
-        "the number and unit",
-    }:
+    elif style or label not in LITERAL:
         return None
     unit = units.pop()
     exact_unit(unit)

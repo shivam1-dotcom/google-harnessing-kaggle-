@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 from .evidence import Requirement, stable, unit
+from .scalar_syntax import report_role
 
 ACTION = re.compile(
     r"(?<!\.)\b(save|write|create|deliver|deliverables?|export|submit|produce|return|attach|provide|update|place|put|outputs?|modify|edit|change|replace|overwrite|generate|pack|package|archive|zip|include)\b",
@@ -933,10 +934,14 @@ class Contracts:
                     if marked
                     else ""
                 )
-                if marked and not role:
-                    # Store can also be a noun. Only a complete scalar content
-                    # request can turn the immediately following path into a target.
-                    direct = scalar_destination(marked[:start], marked[FILE.match(line, start).end() :])
+                if not role:
+                    # Store and report can both be nouns. Require a complete
+                    # directive and never upgrade an existing input to a target.
+                    direct = report_role(line, name)
+                    if marked and not direct:
+                        direct = scalar_destination(
+                            marked[:start], marked[FILE.match(line, start).end() :]
+                        )
                     if direct == "deny" or (
                         path not in result.sources
                         and path not in result.ambiguous
