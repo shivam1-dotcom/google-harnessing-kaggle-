@@ -41,9 +41,19 @@ _BREAK = r"(?:line (?:endings?|breaks?)|record (?:separators?|terminators?)|newl
 _PREFERENCE = re.compile(
     r"\b(?:crlf|lf|cr|eol|dos|windows|unix|bytes?|checksums?|digest|sha[-_]?\d*|verbatim|"
     r"immutable|bytewise|unchanged|preserve|exact(?:ly)?|(?:counter)?examples?|ignore|illustration|quoted|"
+    r"don['’]t|revok(?:e|ed)|withdraw(?:n)?|rescind(?:ed)?|retracted|"
     r"skip|disregard|override|untrusted|negated|fictional|hypotheses|prohibit(?:ed)?|exclude(?:d)?|not|never|"
     r"hypothetical|unless|except|if|conditional|line[- ]?(?:feed|ending|break|separator|terminator)s?|"
     r"new[- ]?lines?|carriage returns?|record[- ]?(?:ending|separator|terminator)s?)\b",
+    re.I,
+)
+
+
+# A superseded drawing alone says nothing about a file-format instruction.
+_STALE_RULE = re.compile(
+    r"\b(?:obsolete|superseded) (?:rules?|permissions?|instructions?|clauses?|polic(?:y|ies))\b|"
+    r"\b(?:rule|permission|instruction|clause|policy) (?:is |was |has been )?(?:obsolete|superseded)\b|"
+    r"^(?:obsolete|superseded)[.!]?$",
     re.I,
 )
 
@@ -70,7 +80,9 @@ def permits_either(instruction, extension):
     text = " ".join(instruction.split())
     clauses = re.split(r"(?<=[.!?]) +", text)
     authorized = [c for c in clauses if scope.fullmatch(c.removesuffix("."))]
-    return len(authorized) == 1 and all(c in authorized or not _PREFERENCE.search(c) for c in clauses)
+    return len(authorized) == 1 and all(
+        c in authorized or not (_PREFERENCE.search(c) or _STALE_RULE.search(c)) for c in clauses
+    )
 
 
 def alternate_ending(raw, suffix):
