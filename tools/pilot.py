@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import dataset
 from .audit import (
     KIT_SHA,
     ROOT,
@@ -129,6 +130,9 @@ def prepared(kit: Path, entry: Path, split: Path, selection: str):
 
 
 def launch(args):
+    expected = args.expect_dataset_revision
+    if expected is not None:
+        dataset.revision(expected)
     kit, entry = args.kit.resolve(), args.entry.resolve()
     sub, plan, tasks, blockers = prepared(kit, entry, args.split, args.selection)
     if not args.run_local:
@@ -176,7 +180,8 @@ def launch(args):
         "tasks": tasks,
         "worker_model": sub.model.api,
         "judge_model": sub.model.name,
-        "dataset_revision": None,
+        "dataset_repo": dataset.REPO,
+        "dataset_revision": expected,
         "time_cap_s": time_cap,
         "token_cap": token_cap,
         "effort_requested": sub.env.get("REASONING_EFFORT"),
@@ -246,7 +251,11 @@ def launch(args):
     if args.no_export:
         cmd.append("--no-export")
     result = subprocess.run(cmd, cwd=kit, env=env, check=False)
-    return result.returncode, {
+    outcome = {
         "evaluator_exit": result.returncode,
         "review_results_and_export_before_import": True,
     }
+    if result.returncode == 0:
+        outcome["dataset_revision"] = dataset.observed(read_json(out / "results.json"), design)
+        outcome["dataset_repo"] = dataset.REPO
+    return result.returncode, outcome

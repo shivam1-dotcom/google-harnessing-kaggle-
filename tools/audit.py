@@ -17,6 +17,8 @@ from pathlib import Path, PurePosixPath
 
 import yaml
 
+from . import dataset
+
 ROOT = Path(__file__).resolve().parents[1]
 KIT_SHA = "40357c967e22240509792623c54ffd4a61e044d3"
 DEFAULT_KIT = ROOT.parent / "ple"
@@ -267,6 +269,11 @@ def origin_errors(exports: dict, records: list[dict]):
         if key in expected:
             errors.append("multiple selected origins for " + key)
         expected[key] = row
+    try:
+        if len({dataset.recorded(row) for row in expected.values()}) > 1:
+            errors.append("selected exports mix dataset revisions")
+    except ValueError:
+        errors.append("verify dataset identity against original results")
     if set(exports) != set(expected):
         errors.append("unmatched or missing tasks compared with selected run origins")
     for name in sorted(exports.keys() & expected.keys()):

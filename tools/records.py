@@ -5,20 +5,35 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 from pathlib import Path
 
 from axiom.control import Usage, count
 
+from . import dataset
 from .analysis import FAILURES, average
 from .audit import KIT_SHA, digest, load_kit, private_path, roster
 from .provenance import verify_design
 
 
-def read_json(path: Path):
+def _unique(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("ambiguous duplicate metadata field")
+    return fields
+
+
+def _metadata(path: Path):
     if path.is_symlink() or path.stat().st_size > 16 << 20:
         raise ValueError("unsafe metadata file")
-    return json.loads(path.read_bytes())
+    with path.open("rb") as handle:
+        body = handle.read((16 << 20) + 1)
+    if len(body) > 16 << 20:
+        raise ValueError("unsafe metadata file")
+    return body
+
+
+def read_json(path: Path):
+    return json.loads(_metadata(path), object_pairs_hook=_unique)
 
 
 def finite(value):
@@ -161,7 +176,9 @@ def official_records(kit: Path, run: Path, design: dict):
     run = private_path(run)
     art, _ = load_kit(kit)
     population = roster(kit)
-    data = read_json(run / "results.json")
+    original = _metadata(run / "results.json")
+    data = json.loads(original, object_pairs_hook=_unique)
+    source_digest = digest(original)
     results = selected(data, population)
     if (
         design["kind"] != "generation"
@@ -176,11 +193,7 @@ def official_records(kit: Path, run: Path, design: dict):
         raise ValueError("run differs from frozen design")
     if sorted(row["id"] for row in results) != sorted(design["tasks"]):
         raise ValueError("selected task population changed")
-    revision = data.get("tasks_revision") or design.get("dataset_revision")
-    if not revision or not re.fullmatch(r"[a-f0-9]{40}", revision):
-        raise ValueError("need a verified dataset revision")
-    if design.get("dataset_revision") and revision != design["dataset_revision"]:
-        raise ValueError("dataset changed since design")
+    revision = dataset.observed(data, design)
     raw = read_json(run / "export.json")
     source = raw["harness"]
     verify_design(design, source)
@@ -238,6 +251,7 @@ def official_records(kit: Path, run: Path, design: dict):
             {
                 **common,
                 "kind": "official",
+                "dataset_repo": dataset.REPO,
                 "dataset_revision": revision,
                 "task_id": key,
                 "discipline": t["domain"],
@@ -272,9 +286,11 @@ def official_records(kit: Path, run: Path, design: dict):
                 "regraded": bool(row["graded_by"]),
                 "generation_trial": Path(row["trial"]).name,
                 "selected_trial": digest(row["trial"].encode()),
-                "source_digest": digest((run / "results.json").read_bytes()),
+                "source_digest": source_digest,
             }
         )
+    if _metadata(run / "results.json") != original:
+        raise ValueError("results changed during import, inspect the completed run")
     return items
 
 
@@ -284,11 +300,12 @@ def ledger_rows(path: Path):
     rows = []
     with path.open(encoding="utf8") as stream:
         for line in stream:
-            item = json.loads(line)
+            item = json.loads(line, object_pairs_hook=_unique)
             if item.get("kind") == "official":
                 if item["primary_failure"] not in FAILURES:
                     raise ValueError("invalid failure category")
                 rows.append(item)
+    dataset.check_runs(rows)
     return rows
 
 
@@ -298,6 +315,7 @@ def append(path: Path, rows):
     path.parent.mkdir(parents=True, exist_ok=True)
     if not rows or len({(r["run_id"], r["task_id"]) for r in rows}) != len(rows):
         raise ValueError("empty or duplicate rows")
+    dataset.check_runs(rows)
     lock = path.with_suffix(".importing")
     with lock.open("x") as handle:
         handle.write(str(os.getpid()))

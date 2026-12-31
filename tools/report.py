@@ -8,10 +8,11 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import fmean
 
+from . import dataset
 from .analysis import bootstrap, frontier, index, paired, score, summarize, value
 from .audit import digest, private_path
 
-MATCH_FIELDS = ("kit_sha", "dataset_revision", "judge_model", "concurrency")
+MATCH_FIELDS = ("kit_sha", "dataset_repo", "dataset_revision", "judge_model", "concurrency")
 SINGLE_FIELDS = (
     *MATCH_FIELDS,
     "arm",
@@ -30,6 +31,7 @@ def groups(rows):
     for row in rows:
         if row["kind"] != "official":
             raise ValueError("report only accepts official generation records")
+        dataset.recorded(row)
         result[row["run_id"]].append(row)
     for name, run in result.items():
         if not re.fullmatch("[a-zA-Z0-9_-]{1,90}", name):
@@ -66,6 +68,8 @@ def contrast(population, rows, left, right, keys=None):
     if set(keys) - set(population):
         raise ValueError("comparison contains unknown tasks")
     result = paired(keys, a, b)
+    result["dataset_repo"] = one["dataset_repo"]
+    result["dataset_revision"] = one["dataset_revision"]
     result["differences"] = [k for k in SINGLE_FIELDS if one[k] != two[k]]
     result["population_hash"] = digest(json.dumps(sorted(keys)).encode())
     return result
@@ -196,6 +200,8 @@ def table(data):
         lines += [
             "",
             f"## {name}",
+            "",
+            f"Dataset `{run['dataset_repo']}` at `{run['dataset_revision']}`",
             "",
             f"{run['unmeasured_attempts']} attempted without a measurement, {run['unattempted']} unattempted.",
             "Primary outcomes by count",

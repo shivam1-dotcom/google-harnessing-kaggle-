@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from time import perf_counter
 
-from . import render, worksheet
+from . import envelopes, render, report, workbook_template, worksheet
 from .archive import names_unique
 from .cell_scope import requires_literals
 from .checks import Check, State, compare, result
@@ -16,7 +17,7 @@ from .checks.continuity import bind_continuity
 from .checks.ramps import bind_ramps
 from .checks.reading import Reader, primary_path
 from .checks.relations import PhysicalRelation, linked_rectangle
-from .checks.sources import ACTIVE, Reading, common_frame, issue_ids, verify_source
+from .checks.sources import ACTIVE, Reading, common_frame, issue_ids, resolve, verify_source
 from .checks.steady import bind_steady
 from .control import Action, Budget, Scheduler, StopRule
 from .evidence import (
@@ -127,6 +128,7 @@ class Project:
     evidence: dict[str, list[Reading]] = field(default_factory=dict)
     incomplete: set[str] = field(default_factory=set)
     source_versions: dict[str, str] = field(default_factory=dict)
+    template_versions: dict[str, str] = field(default_factory=dict)
     observers: dict[str, set[str]] = field(default_factory=dict)
     audit_complete: bool = False
     repairs: int = 0
@@ -137,6 +139,11 @@ class Project:
     relations: tuple[PhysicalRelation, ...] = ()
     identity_issues: dict[str, str] = field(default_factory=dict)
     identity_routes: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    layouts: envelopes.Layouts = field(default_factory=envelopes.Layouts)
+    reports: report.Reports = field(default_factory=report.Reports)
+    drawing_inputs: dict[str, set[str]] = field(default_factory=dict)
+    position_inputs: dict[str, tuple[frozenset[str], ...]] = field(default_factory=dict)
+    drawing_sources: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.policy not in {"B", "C", "D", "E"}:
@@ -164,6 +171,12 @@ class Project:
         if any("members" in item for item in outputs):
             raise ValueError("use archive to create a single package")
         if archive:
+            if any({"template", "bindings", "_form"} & set(child) for child in outputs):
+                raise ValueError("use workbook forms as standalone project files")
+            if any(report.applies(o["path"]) for o in outputs):
+                raise ValueError("linked PDF reports require standalone destinations")
+            if any(envelopes.applies(o["path"]) for o in outputs):
+                raise ValueError("deliver linked geometry as separate files")
             if PurePosixPath(archive).suffix.lower() != ".zip":
                 raise ValueError("expected ZIP archive destination")
             names_unique(o["path"] for o in outputs)
@@ -260,11 +273,31 @@ class Project:
                 raise Regression("existing session output protected against a change of producer")
             req = prospective.declare(path, "present, parseable and consistent with linked claims")
             self.graph.put(req)
+            workbook_template.declare(self.io, spec, render.TOKEN)
             deps = render.dependencies(spec)
             if not set(deps) <= self.facts.keys():
                 raise ValueError("unknown output dependency")
             if not deps:
                 raise ValueError("use write_file for an unlinked output")
+            if report.applies(path):
+                contract = self.io.contracts
+                if path not in report.destinations(contract.instruction, contract.workdir):
+                    raise ValueError("name the PDF destination in the original task")
+            if envelopes.applies(path):
+                envelopes.layout(spec, self.facts)
+                inputs_used = {k: {k} for k in self.readings}
+                for name in self.calcs:
+                    refs = self.graph.nodes["calc/" + name].inputs
+                    inputs_used[name] = set().union(*(inputs_used[k] for k in refs))
+                if any(not inputs_used[k] for k in deps):
+                    raise ValueError("use sourced dimensions for each envelope")
+                primary = set().union(*(inputs_used[k] for k in deps))
+                if not all(self.readings[k] for k in primary):
+                    raise ValueError("reference each envelope input to a primary record")
+                self.drawing_inputs[path] = primary
+                self.position_inputs[path] = tuple(
+                    frozenset(inputs_used[k]) for k in sorted(envelopes.positions(spec))
+                )
             worksheet.bind(spec, self.facts, self.calcs, render.TOKEN)
             if spec.get("_links") and requires_literals(self.io.contracts, path):
                 raise ValueError(
@@ -333,21 +366,36 @@ class Project:
         self.graph.put(q)
         self.facts[key] = q
 
-    def validate(self, files: dict[str, bytes]) -> list[Check]:
-        checks = self.physical()
-        for path, spec in self.specs.items():
-            checks.extend(render.verify(spec, files.get(path), self.facts))
-            if PurePosixPath(path).suffix.lower() not in {".txt", ".md"}:
-                continue
-            # Derive the condition from the physics and the dependency graph.
-            # A matching file and template can both omit the qualification.
-            conditions = sorted(
+    def conditions(self, path: str) -> tuple[str, ...]:
+        return tuple(
+            sorted(
                 {
                     law.assumption
                     for law in self.relations
                     if law.assumption and path in self.relation_outputs(law)
                 }
             )
+        )
+
+    def validate(self, files: dict[str, bytes]) -> list[Check]:
+        checks = self.physical()
+        if len(self.drawing_inputs) > 1:
+            checks.append(envelopes.agreement([self.specs[p] for p in self.drawing_inputs], self.facts))
+        for path, spec in self.specs.items():
+            if path in self.drawing_inputs:
+                checks.extend(self.layouts.verify(spec, self.facts, files.get(path)))
+                continue
+            if report.applies(path):
+                checks.extend(
+                    self.reports.verify(spec, self.facts, self.conditions(path), files.get(path))
+                )
+                continue
+            checks.extend(render.verify(spec, files.get(path), self.facts))
+            if PurePosixPath(path).suffix.lower() not in {".txt", ".md"}:
+                continue
+            # Derive the condition from the physics and the dependency graph.
+            # A matching file and template can both omit the qualification.
+            conditions = self.conditions(path)
             if conditions:
                 lines = (files.get(path) or b"").decode("utf-8-sig", errors="replace").splitlines()
                 counts = [lines.count("Assumption. " + condition) for condition in conditions]
@@ -479,6 +527,7 @@ class Project:
         locations = [loc for key in keys for loc in self.readings.get(key, ())]
         required = frozenset(loc["path"] for loc in locations)
         reader = Reader(self.io, self.budget, self.schedule, required_paths=required)
+        reader.form_versions = dict(self.template_versions)
         reader.plan_pages(locations)
         return reader
 
@@ -586,25 +635,97 @@ class Project:
             raise ValueError("output withheld. The reviewed quantities could not all be confirmed")
         return self.source_versions
 
+    def anchored(self, path: str, frames: dict[str, str | None]) -> bool:
+        # A length difference can be unframed. A position alongside a named
+        # frame needs an origin for each axis, even through a calculation.
+        return all(any(frames.get(k) for k in refs) for refs in self.position_inputs[path])
+
+    async def frame_guard(self) -> dict[str, str]:
+        """A declared assembly cannot span incompatible source frames.
+
+        Apply this guard equally across policies. Only the independent audit
+        compares and repairs the actual dimension values on ordinary drafts.
+        """
+        keys = set().union(*self.drawing_inputs.values())
+        if not keys:
+            return {}
+        reader = self.primary_reader(keys)
+        frames = {}
+        for key in sorted(keys):
+            reader.touched.clear()
+            readings, partial = await reader.gather(self.readings[key], self.graph.outputs(key))
+            for path in reader.touched:
+                self.observers.setdefault(path, set()).add(key)
+            if partial or not readings:
+                raise ValueError("incomplete geometry evidence")
+            fact = self.facts[key]
+            decision = resolve(readings, fact.unit, fact.frame)
+            if decision.state != State.PASS or decision.exact is None:
+                raise ValueError("unresolved geometry evidence. " + decision.reason)
+            frames[key] = common_frame(readings, fact.frame)
+        labels = set(frames.values()) - {""}
+        if (
+            None in labels
+            or len(labels) > 1
+            or (labels and any(not self.anchored(path, frames) for path in self.drawing_inputs))
+        ):
+            raise ValueError("resolve the primary geometry frame before publication")
+        agreement = envelopes.agreement([self.specs[p] for p in self.drawing_inputs], self.facts)
+        if agreement.state != State.PASS:
+            raise ValueError("resolve inconsistent geometry across drawings")
+        return {path: sha(data) for path, data in reader.blocks.items()}
+
+    @contextmanager
+    def publication(self):
+        """A rejected set must never replace or evict a previous native inspection."""
+        layouts = {path: versions.copy() for path, versions in self.layouts.accepted.items()}
+        reports = self.reports.proposed.copy()
+        try:
+            yield
+        except BaseException:
+            self.layouts.accepted = layouts
+            self.reports.proposed = reports
+            raise
+
+    async def compose(self, path, spec, previous=None):
+        if report.applies(path):
+            return await self.reports.compose(
+                spec, self.facts, self.conditions(path), self.budget.left - self.budget.reserve
+            )
+        if path in self.drawing_inputs:
+            return await self.layouts.compose(spec, self.facts, self.budget.left - self.budget.reserve)
+        if previous is None:
+            return await asyncio.to_thread(render.render, spec, self.facts)
+        return await asyncio.to_thread(render.render, spec, self.facts, previous)
+
     async def first_save(self, guard=None, *, dependencies=None) -> None:
         versions = dict(dependencies or {})
         before = await self.io.read_set(self.specs, missing=True)
         for path, old in before.items():
             if old is not None or path in self.io.written:
                 raise Regression("initial output already exists. Preserve original")
+        await workbook_template.bind(self)
+        if self.template_versions:
+            versions = merge_versions(versions, self.template_versions)
+            self.source_versions = dict(self.template_versions)
         if self.io.contracts.require_issue:
             versions = merge_versions(versions, await self.verify_issue())
         await self.bind_citations(versions)
-        proposed = {}
-        for p, spec in self.specs.items():
-            proposed[p] = await asyncio.to_thread(render.render, spec, self.facts)
-            if sum(map(len, proposed.values())) > MAX_PROJECT:
-                raise ValueError("project exceeds memory budget")
-        if guard:
-            versions = merge_versions(versions, await guard(proposed))
-        self.saved = await self.tx.replace(
-            proposed, before, lambda f: complete(self.validate(f)), dependencies=versions
-        )
+        if self.drawing_inputs:
+            self.drawing_sources = await self.frame_guard()
+            versions = merge_versions(versions, self.drawing_sources)
+            self.source_versions = merge_versions(self.source_versions, self.drawing_sources)
+        with self.publication():
+            proposed = {}
+            for p, spec in self.specs.items():
+                proposed[p] = await self.compose(p, spec)
+                if sum(map(len, proposed.values())) > MAX_PROJECT:
+                    raise ValueError("project exceeds memory budget")
+            if guard:
+                versions = merge_versions(versions, await guard(proposed))
+            self.saved = await self.tx.replace(
+                proposed, before, lambda f: complete(self.validate(f)), dependencies=versions
+            )
         self.io.contracts.sources.update(
             loc["path"] for group in self.readings.values() for loc in group
         )
@@ -615,6 +736,7 @@ class Project:
         self.checks = self.validate(self.saved)
 
     def record_files(self):
+        self.reports.remember(self.saved)
         for proof in self.graph.checked:
             self.graph.confirm(proof)
         for path, raw in self.saved.items():
@@ -681,13 +803,23 @@ class Project:
             self.evidence[key] = observed
             self.schedule.observe(action, perf_counter() - start)
         self.source_versions = {path: sha(data) for path, data in reader.blocks.items()}
+        if self.template_versions:
+            self.source_versions = merge_versions(self.source_versions, self.template_versions)
+            for spec in self.specs.values():
+                if "_form" in spec:
+                    self.observers.setdefault(spec["template"], set()).add(spec["_form"].identity)
 
     def begin_review(self) -> None:
         """Keep an interrupted review conservative until every read has returned."""
         self.graph.unconfirmed = set(self.graph.nodes)
 
     def reconcile(
-        self, sources: dict[str, str | None], observed: dict[str, str | None], blocked: set[str]
+        self,
+        sources: dict[str, str | None],
+        observed: dict[str, str | None],
+        blocked: set[str],
+        *,
+        record_endings=None,
     ) -> list[Check]:
         """Reconcile current evidence without rewriting the original transaction."""
         if not self.audit_complete:
@@ -744,7 +876,15 @@ class Project:
                 and node.path == path
                 and node.read_back == "PASS"
                 and node.version
-                and node.version == self.io.written.get(path) == observed.get(path)
+                and node.version == self.io.written.get(path)
+                and (
+                    node.version == observed.get(path)
+                    or (
+                        record_endings
+                        and path in record_endings
+                        and record_endings[path].equivalent(self, path, observed.get(path))
+                    )
+                )
                 and key not in self.graph.stale
             ):
                 if path not in blocked:
@@ -824,6 +964,23 @@ class Project:
                     else "resolve coordinates before repair",
                 )
             )
+        for path, used in self.drawing_inputs.items():
+            frames = {labels.get(k) for k in used} - {""}
+            if not frames:
+                continue
+            consistent = len(frames) == 1 and None not in frames and self.anchored(path, labels)
+            if not consistent:
+                blocked.update(used)
+            checks.append(
+                result(
+                    "frame/" + path,
+                    State.PASS if consistent else State.UNKNOWN,
+                    sorted(f or "unresolved" for f in frames),
+                    "one compatible local frame",
+                    outputs=(path,),
+                    evidence=tuple(sorted(used)),
+                )
+            )
         return checks, blocked
 
     def findings(self, checks: list[Check]) -> None:
@@ -849,7 +1006,8 @@ class Project:
 
     async def audit(self, guard=None) -> None:
         self.audit_complete = False
-        await self._audit(guard=guard)
+        with self.publication():
+            await self._audit(guard=guard)
         self.audit_complete = True
 
     async def reconsider(self, changes, guard=None) -> Project:
@@ -904,7 +1062,17 @@ class Project:
     async def _audit(self, proposals=None, guard=None) -> None:
         actual = await self.io.read_set(self.specs, missing=True)
         saved_checks = self.validate(actual)
+        if self.template_versions:
+            current = await self.io.read_set(self.template_versions, missing=True)
+            if {k: sha(v) for k, v in current.items()} != self.template_versions:
+                raise Regression("workbook template changed during review")
         if self.policy == "B" and not proposals:
+            # General review does not select values. It still has to recheck
+            # evidence already consulted for the drawing's coordinate frame.
+            if self.drawing_sources:
+                current = await self.io.read_set(self.drawing_sources, missing=True)
+                if {k: sha(v) for k, v in current.items()} != self.drawing_sources:
+                    raise Regression("geometry inputs changed after the initial observation")
             self.initial = self.checks = saved_checks
             return
         previous = self.checks
@@ -912,6 +1080,9 @@ class Project:
         if proposals and (not complete(saved_checks) or actual != self.saved):
             raise Regression("review requires the previous verified files")
         await self.scan()
+        if self.drawing_sources:
+            if any(self.source_versions.get(p) != h for p, h in self.drawing_sources.items()):
+                raise Regression("geometry inputs changed after the initial observation")
         sources, decisions = self.source_checks()
         frames, blocked = self.coordinate_checks()
         if proposals:
@@ -975,7 +1146,7 @@ class Project:
             new = dict(self.saved)
             for path, spec in self.specs.items():
                 if path in affected or self.policy == "C":
-                    raw = await asyncio.to_thread(render.render, spec, self.facts, self.saved[path])
+                    raw = await self.compose(path, spec, self.saved[path])
                     self.regenerated.append(path)
                     if path in affected:
                         new[path] = raw

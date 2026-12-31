@@ -53,7 +53,7 @@ from axiom.repair import (
 from axiom.requirements import Contracts
 from axiom.schedules import ProposedSchedule, Schedule
 from axiom.threshold import Threshold
-from axiom.tools import APP_TOOLS, catalog
+from axiom.tools import APP_TOOLS, catalog, measurement_preview
 from axiom.transfer import Transfer, agreement_required
 from axiom.upstream import clip, parse_arguments, tool
 
@@ -288,10 +288,10 @@ class Worker:
         self.io = TaskIO(session, self.contracts)
         self.geometry = CadReviews(cad)
         self.printed_phrases = PrintedPhrases()
-        self.apps = Applications(session, self.io)
+        self.projects = []
+        self.apps = Applications(session, self.io, projects=self.projects)
         self.tx = Transaction(self.io, self.budget)
         self.gateway = Gateway(session, self.budget)
-        self.projects = []
         self.method_holds = MethodHolds()
         self.probes = {}
         # Preserve obligations inferred from explicit package contents even
@@ -1083,6 +1083,8 @@ class Worker:
                     return {"inputs": project.readings, **project.report()}
                 updated = await project.reconsider(args["changes"], self.retain)
                 self.projects[index] = updated
+                if self.session.mcp_servers and complete(updated.checks):
+                    measurement_preview(self.standard, updated)
                 self.repairs += updated.repairs - project.repairs
                 return updated.report()
             raise ValueError("expected a saved linked deliverable")
@@ -1149,6 +1151,8 @@ class Worker:
                 self.schedule_accepted = approved
             self.session.final_message = self.closing("Initial version saved. Source review pending.")
             await project.audit(self.retain)
+            if self.session.mcp_servers and complete(project.checks):
+                measurement_preview(self.standard, project)
             self.repairs += project.repairs
             if amending and complete(project.checks):
                 self.method_updates += 1
@@ -1225,6 +1229,8 @@ class Worker:
         if self.record_graph:
             self.record_graph.unconfirmed.update(self.record_graph.nodes)
         reviewed_outputs = {}
+        changed_tables = {}
+        record_endings = {}
         for project in self.projects:
             project.begin_review()
         for proof in self.projections.values():
@@ -1307,6 +1313,7 @@ class Worker:
                 if path in linked:
                     project = linked[path]
                     if raw != project.saved[path]:
+                        changed_tables[path] = len(checks)
                         checks.append(
                             result(
                                 "changed/" + path,
@@ -1378,7 +1385,9 @@ class Worker:
                     except (taskbridge.TaskError, OSError, ValueError):
                         observed_sources[path] = None
             checks.extend(c for c in p.checks if c.state != State.PASS)
-        if self.contracts.apps and not self.apps.actions and self.session.mcp_servers:
+        if self.session.mcp_servers and (
+            (self.contracts.apps and not self.apps.actions) or self.apps.missing_reference()
+        ):
             checks.append(
                 result(
                     "action/missing",
@@ -1388,9 +1397,30 @@ class Worker:
                     reason="inspect the requested action and reconcile the target before claiming success",
                 )
             )
+        provisional = None
         if self.apps.actions:
             remaining = self.budget.left - min(2.0, self.budget.seconds * 0.04)
-            checks.extend(await self.apps.final_checks(min(remaining, self.budget.reserve)))
+            reviewing = bool(self.apps.references)
+            actions = await self.apps.final_checks(
+                min(remaining, self.budget.reserve), reviewing=reviewing
+            )
+            if reviewing:
+                provisional = slice(len(checks), len(checks) + len(actions))
+            checks.extend(actions)
+            if reviewing:
+                for path, idx in changed_tables.items():
+                    actual = reviewed_outputs.get(path)
+                    proof = self.apps.current_alternate(linked[path], path, actual)
+                    if proof is not None:
+                        record_endings[path] = proof
+                        checks[idx] = result(
+                            "record-endings/" + path,
+                            State.PASS,
+                            actual,
+                            proof.alternate,
+                            outputs=(path,),
+                            evidence=(proof.key,),
+                        )
         if requested != self.contracts.outputs:
             checks.append(
                 result(
@@ -1449,7 +1479,13 @@ class Worker:
         if self.projects:
             blocked = {path for c in checks if c.hard and c.state != State.PASS for path in c.outputs}
             for project in self.projects:
-                checks.extend(project.reconcile(observed_sources, reviewed_outputs, blocked))
+                checks.extend(
+                    project.reconcile(
+                        observed_sources, reviewed_outputs, blocked, record_endings=record_endings
+                    )
+                )
+        if provisional is not None:
+            checks[provisional] = self.apps.outcomes()
         self.checks = checks
         if (
             self.record_graph
@@ -1674,6 +1710,10 @@ class Worker:
         ):
             pieces.append("Assumption. " + ASSUMPTION)
         if self.apps.actions:
+            if any(c.key.startswith("record-endings/") and c.state == State.PASS for c in self.checks):
+                pieces.append(
+                    "The table uses the approved alternate line endings. The original save receipt is unchanged."
+                )
             if any(a.state != "target seen after change" for a in self.apps.actions.values()):
                 pieces.insert(0, "Application changes remain unconfirmed. Do not repeat them.")
             pieces.append(

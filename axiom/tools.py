@@ -1,9 +1,12 @@
 """Small function catalog. Schemas are shared by local and sponsored deployments."""
 
+import copy
 import re
 
+from . import envelopes, report
 from .checks.engineering import EXPLANATIONS, METHODS
 from .upstream import tool
+from .workbook_template import requested as template_requested
 from .worksheet import requested as wants_formulas
 
 S = {"type": "string"}
@@ -22,15 +25,36 @@ LIVE = (
 
 
 def catalog(instruction):
-    if not wants_formulas(instruction) or not re.search(
+    formulas = wants_formulas(instruction) and re.search(
         r"\b(?:xlsx|workbooks?|worksheets?|excel|spreadsheets?)\b", instruction, re.I
-    ):
+    )
+    form = template_requested(instruction)
+    drawing = re.search(r"\.(?:ifc|dxf)\b", instruction, re.I)
+    pdf = report.destinations(instruction, "/work")
+    if not (form or formulas or drawing or pdf):
         return TOOLS.copy()
     items = []
     for spec in TOOLS:
         f = spec["function"]
         if f["name"] == "linked_outputs":
-            spec = {**spec, "function": {**f, "description": f["description"].replace(STATIC, LIVE)}}
+            description = f["description"].replace(STATIC, LIVE) if formulas else f["description"]
+            if form:
+                spec = copy.deepcopy(spec)
+                f = spec["function"]
+                attrs = f["parameters"]["properties"]["outputs"]["items"]["properties"]
+                attrs.update(template=S, bindings={"type": "object", "additionalProperties": S})
+                description += (
+                    " For a copy of a supplied XLSX form use path (new file), template (original), sheet and "
+                    'bindings instead of rows, e.g. {"C4":"{{span}}","C6":"{{force:formula}}"}. '
+                    "Map visible numeric cells with pre-existing slots. Bind all existing arithmetic formulas "
+                    "on one sheet. Formulas must match the typed calculations and remain unchanged. "
+                    "No other formulas or active workbook objects."
+                )
+            if drawing:
+                description += envelopes.HELP
+            if pdf:
+                description += report.HELP
+            spec = {**spec, "function": {**f, "description": description}}
         items.append(spec)
     return items
 
@@ -312,3 +336,30 @@ APP_TOOLS = [
         preview_id=S,
     ),
 ]
+
+
+def measurement_preview(tools, project):
+    """Offer the reference only when a linked table has completed independent review."""
+    if (
+        project.policy == "B"
+        or not project.audit_complete
+        or not any(path.lower().endswith((".csv", ".tsv")) for path in project.specs)
+    ):
+        return
+    for i, spec in enumerate(tools):
+        fn = spec["function"]
+        if fn["name"] != "mcp_preview":
+            continue
+        params = fn["parameters"]
+        if "basis" in params["properties"]:
+            return
+        basis = obj(["path", "quantity", "argument", "unit"], path=S, quantity=S, argument=S, unit=S)
+        props = {**params["properties"], "basis": basis}
+        description = fn["description"] + (
+            " For a numeric edit based on a saved linked table, also give basis with path (CSV/TSV),"
+            " quantity (direct unrounded cell key), argument (unit-labelled numeric field) and unit."
+            " Supply its exact converted number and record identifier in arguments. Verify the physical meaning."
+        )
+        updated = {**fn, "parameters": {**params, "properties": props}, "description": description}
+        tools[i] = {**spec, "function": updated}
+        return

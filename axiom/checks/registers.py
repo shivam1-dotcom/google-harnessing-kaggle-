@@ -98,7 +98,7 @@ def _json_tables(raw: bytes):
     return records
 
 
-def read_tables(raw: bytes, path: str) -> list[Register]:
+def read_tables(raw: bytes, path: str, *, form_fields=()) -> list[Register]:
     ext = PurePosixPath(path).suffix.lower()
     if not raw or len(raw) > MAX_BYTES or ext not in TABLES:
         raise ValueError("unreadable register")
@@ -123,16 +123,35 @@ def read_tables(raw: bytes, path: str) -> list[Register]:
             if cells > MAX_CELLS:
                 raise ValueError("workbook inspection budget")
             if rows and any(any(c is not None for c in r) for r in rows):
+                visible = SheetVisibility.read(
+                    raw, sheet._worksheet_path, measurement_rows=rows, reconcile=True
+                )
+                offset = 0
+                if form_fields:
+                    # A verified form may contain both unstructured layout and
+                    # ordinary registers. Check all rows on every named tab.
+                    # No row can select an entity without its identifier heading.
+                    matches = [
+                        i
+                        for i, row in enumerate(rows)
+                        if any(
+                            isinstance(v, str) and (subject(v) or v.strip()) in form_fields for v in row
+                        )
+                    ]
+                    if not matches:
+                        continue
+                    if len(matches) != 1:
+                        raise ValueError("identify all competing form registers")
+                    offset = matches[0]
                 layout = TablePosition(
-                    SheetVisibility.read(
-                        raw, sheet._worksheet_path, measurement_rows=rows, reconcile=True
-                    ),
-                    1,
-                    2,
+                    visible,
+                    offset + 1,
+                    offset + 2,
                     tuple(range(1, len(rows[0]) + 1)),
                 )
-                result.append(Register(sheet.title, "worksheet", table_records(rows), layout=layout))
-        if not result:
+                label = sheet.title if not offset else f"{sheet.title} header {offset + 1}"
+                result.append(Register(label, "worksheet", table_records(rows[offset:]), layout=layout))
+        if not result and not form_fields:
             raise ValueError("empty workbook")
         return result
     finally:
@@ -243,20 +262,32 @@ def _siblings(raw, path, digest, cache, cited, only):
 
 
 def discover(
-    raw: bytes, path: str, anchor: dict, *, cache: dict, cited: set[str] | None = None, only: str = ""
+    raw: bytes,
+    path: str,
+    anchor: dict,
+    *,
+    cache: dict,
+    cited: set[str] | None = None,
+    only: str = "",
+    form_version: str | None = None,
 ) -> list[Reading]:
     """Check all bounded candidate tables. A malformed match cannot be skipped."""
     if not anchor.get("match") or anchor.get("cell"):
         raise ValueError("an independent entity key is required")
     digest = hashlib.sha256(raw).hexdigest()
-    cache_key = ("registers", path, digest)
+    form_fields = ()
+    if form_version is not None:
+        if form_version != digest or not path.lower().endswith(".xlsx") or cited or only:
+            raise ValueError("form recognition requires the same complete source")
+        form_fields = tuple(sorted(subject(k) or k for k in anchor["match"]))
+    cache_key = ("registers", path, digest, form_fields) if form_fields else ("registers", path, digest)
     tables = (
         _siblings(raw, path, digest, cache, cited or set(), only)
         if cited or only
         else cache.get(cache_key)
     )
     if tables is None:
-        tables = read_tables(raw, path)
+        tables = read_tables(raw, path, form_fields=form_fields)
         if len(cache) < 8 and sum(len(r) for t in tables for r in t.rows) <= MAX_CELLS:
             cache[cache_key] = tables
     expected = _metric(anchor.get("field", "value"))
