@@ -133,6 +133,7 @@ class TaskIO:
     async def stage(self, path: str, raw: bytes) -> bytes:
         if self.path(path) != path or not path.startswith(self.scratch + "/") or len(raw) > MAX_READ:
             raise ValueError("invalid staging request")
+        self.contracts.permit(path, scratch=self.scratch)
         if await self.session.write_file(path, raw) != len(raw):
             raise taskbridge.TaskError("short write")
         saved = await self.read(path)
@@ -140,13 +141,18 @@ class TaskIO:
             raise taskbridge.TaskError("staging read-back differs")
         return saved
 
+    @property
+    def requires_file_tools(self):
+        # A command's text alone cannot establish which files it will change.
+        # Prohibitions apply to the task, even after a change of tool menu.
+        c = self.contracts
+        return bool(c.excluded or c.denied or c.no_file_writes or c.require_issue)
+
     async def command(self, command: str, timeout_sec: int = 120) -> dict[str, Any]:
         if self.contracts.require_issue:
             raise ValueError("use file readers and linked_outputs to verify the governing revision")
-        if self.contracts.excluded:
-            # Free-form code may read a forbidden file indirectly. Preserve
-            # all the individually checked readers and transactional tools.
-            raise ValueError("use file tools to respect the task's named file exclusions")
+        if self.requires_file_tools:
+            raise ValueError("use file tools to respect the task's file restrictions")
         reply = await self.session.exec(safe_command(command), timeout_sec)
         if reply.get("timed_out"):
             self.timeouts += 1
