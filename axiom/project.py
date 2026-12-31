@@ -14,6 +14,7 @@ from .archive import names_unique
 from .cell_scope import requires_literals
 from .checks import Check, State, compare, result
 from .checks.continuity import bind_continuity
+from .checks.derivations import Derivation
 from .checks.ramps import bind_ramps
 from .checks.reading import Reader, primary_path
 from .checks.relations import PhysicalRelation, linked_rectangle
@@ -144,6 +145,7 @@ class Project:
     drawing_inputs: dict[str, set[str]] = field(default_factory=dict)
     position_inputs: dict[str, tuple[frozenset[str], ...]] = field(default_factory=dict)
     drawing_sources: dict[str, str] = field(default_factory=dict)
+    derivations: dict[str, Derivation] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.policy not in {"B", "C", "D", "E"}:
@@ -250,6 +252,8 @@ class Project:
                     self.graph.link(calc.id, "derived-from", k)
                 self.calculate(key)
                 self.graph.link(key, "derived-from", calc.id)
+                if self.policy != "B":
+                    self.derivations[key] = Derivation(calc, spec["unit"])
         self.bind_identities()
         # Couple the review of a pair without introducing a false arithmetic
         # dependency. Changes to density recheck both rates but cannot alter
@@ -411,6 +415,21 @@ class Project:
                     )
                 )
         checks.extend(self.identities())
+        if self.policy != "B" and self.derivations.keys() != self.calcs.keys():
+            checks.append(
+                result(
+                    "arithmetic-coverage",
+                    State.UNKNOWN,
+                    "missing calculation or proof",
+                    "one independent check per calculation",
+                    outputs=tuple(sorted(self.specs)),
+                    reason="Recover the original plan before publication.",
+                )
+            )
+        checks.extend(
+            proof.inspect(self.graph, self.facts, self.calcs.get(key))
+            for key, proof in self.derivations.items()
+        )
         return checks
 
     def independent_route(self, key: str, names: tuple[str, ...]):
@@ -1257,6 +1276,11 @@ class Project:
             "checked": len(self.checks),
             "regenerated": self.regenerated,
             "recomputed": self.recomputed,
+            **(
+                {"arithmetic_evaluations": sum(p.evaluations for p in self.derivations.values())}
+                if self.derivations
+                else {}
+            ),
             **({"verification_limits": self.check_limits} if self.check_limits else {}),
             "calculation_assumptions": sorted(
                 {a for c in self.calcs.values() for a in c.get("assumptions", ())}

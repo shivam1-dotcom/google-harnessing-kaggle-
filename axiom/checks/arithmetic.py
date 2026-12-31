@@ -54,21 +54,38 @@ class Term:
 
 
 def recalculate(formula: str, fields: dict, target: str) -> Fraction:
-    """Use precedence climbing and exact SI values instead of the plan's AST."""
+    """Resolve the labels in a scalar review before reading its expression."""
     if not 0 < len(formula) <= 512 or not 1 <= len(fields) <= 8:
         raise ValueError("unsupported expression size")
     if not all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,39}", key) for key in fields):
         raise ValueError("invalid measurement name")
+    values = {name: (literal(f["value"]), f["unit"]) for name, f in fields.items()}
+    return evaluate_terms(formula, values, target, limit=128)
+
+
+def evaluate_terms(
+    formula: str, values: dict[str, tuple[Fraction, str]], target: str, *, limit=512
+) -> Fraction:
+    """Use precedence climbing and exact SI values instead of the plan's AST.
+
+    A calculated input may be an exact ratio whose decimal display is rounded.
+    """
+    if not 0 < len(formula) <= 512 or not 1 <= len(values) <= 100:
+        raise ValueError("unsupported expression size")
+    if not all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,47}", key) for key in values):
+        raise ValueError("invalid input name")
     tokens = []
     pos = 0
+    nesting = 0
     while pos < len(formula):
-        if formula[pos] in " \t":
+        if formula[pos] in " \t" or (nesting > 0 and formula[pos] in "\r\n"):
             pos += 1
             continue
         part = _TOKEN.match(formula, pos)
-        if part is None or len(tokens) >= 128:
+        if part is None or len(tokens) >= limit:
             raise ValueError("invalid arithmetic token")
         tokens.append(part[0])
+        nesting += (part[0] == "(") - (part[0] == ")")
         pos = part.end()
     tokens.append("")
     used = set()
@@ -86,11 +103,11 @@ def recalculate(formula: str, fields: dict, target: str) -> Fraction:
         elif token in ("+", "-"):
             operand = parse(3)
             left = operand if token == "+" else Term(-operand.value, operand.dimensions)
-        elif token in fields:
+        elif token in values:
             used.add(token)
-            reading = fields[token]
-            scale, dimensions, _ = exact_unit(reading["unit"])
-            left = Term(literal(reading["value"]) * scale, dimensions)
+            value, unit = values[token]
+            scale, dimensions, _ = exact_unit(unit)
+            left = Term(value * scale, dimensions)
         else:
             left = Term(literal(token))
         while (power := _PRECEDENCE.get(tokens[index], 0)) >= minimum:
@@ -103,7 +120,7 @@ def recalculate(formula: str, fields: dict, target: str) -> Fraction:
 
     result = parse(1)
     factor, expected, _ = exact_unit(target)
-    if tokens[index] or used != fields.keys() or result.dimensions != expected:
+    if tokens[index] or used != values.keys() or result.dimensions != expected:
         raise ValueError("incomplete or inconsistent expression")
     return result.value / factor
 
