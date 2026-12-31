@@ -12,7 +12,7 @@ import asyncio
 import csv
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 
 import taskbridge
@@ -133,6 +133,43 @@ def request(c: Contracts) -> Request | None:
         int(out["places"]) if out["places"] else None,
         (method["key"].lower(), method["entity"]) if method["key"] else None,
     )
+
+
+def released(c, condition):
+    """Recognize only the permitted calculation after an established file condition."""
+    if (
+        condition.decision != "open"
+        or c.instruction != condition.rule.instruction
+        or c.sources != set(condition.rule.sources)
+        or not positive_inputs(c)
+    ):
+        return None
+    parts = re.split(r"\.\s+", " ".join(c.instruction.split()).removesuffix("."))
+    match = re.fullmatch(r"otherwise,? (.+)", parts[-1], re.I)
+    if not match:
+        return None
+    step = match[1]
+    instructions = re.split(r" and (?=(?:save|write|store|report) )", step, flags=re.I)
+    if len(instructions) == 1:
+        # A named physical field can be copied into a specified unit. A
+        # generic phrase such as "the result" cannot choose a field for us.
+        line = re.sub(r"^(write|save|store|report) the ", r"\1 ", step, flags=re.I)
+        out = SCALAR.fullmatch(line)
+        if (
+            not out
+            or not out["style"]
+            or not out["unit"]
+            or not re.fullmatch(NAME, out["label"])
+            or out["label"].lower() in {"value", "result", "number", "answer"}
+        ):
+            return None
+        instructions = [f"Convert {out['label']} to {out['unit']}", line]
+    if len(instructions) != 2:
+        return None
+    # Reuse the ordinary complete grammar, retaining all destination and
+    # permission constraints from the original instruction.
+    normalized = ". ".join([parts[0], *instructions])
+    return request(replace(c, instruction=normalized))
 
 
 def selected(item, selector):
@@ -365,13 +402,13 @@ class Offer:
         return line
 
 
-async def prepare_quantity(io, budget, policy):
+async def prepare_quantity(io, budget, policy, *, condition=None):
     if policy not in {"C", "D", "E"} or budget.left - budget.reserve < 6:
         return None
     c = io.contracts
     try:
-        spec = request(c)
-        group = None if spec else Group.match(c)
+        spec = released(c, condition) if condition else request(c)
+        group = None if spec or condition else Group.match(c)
         if not spec and not group:
             return None
         output = spec.path if spec else group.output
@@ -399,6 +436,8 @@ async def prepare_quantity(io, budget, policy):
             )
         plan, fields = await asyncio.to_thread(calculate, c, blocks, spec)
         versions = {p: sha(raw) for p, raw in blocks.items()}
+        if condition and versions != condition.versions:
+            return None
         project = Project(io, budget, policy)
         project.plan(**plan)
         await project.scan()
