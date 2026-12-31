@@ -605,7 +605,7 @@ class Form:
         return calculations, used
 
 
-def catalogued(c, groups):
+def catalogued(c, groups, *, printed_units=False):
     catalog = {}
     inputs = {}
     for i, ((field, entity), (locs, rows)) in enumerate(sorted(groups.items()), 1):
@@ -615,6 +615,17 @@ def catalogued(c, groups):
         choice = resolve(rows, label)
         if choice.value is None:
             return None
+        if printed_units:
+            # A decimal in the printed unit can be a repeating fraction in
+            # the canonical unit. Retain the original before computing.
+            selected = next((r for r in rows if r.source.id in choice.proven), None)
+            if selected is None:
+                return None
+            label = selected.unit
+            original = resolve(rows, label)
+            if original.value is None or original.proven != choice.proven:
+                return None
+            choice = original
         live = [r.source for r in rows if r.source.id in choice.proven]
         if re.search(r"\bapproved\b|\bapproval\b", c.instruction, re.I) and any(
             s.status not in ACTIVE for s in live

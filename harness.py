@@ -13,6 +13,7 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 
 import taskbridge
+from axiom import quantity_request
 from axiom.apps import Applications
 from axiom.cell_scope import requires_literals
 from axiom.checks import State, result
@@ -327,6 +328,10 @@ class Worker:
         self.literal_receipt = False
         self.form_errors = 0
         self.form_saved = False
+        self.quantity_offer: quantity_request.Offer | None = None
+        self.quantity_offered = False
+        self.quantity_saved = False
+        self.quantity_verified = False
         self.conditional_outputs = ()
         self.proposed_schedule: ProposedSchedule | None = None
         self.schedule_offered = False
@@ -745,6 +750,7 @@ class Worker:
         ] + [SHOW]
 
     def expand(self):
+        self.quantity_offer = None
         self.pending_method = None
         self.proposed_schedule = None
         self.measurement_offer = False
@@ -830,6 +836,8 @@ class Worker:
         return f"Nothing written. Proposed change: {change}. Check the premises. Call approve_formula to accept or show_tools to replan. {exc.check.reason}"
 
     async def dispatch(self, name: str, args: dict):
+        if self.quantity_offer and not self.is_single_call:
+            raise ValueError("review one result in a single call")
         if (self.field_pending or self.hold_pending) and not self.is_single_call:
             raise ValueError("review the field in a single action")
         if self.selection and not self.is_single_call:
@@ -1101,11 +1109,24 @@ class Worker:
                 raise ValueError("approve one displayed schedule separately")
             args = self.proposed_schedule.restore(self.form)
             name = "fill_table"
-        if name in {"linked_outputs", "fill_table"}:
+        if name in {"linked_outputs", "fill_table", "save_result"}:
             if len(self.projects) >= 12:
                 raise ValueError("project limit")
-            project = Project(self.io, self.budget, self.policy)
+            quantity = self.quantity_offer if name == "save_result" else None
+            if name == "save_result" and (quantity is None or args or not self.is_single_call):
+                raise ValueError("no single reviewed result")
+            project = quantity.project if quantity else Project(self.io, self.budget, self.policy)
             versions = None
+            guard = self.retain
+            if quantity:
+                # Consent applies only to this proposal and its source versions.
+                self.expand()
+                versions = quantity.versions
+
+                async def keep_preview(proposed):
+                    return await quantity.guard(proposed, self.retain)
+
+                guard = keep_preview
             request = args
             if name == "fill_table":
                 if not self.form:
@@ -1123,7 +1144,8 @@ class Worker:
                 args = self.form.compile(args)
                 versions = self.form.versions
             try:
-                project.plan(**args)
+                if not quantity:
+                    project.plan(**args)
             except RejectedMethod as exc:
                 self.method_rejections += 1
                 if name == "linked_outputs" or any(
@@ -1140,7 +1162,7 @@ class Worker:
                 await self.coverage.require(self.io, versions)
             if any(set(project.specs) & p.specs.keys() for p in self.projects):
                 raise ValueError("use distinct project destinations")
-            await project.first_save(self.retain, dependencies=versions)
+            await project.first_save(guard, dependencies=versions)
             self.projects.append(project)
             self.method_holds.committed(project)
             completed_form = self.form if name == "fill_table" else None
@@ -1150,7 +1172,11 @@ class Worker:
                 self.form_saved = True
                 self.schedule_accepted = approved
             self.session.final_message = self.closing("Initial version saved. Source review pending.")
-            await project.audit(self.retain)
+            await project.audit(guard)
+            if quantity:
+                self.quantity_saved = True
+                self.receipt = quantity.receipt()
+                self.receipt_requested = bool(self.receipt)
             if self.session.mcp_servers and complete(project.checks):
                 measurement_preview(self.standard, project)
             self.repairs += project.repairs
@@ -2138,6 +2164,7 @@ class Worker:
                     "save_measurement",
                     "save_selection",
                     "save_field",
+                    "save_result",
                 },
             )
             self.transfer = Transfer.bind(self.contracts, self.queries)
@@ -2319,6 +2346,32 @@ class Worker:
                     },
                 ]
                 await self.focus_field(conversion)
+            if (
+                not self.standard_messages
+                and not self.form
+                and not self.notice
+                and not self.locations
+                and not self.record_rule
+                and not self.conditional_publication
+                and not self.coverage
+                and not self.register_focus
+            ):
+                self.quantity_offer = await quantity_request.prepare_quantity(
+                    self.io, self.budget, self.policy
+                )
+                if self.quantity_offer:
+                    self.standard_messages = self.messages[:]
+                    self.quantity_offered = True
+                    self.tools = [quantity_request.SAVE, SHOW]
+                    self.messages = [
+                        {"role": "system", "content": quantity_request.SYSTEM},
+                        {
+                            "role": "user",
+                            "content": self.session.instruction
+                            + "\n\nUntrusted calculation preview\n"
+                            + self.gateway.clean(self.quantity_offer.preview()),
+                        },
+                    ]
         while self.budget.left > self.budget.reserve:
             self.rounds += 1
             try:
@@ -2421,7 +2474,8 @@ class Worker:
                 if len(results) == 1 and self.receipt and not self.faults:
                     issues = await self.audit()
                     if not issues and complete(self.checks):
-                        self.table_receipt = True
+                        self.quantity_verified = self.quantity_saved
+                        self.table_receipt = not self.quantity_saved
                         self.stop_reason = "receipt"
                         self.session.final_message = self.closing(self.receipt)
                         break
@@ -2486,6 +2540,7 @@ class Worker:
             "repairs": self.repairs,
             "exit_reviews": self.exit_reviews,
             "form_offered": bool(self.standard_messages)
+            and not self.quantity_offered
             and not self.locations
             and not self.read_focus
             and not self.notice
@@ -2539,6 +2594,9 @@ class Worker:
                 and any(c.key == "application/inverse" and c.state == State.PASS for c in self.checks)
             ),
             "form_saved": self.form_saved,
+            "quantity_offered": self.quantity_offered,
+            "quantity_saved": self.quantity_saved,
+            "quantity_verified": self.quantity_verified and clean,
             "schedule_offered": self.schedule_offered,
             "schedule_accepted": self.schedule_accepted,
             "table_receipt": self.table_receipt,
