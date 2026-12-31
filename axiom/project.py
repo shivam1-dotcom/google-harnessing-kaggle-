@@ -1109,10 +1109,16 @@ class Project:
                 if decisions[key].exact != proposed or decisions[key].state != State.PASS:
                     raise Regression("proposed value lacks governing evidence")
             prior = {c.key: c.state for c in previous}
+            # Filling a gap can release an earlier correction without another
+            # proposal for it. Require exactly the same governing source IDs
+            # (including locators and digests) and retain the manual B policy.
+            proven = {c.key: c.evidence for c in previous if c.state == State.FAIL and c.evidence}
             for c in sources:
-                if c.key.split("/", 1)[1] not in proposals and (
-                    c.state == State.FAIL or (prior.get(c.key) == State.PASS and c.state != State.PASS)
-                ):
+                if c.key.split("/", 1)[1] in proposals or c.state == State.PASS:
+                    continue
+                if c.state == State.FAIL and self.policy != "B" and proven.get(c.key) == c.evidence:
+                    continue
+                if c.state == State.FAIL or prior.get(c.key) in {State.PASS, State.FAIL}:
                     raise Regression("new evidence compromises another quantity")
         for c in sources:
             name = c.key.split("/", 1)[1]
@@ -1142,11 +1148,14 @@ class Project:
         if not complete(saved_checks):
             # Never silently discard a concurrent edit, even if a source correction is proven.
             return
-        cause = [
-            name
-            for c in sources
-            if c.state == State.FAIL and c.outputs and (name := c.key.split("/", 1)[1]) not in blocked
-        ]
+        differences = [c.key.split("/", 1)[1] for c in sources if c.state == State.FAIL and c.outputs]
+        missing = {c.key.split("/", 1)[1] for c in sources if c.state == State.UNKNOWN and c.outputs}
+        held = self.graph.blocked_corrections(
+            set(differences), missing | blocked.intersection(differences)
+        )
+        if proposals and held.intersection(proposals):
+            raise Regression("resolve the other inputs to this calculation before repair")
+        cause = [key for key in differences if key not in held]
         if not cause:
             if proposals and not any(prior.get("source/" + key) != State.PASS for key in proposals):
                 raise Regression("no new evidence or correction")
