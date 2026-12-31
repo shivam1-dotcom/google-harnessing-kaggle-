@@ -253,12 +253,15 @@ class Reader:
             locator = {**locator, "match": dict(selected.entity)}
         formats = TABLES | TEXT if identified else TABLES
         known = {r.source.path for r in readings}
-        # The unit of evidence is a register, not just a file. The worker
-        # may cite one issue while a later approved tab supersedes it.
-        cited: dict[str, set[str]] = {}
+        # An addressed row may have a competing record in another worksheet,
+        # a sibling JSON register or the rest of an indexed JSON array.
+        cited: dict[str, set[str | tuple[str, ...]]] = {}
         for loc, reading in explicit:
             src = reading.source
-            if (
+            if src.method == "json" and reading.entity:
+                route = tuple(map(str, loc.get("json_path", ())))
+                cited.setdefault(src.path, set()).add(route)
+            elif (
                 loc.get("sheet")
                 and src.path.lower().endswith(".xlsx")
                 and any(subject(k) for k, _ in reading.entity)

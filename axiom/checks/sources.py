@@ -345,10 +345,41 @@ UNIT_MARK = re.compile(r"\[([^\[\]]+)\]|\((?=[^)])([^()]*(?:\([^()]*\)[^()]*)?)\
 UNIT_SUFFIX = re.compile(r"(?:" + UNIT_MARK.pattern + r")\Z")
 
 
+def _captions(text: str, *, primary=False):
+    for mark in UNIT_MARK.finditer(text):
+        caption = (mark[1] or mark[2]).strip()
+        if mark.end() != len(text) and not (primary and mark[1]):
+            # Earlier parentheses can be qualifiers such as "(east)".
+            # A recognized scale is still evidence and must agree.
+            try:
+                exact_unit(caption)
+            except ValueError:
+                continue
+        yield mark, caption
+
+
+def heading_unit(text: str, *, primary=False) -> str | None:
+    label = None
+    for _, caption in _captions(text.rstrip(), primary=primary):
+        if label is not None and exact_unit(label) != exact_unit(caption):
+            raise ValueError("field unit labels disagree")
+        label = caption
+    return label
+
+
 def metric(name: str) -> str:
     name = name.strip()
-    mark = UNIT_SUFFIX.search(name)
-    return (name[: mark.start()].rstrip() if mark else name).casefold()
+    if name.endswith(("]", ")")):
+        # Match the measurement even when consecutive printed scales
+        # contradict. The reader must adjudicate that row, never skip it.
+        start = end = 0
+        for mark, _ in _captions(name):
+            if name[end : mark.start()].strip():
+                start = mark.start()
+            end = mark.end()
+        if end == len(name):
+            name = name[:start].rstrip()
+    return name.casefold()
 
 
 def _measurement(digest, path, row, selector, method, raw_value, label, field, match) -> Reading:
@@ -417,6 +448,13 @@ class RecordIndex:
             self.positions = positions
         if repeated and self.positions is not None:
             hits = [(i, self.rows[i]) for i in self.positions.get(sought, ())]
+        elif len(columns) == 1:
+            column = columns[0]
+            hits = [
+                (i, row)
+                for i, row in enumerate(self.rows)
+                if isinstance(row, dict) and column in row and str(row[column]).strip() == sought[0]
+            ]
         else:
             hits = [
                 (i, row)
@@ -584,11 +622,8 @@ def records_to_readings(
             label = declared
         # A second, contradictory label is a data conflict even for two
         # units with the same dimensions. Never silently pick one scale.
-        heading = field.rstrip()
-        for mark in UNIT_MARK.finditer(heading):
-            if mark[1] is None and mark.end() != len(heading):
-                continue
-            caption = (mark[1] or mark[2]).strip()
+        caption = heading_unit(field, primary=True)
+        if caption is not None:
             if label and exact_unit(label) != exact_unit(caption):
                 raise ValueError("field and row unit labels disagree")
             label = label or caption
@@ -677,6 +712,21 @@ def _locator(location: dict, ext: str) -> None:
             raise ValueError("expected a nonempty printed name")
 
 
+def json_document(raw: bytes, *, cache=None, digest=""):
+    """Share bounded decoded data across locators, never a resolved decision."""
+    if cache is None:
+        return decode(raw, parse_float=Decimal)
+    key = ("json-document", digest or hashlib.sha256(raw).hexdigest())
+    if key in cache:
+        return cache[key]
+    value = decode(raw, parse_float=Decimal)
+    # Every object or array contributes its first slot, each comma one
+    # more. Punctuation inside strings only overestimates the space needed.
+    if len(cache) < 8 and sum(raw.count(c) for c in (b"{", b"[", b",")) <= MAX_CELLS:
+        cache[key] = value
+    return value
+
+
 def _component(value, key):
     # The tool schema uses strings. A decimal string indexes an array only
     # while traversing an actual array. Object keys, including "01", are exact.
@@ -758,7 +808,7 @@ def read_series(
             cache_key = ("array", path, digest, tuple(keys))
             records = cache.get(cache_key) if cache is not None else None
             if records is None:
-                value = decode(raw, parse_float=Decimal)
+                value = json_document(raw, cache=cache, digest=digest)
                 for key in keys:
                     value = _component(value, key)
                 values = value if isinstance(value, list) else [value]
@@ -906,6 +956,17 @@ def resolve(
     if len(current) < len(rows) and not all(r.source.status in ACTIVE for r in current):
         return unknown("no explicit governing issue")
     try:
+        # A supersession link may change the scale of a measurement, but
+        # cannot establish that a volume is now a flow, for example.
+        if superseded:
+            dimension = exact_unit(target)[1]
+            if any(
+                r.source.revision in superseded
+                and r.source.status in ACTIVE | INTERMEDIATE
+                and exact_unit(r.unit)[1] != dimension
+                for r in rows
+            ):
+                return unknown("measurement dimension changed across issues")
         values = {exact_convert(r.value, r.unit, target) for r in current}
     except ValueError:
         return unknown("incompatible source unit")

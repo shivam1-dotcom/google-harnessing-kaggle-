@@ -11,10 +11,8 @@ import io
 import re
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from decimal import Decimal
 from pathlib import PurePosixPath
 
-from ..jsondata import decode
 from .cells import headings as issued_columns
 from .sheet_view import SheetVisibility, TablePosition
 from .sources import (
@@ -26,6 +24,7 @@ from .sources import (
     WorkbookRecords,
     document,
     guard_zip,
+    json_document,
     metric,
     read_series,
     records_to_readings,
@@ -48,6 +47,7 @@ class Register:
     _aligned_view: dict[tuple, RecordIndex] = field(default_factory=dict, compare=False, repr=False)
     json_path: tuple[str, ...] = ()
     layout: TablePosition | None = None
+    json_array: bool = False
 
     def view(self, match):
         labels = tuple((subject(k), k) for k in match if subject(k))
@@ -59,8 +59,7 @@ class Register:
         return view
 
 
-def _json_tables(raw: bytes):
-    root = decode(raw, parse_float=Decimal)
+def _json_tables(root):
     # Walk only object paths that an explicit locator could reproduce. A nested
     # list-of-lists or array of objects containing tables needs an explicit read.
     checks = [((), root)]
@@ -84,7 +83,7 @@ def _json_tables(raw: bytes):
                 ):
                     raise ValueError("mixed or nested JSON records")
                 inspected += sum(len(r) for r in obj)
-                records.append(Register(str(list(keys)), "json", obj, json_path=keys))
+                records.append(Register(str(list(keys)), "json", obj, json_path=keys, json_array=True))
         else:
             raise ValueError("expected a JSON register")
         if len(checks) > MAX_TABLES or inspected > MAX_CELLS:
@@ -92,12 +91,12 @@ def _json_tables(raw: bytes):
     return records
 
 
-def read_tables(raw: bytes, path: str, *, form_fields=()) -> list[Register]:
+def read_tables(raw: bytes, path: str, *, form_fields=(), cache=None) -> list[Register]:
     ext = PurePosixPath(path).suffix.lower()
     if not raw or len(raw) > MAX_BYTES or ext not in TABLES:
         raise ValueError("unreadable register")
     if ext == ".json":
-        return _json_tables(raw)
+        return _json_tables(json_document(raw, cache=cache))
     if ext != ".xlsx":
         return [Register("", "delimited", table_records(rows_from(raw, path)))]
     import openpyxl
@@ -186,13 +185,15 @@ def _aligned(rows, match):
     aliases = {subject(k): k for k in match if subject(k)}
     if not aliases:
         return rows
+    # JSON rows can introduce a different heading anywhere in the array.
+    # Avoid copying every record when none of the headings need alignment.
+    names = {k for row in rows for k in row}
+    rename = {k: label for k in names if (label := aliases.get(subject(k))) and label != k}
+    if not rename:
+        return rows
     result = []
-    names = {}
     for row in rows:
-        for k in row:
-            if k not in names:
-                names[k] = aliases.get(subject(k), k)
-        revised = {names[k]: v for k, v in row.items()}
+        revised = {rename.get(k, k): v for k, v in row.items()}
         if len(revised) != len(row):
             raise ValueError("repeated register identity heading")
         result.append(revised)
@@ -261,7 +262,7 @@ def discover(
     anchor: dict,
     *,
     cache: dict,
-    cited: set[str] | None = None,
+    cited: set[str | tuple[str, ...]] | None = None,
     only: str = "",
     form_version: str | None = None,
 ) -> list[Reading]:
@@ -277,20 +278,23 @@ def discover(
     cache_key = ("registers", path, digest, form_fields) if form_fields else ("registers", path, digest)
     tables = (
         _siblings(raw, path, digest, cache, cited or set(), only)
-        if cited or only
+        if only or (cited and path.lower().endswith(".xlsx"))
         else cache.get(cache_key)
     )
     if tables is None:
-        tables = read_tables(raw, path, form_fields=form_fields)
+        tables = read_tables(raw, path, form_fields=form_fields, cache=cache)
         if len(cache) < 8 and sum(len(r) for t in tables for r in t.rows) <= MAX_CELLS:
             cache[cache_key] = tables
     expected = metric(anchor.get("field", "value"))
     found = []
     for table in tables:
+        if cited and table.method == "json" and table.json_path in cited:
+            continue
         rows = table.view(anchor["match"])
         # Only material columns in rows with the requested entity can bear
         # evidence. A different attribute in a separate table is irrelevant.
-        candidates = {k for _, row in rows.select(anchor["match"]) for k in row}
+        hits = rows.select(anchor["match"])
+        candidates = {k for _, row in hits for k in row}
         columns = {k for k in candidates if metric(k) == expected}
         if not columns:
             continue
@@ -309,6 +313,14 @@ def discover(
             method=table.method,
             unit_field=label,
         )
+        if cited and table.json_array:
+            # Validate the entire history, including duplicate issue IDs,
+            # before excluding explicitly addressed rows from the peer set.
+            findings = [
+                item
+                for (index, _), item in zip(hits, findings, strict=True)
+                if (*table.json_path, str(index)) not in cited
+            ]
         found.extend(findings)
         if len(found) > 64:
             raise ValueError("excessive register history")

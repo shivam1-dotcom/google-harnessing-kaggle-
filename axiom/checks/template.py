@@ -22,7 +22,7 @@ from . import State, compare, result
 from .files import inspect_file
 from .formulas import address, tokens
 from .sheet_view import DECIMAL, NS, SheetVisibility
-from .sources import UNIT_MARK, UNIT_SUFFIX, guard_zip, workbook
+from .sources import UNIT_MARK, UNIT_SUFFIX, guard_zip, heading_unit, workbook
 
 PART = re.compile(
     r"(?:\[Content_Types\]\.xml|_rels/\.rels|docProps/(?:core|app)\.xml|"
@@ -284,7 +284,7 @@ def label(cell, *, right=False):
     else:
         bracket = UNIT_SUFFIX.search(text)
     if bracket:
-        text = (bracket[1] or bracket[2]).strip()
+        text = heading_unit(text)
     elif not right and not declared:
         return ""
     try:

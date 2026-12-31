@@ -17,9 +17,9 @@ from .accumulation import SIGNALS, segment
 from .recalculation import RecalculationError, recalculate
 from .sheet_view import StoredNumber
 from .sources import (
-    UNIT_MARK,
     Computed,
     Formula,
+    heading_unit,
     identifier,
     measurement_rows,
     rows_from,
@@ -100,15 +100,7 @@ def printed_unit(row: dict, column: str) -> str:
 
 
 def _label(column: str, printed: str, scalar: bool) -> str:
-    matches = UNIT_MARK.findall(column)
-    caption = next((a or b for a, b in reversed(matches)), None)
-    for a, b in matches[:-1]:
-        try:
-            prior = exact_unit(a or b)
-        except ValueError:
-            continue
-        if prior != exact_unit(caption):
-            raise ValueError("ambiguously scaled column")
+    caption = heading_unit(column)
     if printed and caption and exact_unit(printed) != exact_unit(caption):
         raise ValueError("unit labels disagree")
     if not printed and not caption and not scalar:
