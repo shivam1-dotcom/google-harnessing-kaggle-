@@ -109,6 +109,7 @@ def synthetic_export(tmp_path, monkeypatch):
         return result
 
     return SimpleNamespace(
+        design=design,
         ingest=ingest,
         calls=calls,
         task=task,

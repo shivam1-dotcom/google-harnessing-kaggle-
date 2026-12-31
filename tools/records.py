@@ -70,6 +70,11 @@ def selected(document, population):
             raise ValueError("invalid measurement flags")
         if row.get("artifact") or row.get("claimed") is not None:
             raise ValueError("artifact regrading is not a generation trial")
+        # A later --regrade can use different task folders and retain the
+        # original dataset revision. Its timestamp is evidence even if the
+        # export checkpoint is missing.
+        if re.match(r"[0-9]{8}-[0-9]{6}-regrade", row["graded_by"]):
+            raise ValueError("manual regrade needs separate dataset verification")
         if not 0 <= finite(row["score"]) <= 1:
             raise ValueError("expected evaluator-normalized score")
         if row["measured"]:
@@ -171,23 +176,25 @@ def telemetry(run: Path, trial: str):
     return result
 
 
-def _check_trial(row):
+def _check_trial(row, attempts=None):
     """Tie an automatic verifier replay to its original task and attempt."""
     if not row["trial"]:
         return
     # Harbor 0.20.0 truncates the task name before adding its random suffix.
     task = re.escape(row["id"][:32].rstrip("_-"))
     suffix = rf"jobs/dev/{task}__[A-Za-z0-9]{{4,}}"
-    match = re.fullmatch(rf"(attempt[1-9][0-9]*)/{suffix}", row["trial"])
+    match = re.fullmatch(rf"attempt([1-9][0-9]*)/{suffix}", row["trial"])
     if not match:
         raise ValueError("selected trial does not match the task or run layout")
-    # A later --regrade uses a timestamp instead of attemptN. It can override
-    # task folders or fall back to latest and still preserve the old revision.
-    if row["graded_by"] and not re.fullmatch(rf"{match[1]}-regrade[1-3]/{suffix}", row["graded_by"]):
-        raise ValueError("manual or mismatched regrade needs separate dataset verification")
+    if attempts is not None and int(match[1]) > attempts:
+        raise ValueError("selected trial exceeds planned attempts")
+    if row["graded_by"] and not re.fullmatch(
+        rf"attempt{match[1]}-regrade[1-3]/{suffix}", row["graded_by"]
+    ):
+        raise ValueError("mismatched regrade needs separate dataset verification")
 
 
-def _check_export_rows(results, claims, run_id):
+def _check_export_rows(results, claims, run_id, attempts):
     """The runner checkpoints results.json and export.json separately."""
     pending = {row["id"]: row for row in results}
     if not isinstance(claims, list):
@@ -206,7 +213,7 @@ def _check_export_rows(results, claims, run_id):
             or isinstance(claim.get("reward"), bool)
         ):
             raise ValueError("stale or inconsistent export rows")
-        _check_trial(row)
+        _check_trial(row, attempts)
     if pending:
         raise ValueError("missing export rows")
 
@@ -274,8 +281,17 @@ def official_records(kit: Path, run: Path, design: dict):
     approved = {}
     # Source metadata alone may preserve a measurement, never a verified export.
     has_manifest = manifest_path.is_file()
-    if "rows" in raw or has_manifest:
-        _check_export_rows(results, raw.get("rows"), run.name)
+    attempts = design.get("attempts")
+    if "attempts" in design and (type(attempts) is not int or attempts < 1):
+        raise ValueError("invalid planned attempts")
+    # --no-export only disables the entry copy. The runner still checkpoints
+    # its own rows, independent of whether a manifest was successfully written.
+    if "rows" in raw or has_manifest or "no_export" in data:
+        if "no_export" in design and (
+            type(design["no_export"]) is not bool or data.get("no_export") is not design["no_export"]
+        ):
+            raise ValueError("no_export setting differs from frozen design")
+        _check_export_rows(results, raw.get("rows"), run.name, attempts)
     if has_manifest:
         manifest = read_json(manifest_path)
         # harness=False also suppresses artifact blob IDs in this kit. In that

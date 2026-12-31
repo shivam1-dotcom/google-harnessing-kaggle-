@@ -123,3 +123,46 @@ def test_harbor_truncates_long_names_before_adding_its_suffix():
             graded_by="attempt12-regrade3/jobs/dev/" + "x" * 31 + "__sample2",
         )
     )
+
+
+@pytest.mark.parametrize("planned", [1, True, 2.0, 0, -1, None])
+def test_all_files_cannot_agree_on_a_retry_outside_the_plan(example, planned):
+    example.design["attempts"] = planned
+    example.row["trial"] = example.claim["trial"] = "attempt2/jobs/dev/fake-1__unit"
+    with pytest.raises(ValueError, match="attempt"):
+        example.ingest()
+
+
+@pytest.mark.parametrize("no_export", [False, True])
+def test_last_permitted_retry_and_automatic_regrade_match_plan(example, no_export):
+    example.design.update(attempts=2, no_export=no_export)
+    example.data["no_export"] = no_export
+    example.row["trial"] = example.claim["trial"] = "attempt2/jobs/dev/fake-1__unit"
+    example.row["graded_by"] = "attempt2-regrade3/jobs/dev/fake-1__judge"
+    status = "ok; graded again from its deliverables"
+    example.row["status"] = example.claim["ended"] = example.entry["ended"] = status
+    row = example.ingest()
+    assert row["usable_output"] and row["regraded"]
+
+
+@pytest.mark.parametrize("observed", [False, 1, None, "true"])
+def test_entry_copy_policy_must_agree_with_the_frozen_design(example, observed):
+    example.design["no_export"] = True
+    example.data["no_export"] = observed
+    with pytest.raises(ValueError, match="no_export"):
+        example.ingest()
+
+
+def test_no_export_still_requires_the_runner_checkpoint(example):
+    example.design["no_export"] = example.data["no_export"] = True
+    del example.export["rows"]
+    with pytest.raises(ValueError, match="export rows"):
+        example.ingest(with_manifest=False)
+
+
+def test_manual_regrade_is_blocked_even_without_export_evidence(example):
+    example.row["graded_by"] = "20261231-100000-regrade1/jobs/dev/fake-1__unit"
+    example.row["status"] = "ok; graded again from its deliverables"
+    del example.export["rows"]
+    with pytest.raises(ValueError, match="regrade"):
+        example.ingest(with_manifest=False)
