@@ -558,16 +558,18 @@ class Project:
 
     def apply_corrections(self, cause, decisions) -> set[str]:
         """Use the same dependency invalidation before or after first publication."""
+        changed = set()
         affected = set()
+        already_stale = self.graph.stale.copy()
         for name in cause:
             choice = decisions[name]
             original = self.facts[name]
             if choice.exact is None:
                 raise Regression("missing exact authority")
-            if choice.exact == original.magnitude and original.revisions:
+            if choice.exact != original.magnitude:
+                changed.add(name)
+            elif original.revisions:
                 affected.update(p for p, spec in self.specs.items() if name in render.citations(spec))
-            else:
-                affected.update(self.graph.outputs(name))
             q = replace(
                 original.with_exact(choice.exact),
                 revisions=issue_ids(self.evidence[name], choice.proven) if original.revisions else (),
@@ -581,18 +583,31 @@ class Project:
             )
             self.facts[name] = q
             self.graph.put(q)
+        # Invalidate transitively for review, but propagate numerical changes
+        # in topological order. Two corrected readings can have the same
+        # difference. A second changed operand must still reach a later join.
         for key in self.calcs:
-            if "calc/" + key in self.graph.stale or self.policy == "C":
-                self.graph.confirm("calc/" + key)
+            step = "calc/" + key
+            if step not in self.graph.stale and self.policy != "C":
+                continue
+            self.graph.confirm(step)
+            if (
+                self.policy == "C"
+                or step in already_stale
+                or not changed.isdisjoint(self.graph.upstream[step])
+            ):
+                before = self.facts[key]
                 self.calculate(key)
-                self.graph.confirm(key)
                 self.recomputed.append(key)
+                if self.facts[key] != before:  # Includes the exact ratio behind the display.
+                    changed.add(key)
+            self.graph.confirm(key)
         for check in self.physical(probe=True):
             if check.state != State.PASS:
                 raise Regression(
                     "method is unreliable at the corrected operating point. " + check.reason
                 )
-        return affected
+        return affected | self.graph.direct_outputs(changed)
 
     async def verify_issue(self):
         """Honor an explicit no-draft condition on the first real destination."""

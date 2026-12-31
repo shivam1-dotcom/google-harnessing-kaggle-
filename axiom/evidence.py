@@ -216,6 +216,15 @@ class Graph:
             )
         )
 
+    def direct_outputs(self, changed: set[str]) -> set[str]:
+        """Files consuming changed quantities directly, after exact recomputation."""
+        return {
+            node.path
+            for key in changed
+            for child in self.downstream.get(key, ())
+            if isinstance(node := self.nodes[child], Deliverable)
+        }
+
     def review_outputs(self, node: str) -> tuple[str, ...]:
         """Find deliveries that need rechecking, independently of rerendering."""
         if not self.checked:
