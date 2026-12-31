@@ -397,8 +397,68 @@ _DIRECTORY = re.compile(
 )
 
 
-def directory_clause(line: str, workdir: str) -> tuple[str, str]:
-    """Mask one unequivocal folder in a list heading or simple instruction."""
+# Only complete output headings give a quoted name this meaning. In prose,
+# the same phrase might describe a column, content or a measurement unit.
+_SECTION = re.compile(
+    r"\s*(?:#{1,6}\s+)?(?:(?:required|final|optional)\s+)?"
+    r"(?:outputs?|deliverables?|results?)(?:\s+files?)?\s+"
+    r"(?P<place>in|under|inside|within|beneath|into)\s+"
+    r"(?P<article>the\s+)?(?P<noun>(?:folder|directory)\s+)?"
+    r"""(?P<label>['"\x60].*):""",
+    re.I,
+)
+_LITERAL_LOCATION = re.compile(
+    r"""(?P<quote>['"\x60])(?P<value>.*)(?P=quote)(?P<suffix>\s+(?:directory|folder))?""",
+    re.I,
+)
+_FORMAT = re.compile(
+    r"(?:csv|tsv|html|json|xlsx?|docx?|pdf|markdown|text|plain text|xml|yaml|png|jpg|jpeg|ifc|dxf)"
+    r"(?:\s+format)?",
+    re.I,
+)
+
+
+def _section_location(m: re.Match, workdir: str) -> str | None:
+    """Return an exact directory, an empty nonlocation, or None for a held list."""
+    label = _LITERAL_LOCATION.fullmatch(m["label"].rstrip())
+    if not label:
+        return None
+    name = label["value"]
+    if not name or len(name) > 1024 or name.strip() != name or label["quote"] in name:
+        return None
+    # Preserve existing single-unit, file and format instructions. Slash paths
+    # and an explicit location noun retain their original literal meaning.
+    if (
+        m["place"].casefold() == "in"
+        and not (m["article"] or m["noun"] or label["suffix"])
+        and "/" not in name
+    ):
+        if _FORMAT.fullmatch(name) or FILE.fullmatch(m["label"].rstrip()):
+            return ""
+        try:
+            unit(name)
+        except ValueError:
+            pass
+        else:
+            return ""
+    if name in {".", "./", workdir, workdir + "/"}:
+        return workdir
+    if not re.fullmatch(r"(?:\.?/)?[\w+ -]+(?:/[\w+ -]+)*/?", name):
+        return None
+    try:
+        root = destination(name, workdir)
+    except ValueError:
+        return None
+    return root if root.startswith(workdir.rstrip("/") + "/") else None
+
+
+def directory_clause(line: str, workdir: str) -> tuple[str, str | None]:
+    """Mask one folder. Never drop an unresolved section onto the task root."""
+    if line.endswith(":") and (header := _SECTION.fullmatch(line)):
+        location = _section_location(header, workdir)
+        if location != "":
+            start = header.start("place")
+            return line[:start] + " " * (len(line) - 1 - start) + ":", location
     choices = []
     for m in _DIRECTORY.finditer(line):
         path = m["path"].strip("\"'\x60")
@@ -746,6 +806,7 @@ class Contracts:
     require_issue: bool = False
     no_file_writes: bool = False
     opening_list: SourceList | None = None
+    held_outputs: set[str] = field(default_factory=set)
 
     @classmethod
     def parse(cls, text: str, workdir: str) -> Contracts:
@@ -772,6 +833,8 @@ class Contracts:
                 continue
             if not listed:
                 package = ""
+                if directory != "":
+                    context = ""
                 directory = ""
                 negative_list = False
             excluded = excluded_files(line, workdir, negative_list)
@@ -788,8 +851,17 @@ class Contracts:
             # A requested discrepancy report or an example has different semantics.
             if _ISSUE_GATE.fullmatch(" ".join(words.split())) and not FILE.search(sentence):
                 result.require_issue = True
-            folder = local or directory
+            # A conditional application reference to a scoped file does not
+            # request a second file at the root, even in an output list.
+            condition_subjects = (
+                {c.path for group in file_conditions(line, workdir).values() for c in group}
+                if aliases and result.conditions
+                else set()
+            )
+            folder = directory if local == "" else local
             folder_role = heading_role(words) if local else context
+            if folder_role == "optional_results":
+                folder_role = "results"
             marked = (
                 FILE.sub(lambda m: "\x00" + " " * (len(m[0]) - 1), line.replace("\x00", " "))
                 if _DIRECTION.search(words)
@@ -889,10 +961,18 @@ class Contracts:
                         and _AS_OUTPUT.fullmatch(line[FILE.match(line, start).end() :])
                     )
                 )
+                if (
+                    not deny
+                    and relative
+                    and last_read == last_write == -1
+                    and path in aliases
+                    and path in condition_subjects
+                ):
+                    continue
                 reading = last_read > last_write or (last_read == last_write and context == "read")
                 writing = last_write > last_read or context in {"write", "optional"}
                 if (
-                    folder
+                    folder != ""
                     and relative
                     and (
                         (deny and folder_role in {"deny", "results"})
@@ -900,6 +980,14 @@ class Contracts:
                         or (not reading and writing and folder_role in {"write", "optional", "results"})
                     )
                 ):
+                    if folder is None:
+                        # Do not infer an alternate destination or relax other sections.
+                        if deny:
+                            result.denied.add(path)
+                        result.held_outputs.add(PurePosixPath(path).name)
+                        # An application precondition must not invent a root location.
+                        aliases.setdefault(path, set())
+                        continue
                     original = path
                     if deny and folder_role == "results":
                         result.denied.add(original)
@@ -925,7 +1013,9 @@ class Contracts:
                     result.ambiguous.discard(path)
                 elif writing or path.startswith(workdir + "/output/"):
                     result.declare(
-                        path, line[:500], soft=context == "optional" or bool(SOFT.search(prefix))
+                        path,
+                        line[:500],
+                        soft=context in {"optional", "optional_results"} or bool(SOFT.search(prefix)),
                     )
                     if path.lower().endswith(".zip"):
                         potential_zip, zip_start = path, start + len(name)
@@ -938,15 +1028,17 @@ class Contracts:
                 # A results heading supplies a location for explicit writes
                 # and prohibitions, not permission to write every listed name.
                 if (
-                    local
+                    local != ""
                     and not context
                     and re.fullmatch(
-                        r"\s*(?:#{1,6}\s+)?(?:(?:required|final)\s+)?results?(?:\s+files?)?\s*:\s*",
+                        r"\s*(?:#{1,6}\s+)?(?:(?:required|final|optional)\s+)?results?(?:\s+files?)?\s*:\s*",
                         words,
                         re.I,
                     )
                 ):
-                    context = "results"
+                    context = (
+                        "optional_results" if re.search(r"\boptional\b", words, re.I) else "results"
+                    )
                 directory = local
             elif listed and potential_zip:
                 # Inline member names consumed this item. A following sibling
@@ -999,6 +1091,8 @@ class Contracts:
             raise ValueError("the task prohibits file creation, including user-directed drafts")
         if scratch and path.startswith(scratch.rstrip("/") + "/"):
             return path
+        if path not in self.outputs and PurePosixPath(path).name in self.held_outputs:
+            raise ValueError("confirm the output folder for this name before writing")
         if path in self.denied:
             raise ValueError("task prohibits writing this path")
         if path in self.sources and not (explicit_update and path in self.outputs):
@@ -1007,7 +1101,7 @@ class Contracts:
             if not path.startswith(self.workdir.rstrip("/") + "/"):
                 raise ValueError("outside task workdir and declared destinations")
             if (
-                self.outputs
+                (self.outputs or self.held_outputs)
                 and path not in self.ambiguous
                 and not any(
                     p not in self.scoped
@@ -1043,6 +1137,7 @@ class Contracts:
                 else {}
             ),
             **({"file_writes": "prohibited"} if self.no_file_writes else {}),
+            **({"confirm_output_folder": sorted(self.held_outputs)[:60]} if self.held_outputs else {}),
             "outputs": sorted(self.outputs),
             "optional": sorted(p for p, r in self.outputs.items() if r.strength == "soft"),
             "protected": sorted(self.denied)[:60],

@@ -254,3 +254,325 @@ async def test_served_scoped_unit_and_decoys(mode, mark):
     }
     assert len(ev.memory.promoted) == 1 and ev.memory.requests.count(("read", name)) >= 2
     assert name in message and ev.logs[-1]["check_failures"] == 0
+
+
+class TestQuotedLocations:
+    """A section may locate specific outputs, never a whole writable subtree."""
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "Deliverables",
+            "Required deliverables",
+            "## Outputs",
+            "Output files",
+            "Optional outputs",
+            "Results",
+            "###### Result files",
+            "Final results",
+        ],
+    )
+    @pytest.mark.parametrize("join", ["inside", "under", "in", "within", "beneath", "into"])
+    @pytest.mark.parametrize("phrase", ["'Phase North'", '"Bâtiment 4"', "`Bay-17`"])
+    def test_equivalent_noun(self, title, join, phrase):
+        items = "\n1. Read survey.csv.\n2. Write flow.tsv.\n3. Never write pending.txt.\nSeparately save seal.md."
+        c = Contracts.parse(f"{title} {join} {phrase}:" + items, ROOT)
+        ref = Contracts.parse(f"{title} {join} the folder {phrase}:" + items, ROOT)
+        root = ROOT + "/" + phrase[1:-1]
+        assert c.outputs.keys() == {root + "/flow.tsv", ROOT + "/seal.md"}
+        assert c.sources == {ROOT + "/survey.csv"}
+        assert c.scoped == ref.scoped and c.denied == ref.denied
+        assert c.outputs[root + "/flow.tsv"].strength == (
+            "soft" if title.startswith("Optional") else "hard"
+        )
+        assert c.permit(root + "/flow.tsv") == root + "/flow.tsv"
+        assert c.permit("seal.md") == ROOT + "/seal.md"
+        for name in [
+            "flow.tsv",
+            "survey.csv",
+            "pending.txt",
+            root + "/pending.txt",
+            root + "/other.tsv",
+            root + "/survey.csv",
+        ]:
+            with pytest.raises(ValueError):
+                c.permit(name)
+
+    @pytest.mark.parametrize("heading", ["Results", "Final result files", "## Results"])
+    def test_location_alone_does_not_order_a_write(self, heading):
+        c = Contracts.parse(f"{heading} within 'South Annex':\n- trace.md\n- notes.csv", ROOT)
+        assert not c.outputs and not c.scoped
+        assert c.ambiguous == {ROOT + "/trace.md", ROOT + "/notes.csv"}
+
+    @pytest.mark.parametrize("sub", ["A", "East side", "10", "tools/sub", "./out/", "測定 2"])
+    def test_sibling_locators_and_authorized_override(self, sub):
+        c = Contracts.parse(
+            f"Outputs inside '{sub}':\n- plan.pdf\n- Save keep.csv in the folder Field.\n- Save {ROOT}/manifest.md.\n"
+            "Deliverables under 'Phase III':\n* list.txt\n* notes.md",
+            ROOT,
+        )
+        first = ROOT + "/" + sub.removeprefix("./").rstrip("/")
+        assert c.outputs.keys() == {
+            first + "/plan.pdf",
+            ROOT + "/Field/keep.csv",
+            ROOT + "/manifest.md",
+            ROOT + "/Phase III/list.txt",
+            ROOT + "/Phase III/notes.md",
+        }
+        for name in (
+            "plan.pdf",
+            "list.txt",
+            "notes.md",
+            first + "/keep.csv",
+            "Phase III/plan.pdf",
+            first + "/manifest.md",
+        ):
+            with pytest.raises(ValueError):
+                c.permit(name)
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "'../out'",
+            "'/foreign'",
+            "'logs'",
+            "'verifier'",
+            "'.git'",
+            "'C:\\root'",
+            "'dir/../job'",
+            "''",
+            "'  '",
+            "'a' or 'b'",
+            "'open",
+            "\"different'",
+        ],
+    )
+    @pytest.mark.parametrize("title", ["Output files", "## Results", "Required deliverables"])
+    def test_reject_unavailable_locations(self, value, title):
+        c = Contracts.parse(
+            f"{title} inside {value}:\n- Read base.txt.\n- Write load.csv.\nSeparately write note.md.",
+            ROOT,
+        )
+        assert c.outputs.keys() == {ROOT + "/note.md"}
+        assert c.sources == {ROOT + "/base.txt"}
+        assert c.permit("note.md") == ROOT + "/note.md"
+        assert "load.csv" in str(c.brief())
+        for name in ["load.csv", "a/load.csv", "b/load.csv", "base.txt", "../out/load.csv"]:
+            with pytest.raises(ValueError):
+                c.permit(name)
+
+    @pytest.mark.parametrize(
+        "bad", ["folder 'logs'", "'../north' directory", "'Q1' and 'Q2'", "'a' or 'b'", "'/outside'"]
+    )
+    def test_single_invalid_assignment(self, bad):
+        c = Contracts.parse(f"Deliverables under {bad}:\n- request.md", ROOT)
+        assert not c.outputs
+        for name in ["request.md", "north/request.md", "Q1/request.md"]:
+            with pytest.raises(ValueError):
+                c.permit(name)
+
+    @pytest.mark.parametrize("prefix", ["in 'Outbox'", "under 'East floor'", "inside 'Flat'"])
+    def test_preserve_archive_members(self, prefix):
+        folder = prefix.split("'")[1]
+        c = Contracts.parse(
+            f"Deliverables {prefix}:\n- Write set.zip containing result.txt and diagram.pdf.", ROOT
+        )
+        key = ROOT + "/" + folder + "/set.zip"
+        assert c.outputs.keys() == {key} and c.members == {key: {"result.txt", "diagram.pdf"}}
+        with pytest.raises(ValueError):
+            c.permit(folder + "/diagram.pdf")
+
+    @pytest.mark.parametrize(
+        "unit_name", ["A", "N", "mm", "kW", "L", "kg", "s", "CSV", "PDF", "JSON", "Markdown", "XLSX"]
+    )
+    def test_scale_or_format_without_folder_noun(self, unit_name):
+        c = Contracts.parse(f"Results in '{unit_name}':\n- Write total.txt.", ROOT)
+        assert c.outputs.keys() == {ROOT + "/total.txt"}
+        explicit = Contracts.parse(f"Results in the directory '{unit_name}':\n- Write total.txt.", ROOT)
+        assert explicit.outputs.keys() == {ROOT + "/" + unit_name + "/total.txt"}
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Write mode.txt in 'compact' mode.",
+            "Write status.md with the label 'Press Room'.",
+            "Write list.csv for teams in 'Zone 3'.",
+            "Write note.txt in 'the original language'.",
+        ],
+    )
+    def test_plain_prose(self, text):
+        c = Contracts.parse(text, ROOT)
+        assert c.outputs.keys() == {ROOT + "/" + text.split()[1]} and not c.scoped
+
+    @pytest.mark.parametrize("title", ["Outputs", "Results"])
+    def test_alias_on_two_folder_lists(self, title):
+        c = Contracts.parse(
+            f"{title} in 'Stage East':\n- Write map.csv.\n{title} in 'Stage West':\n- Write map.csv.",
+            ROOT,
+        )
+        assert c.outputs.keys() == {ROOT + "/Stage East/map.csv", ROOT + "/Stage West/map.csv"}
+        with pytest.raises(ValueError):
+            c.permit("map.csv")
+
+    @pytest.mark.parametrize("clause", ["'unclosed", "'logs'", "'../other'", "'A' or 'B'"])
+    def test_hold_affects_only_the_unresolved_request(self, clause):
+        c = Contracts.parse(f"Outputs inside {clause}:\n- queue.csv", ROOT)
+        assert c.brief().get("confirm_output_folder") == ["queue.csv"]
+        for path in ("a/queue.csv", "queue.csv", "unrelated.csv"):
+            with pytest.raises(ValueError):
+                c.permit(path)
+        other = Contracts.parse(
+            f"Outputs inside {clause}:\n- queue.csv\nDeliverables inside 'West hall':\n- queue.csv\nSeparately save handover.md.",
+            ROOT,
+        )
+        assert other.permit("West hall/queue.csv") == ROOT + "/West hall/queue.csv"
+        assert other.permit("handover.md") == ROOT + "/handover.md"
+        with pytest.raises(ValueError):
+            other.permit("queue.csv")
+
+    @pytest.mark.parametrize(
+        "heading,expected",
+        [("'North hall'", ROOT + "/North hall/inspection.txt"), ("'../past'", None), ("'logs'", None)],
+    )
+    def test_file_condition_respects_held_location(self, heading, expected):
+        c = Contracts.parse(
+            f"Outputs within {heading}:\n- inspection.txt\nOnly if inspection.txt is missing, call sensor_reference.",
+            ROOT,
+        )
+        (gate,) = c.conditions["sensor_reference"]
+        assert gate.path == expected and not gate.exists
+
+    @pytest.mark.parametrize("folder", [".", "./", ROOT, ROOT + "/"])
+    def test_explicit_root(self, folder):
+        c = Contracts.parse(f"Deliverables under '{folder}':\n- receipt.md", ROOT)
+        assert set(c.outputs) == {ROOT + "/receipt.md"}
+        assert c.permit("receipt.md") == ROOT + "/receipt.md"
+        with pytest.raises(ValueError):
+            c.permit("other.md")
+
+    def test_separately_authorized_root_copy(self):
+        c = Contracts.parse(
+            "Outputs under '../missing':\n- Write item.md.\nSeparately write item.md in the current folder.",
+            ROOT,
+        )
+        assert c.permit("item.md") == ROOT + "/item.md"
+        assert c.brief().get("confirm_output_folder") == ["item.md"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", ["guided", "full"])
+    @pytest.mark.parametrize("policy", ["C", "D", "E"])
+    async def test_served_scoped(self, mode, policy):
+        text = "Read station.txt.\n## Deliverables inside 'Canal works':\n- Save summary.txt."
+        key = "/app/Canal works/summary.txt"
+        initial = {
+            "/app/station.txt": b"east\n",
+            "/app/summary.txt": b"keep",
+            "/app/Canal works/other.txt": b"protected",
+        }
+        script = [
+            [call("read_file", dict(path="station.txt"), "read")],
+            [call("write_file", dict(path="summary.txt", content="wrong"), "decoy")],
+            [call("write_file", dict(path="Canal works/summary.txt", content="east"), "save")],
+            "Saved the specified summary.",
+            "Preserve the named files.",
+            "Inspect the stored result.",
+        ]
+        async with (
+            Model(script) as model,
+            server(model, policy, injected={"AXIOM_INTERFACE": mode}) as url,
+        ):
+            ev = Evaluator(initial, text, model, real_storage=True)
+            await ev.run(url)
+        assert not model.errors and len(ev.completed) == 1
+        assert {p: v for p, v in ev.memory.files.items() if p.startswith("/app/")} == {
+            **initial,
+            key: b"east",
+        }
+        assert len(ev.memory.promoted) == 1 and ev.memory.requests.count(("read", key)) >= 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("policy", ["C", "D", "E"])
+    async def test_served_no_fallback(self, policy):
+        text = "Deliverables under '../else':\n- Save sketch.txt.\nSeparately create status.md."
+        original = {"/app/sketch.txt": b"preserve"}
+        script = [
+            [call("write_file", dict(path="sketch.txt", content="new"), "decoy")],
+            [call("write_file", dict(path="status.md", content="check location"), "allowed")],
+            "Confirm the drawing destination.",
+            "Only the status is available.",
+            "Keep the original file intact.",
+        ]
+        async with Model(script) as model, server(model, policy) as url:
+            ev = Evaluator(original, text, model, real_storage=True)
+            await ev.run(url)
+        assert not model.errors and len(ev.completed) == 1
+        assert {p: v for p, v in ev.memory.files.items() if p.startswith("/app/")} == {
+            **original,
+            "/app/status.md": b"check location",
+        }
+        assert len(ev.memory.promoted) == 1
+
+    @pytest.mark.parametrize("prefix", ["Optional results", "## Optional result files"])
+    @pytest.mark.parametrize(
+        "location", ["in 'Design set'", "inside the folder 'Design set'", "under Design/"]
+    )
+    def test_optional_results(self, prefix, location):
+        c = Contracts.parse(
+            f"{prefix} {location}:\n- Write current.md.\n- citation.md\nSeparately save index.txt.",
+            ROOT,
+        )
+        key = ROOT + (
+            "/Design/current.md" if location.startswith("under") else "/Design set/current.md"
+        )
+        assert c.outputs.keys() == {key, ROOT + "/index.txt"}
+        assert c.brief()["optional"] == [key]
+        assert ROOT + "/citation.md" in c.ambiguous
+        with pytest.raises(ValueError):
+            c.permit("current.md")
+
+    @pytest.mark.parametrize("indent", ["", "* ", "1. "])
+    @pytest.mark.parametrize("section", ["under 'Day 3'", "inside the directory 'Day 3'", "under Day/"])
+    def test_gate_never_adds_an_output(self, indent, section):
+        c = Contracts.parse(
+            f"Outputs {section}:\n- flag.txt\n{indent}Only if flag.txt is absent, call sensor_reference.",
+            ROOT,
+        )
+        key = ROOT + ("/Day/flag.txt" if section == "under Day/" else "/Day 3/flag.txt")
+        assert c.outputs.keys() == {key}
+        (gate,) = c.conditions["sensor_reference"]
+        assert gate.path == key
+        with pytest.raises(ValueError):
+            c.permit("flag.txt")
+
+    @pytest.mark.parametrize("folder", ["Issue 1", "Data", "Fase 5"])
+    def test_later_ban_binds_alias(self, folder):
+        c = Contracts.parse(
+            f"Output files in '{folder}':\n1. Write raw.csv.\nDo not overwrite raw.csv.", ROOT
+        )
+        for name in ("raw.csv", folder + "/raw.csv"):
+            with pytest.raises(ValueError):
+                c.permit(name)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "where,present,reads", [("Field kit", True, 0), ("Field kit", False, 1), ("../old", False, 0)]
+    )
+    async def test_served_file_condition(self, where, present, reads):
+        from tests.test_readback_exit import Register
+
+        text = (
+            f"Outputs inside '{where}':\n- tag.txt\nOnly if tag.txt is absent, call sensor_reference."
+        )
+        app = Register(["station K"])
+        files = {"/app/Field kit/tag.txt": b"present"} if present else {}
+        script = [
+            [call("sensor_reference", {}, "first")],
+            "Review the named record.",
+            "No change.",
+            "Keep the original.",
+        ]
+        async with Model(script) as model, server(model, "E") as url:
+            ev = Evaluator(dict(files), text, model, real_storage=True, apps=app)
+            await ev.run(url)
+        assert not model.errors and len(ev.completed) == 1
+        assert app.reads == reads and ev.memory.files == files
