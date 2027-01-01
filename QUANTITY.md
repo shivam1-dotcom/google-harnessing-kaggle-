@@ -66,6 +66,29 @@ A meter reads `300 L/min` for `12 min 40 s`. The [mixed measurement reader](axio
 
 When the request states that the flow was constant throughout this interval, the delivered volume is 3,800 litres. The [physical check](axiom/checks/interval.py) binds the rate and time to the printed source roles. A dimensionally valid expression can still halve the volume. The [worked tests](tests/test_constant_rate.py) challenge that extra factor and check that the correct plan survives. The check also covers explicitly constant mass flow, speed, power and current over a complete interval. Changing rates, partial runs or additional terms need a different model.
 
+## When does a column of times describe a duration?
+
+The instruction and the table must agree. Consider this request.
+
+> Read run.csv. Power is constant during each interval. Write total energy in Wh to used.txt as a bare number.
+
+```csv
+ID,Duration [min],Power [kW]
+S2,6,2
+S1,18,6
+S01,12,4
+```
+
+The durations contribute 200, 1,800 and 800 Wh. The proposed file contains `2800` on one line. The [source reader](axiom/rate_history.py) binds both cells on each row to its identifier. A [second calculation](axiom/checks/rate_table.py) uses the elapsed time at each change in power and the size of the change. The review challenges every reading, including cases where equal readings can hide an omitted term.
+
+Now change the instruction to “Power varies linearly between consecutive samples.” Replace `Duration [min]` with `Time [min]` and the three entries with 5, 11 and 29. The same readings now span 24 minutes. There is no observation before minute five. The two trapezoids contribute 400 and 1,500 Wh, so the file should contain `1900`. The worker independently weights the three samples by the half-spans next to them.
+
+Both methods require a single plain CSV or TSV with two to eight identified rows, units on both measured columns and nonnegative rates. Sample times must increase in the supplied order. Each interval duration must be positive. The same rules cover flow, mass flow, speed and current. A missing row from a stated count, an ambiguous time basis or a duplicate identifier blocks this proposal. The [delivery tests](tests/test_history_delivery.py) exercise approval, inspection, changes to the source version and the final read-back in the guided workflow.
+
+## What if the worker writes the value directly?
+
+For a clear request for one numeric line in a single text or Markdown file, policies C, D and E check the [line format](axiom/checks/numeric_format.py) on manual and linked writes. A bare number excludes units and captions. If the instruction requests a number and unit with a known symbol, use one space followed by that exact symbol. The worker checks an explicit decimal-place count and accepts a final LF, CRLF or no line ending. The format check alone cannot establish that the answer is correct. A separate calculation can reject a well-formed line with the wrong value.
+
 ## Who chooses the equation?
 
 If the project supplies a reversible equality, the [equation reader](axiom/equations.py) can isolate one unknown. Consider `work = force * x` with 100 J and 3 kN. The exact distance is one thirtieth of a metre. A [second calculation](tests/test_equations.py) substitutes that exact distance back into the supplied equality before rounding the line to `33.33 mm`. A zero coefficient can destroy uniqueness. Multiple occurrences of the unknown can also defeat this restricted solver.
@@ -95,6 +118,8 @@ On revision, the right reaction increases from 3.5 to 5.25 kN and the left falls
 Use the [offline setup](README.md#start-offline) with CPython 3.12. Run from the repository root.
 
 ```bash
+python -m pytest -q tests/test_rate_tables.py tests/test_history_checks.py tests/test_history_delivery.py
+python -m pytest -q tests/test_numeric_format.py tests/test_numeric_delivery.py
 python -m pytest -q tests/test_quantity_dispatch.py tests/test_quantity_inspection.py tests/test_quantity_obligation.py
 python -m pytest -q tests/test_arithmetic_review.py tests/test_derivations.py tests/test_named_reductions.py
 python -m pytest -q tests/test_approval_pair.py tests/test_record_pair.py tests/test_released_result.py tests/test_repair_transfer_selective.py
