@@ -105,6 +105,9 @@ class Calculation:
     assumptions: tuple[str, ...]
     outputs: tuple[str, ...]
     checks: tuple[str, ...] = ()
+    # Only a terminal display can approximate a non-rational root. All
+    # arithmetic feeding another calculation remains an exact ratio.
+    root_places: int | None = None
 
 
 @dataclass(frozen=True)
@@ -287,6 +290,8 @@ class Graph:
                     ]
                 case Calculation():
                     keep[key] = [node.expression, node.inputs, node.assumptions, node.checks]
+                    if node.root_places is not None:
+                        keep[key].append(node.root_places)
                 case Requirement():
                     status = "UNKNOWN" if key in self.unconfirmed else node.status
                     keep[key] = [node.destination, node.predicate, status]
@@ -610,6 +615,13 @@ def bounded_ratio(v: Fraction, *, partial_sum=False) -> Fraction:
 
 def evaluate_exact(text: str, facts: dict[str, Quantity], target: str) -> Fraction:
     """Dimension-checked arithmetic. Retain the residual until the final test."""
+    return evaluate_result(text, facts, target)
+
+
+def evaluate_result(
+    text: str, facts: dict[str, Quantity], target: str, *, root_places: int | None = None
+) -> Fraction:
+    """Return an exact quantity or the explicitly requested final root digits."""
     tree, names = expression(text)
     if any(k not in facts or facts[k].value is None for k in names):
         raise ValueError("unknown operand")
@@ -658,8 +670,24 @@ def evaluate_exact(text: str, facts: dict[str, Quantity], target: str) -> Fracti
             case _:
                 raise ValueError("unsupported term")
 
-    result, dim = visit(tree)
     scale, wanted, _ = exact_unit(target)
+    if root_places is not None:
+        if not isinstance(tree, ast.Call) or type(root_places) is not int or not 0 <= root_places <= 9:
+            raise ValueError("round only a final square root to a specified precision")
+        # Scale the original square into the requested display unit first.
+        # The midpoint test stays exact even just above or below a tie.
+        square, dim = visit(tree.args[0])
+        if square < 0 or dim != tuple(d * 2 for d in wanted):
+            raise ValueError("invalid square for the requested unit")
+        ticks = 10**root_places
+        scaled = square * (ticks / scale) ** 2
+        n, d = scaled.numerator, scaled.denominator
+        lower = isqrt(n // d)
+        delta = 4 * n - d * (2 * lower + 1) ** 2
+        if delta > 0 or (delta == 0 and lower % 2):
+            lower += 1
+        return bounded_ratio(Fraction(lower, ticks))
+    result, dim = visit(tree)
     if dim != wanted:
         raise ValueError("result dimensions do not match requested unit")
     return bounded_ratio(result / scale)

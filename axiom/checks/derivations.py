@@ -75,10 +75,19 @@ class Derivation:
             if self.verified != signature:
                 self.evaluations += 1
                 values = {q.id: (q.magnitude, q.unit) for q in inputs}
-                expected = evaluate_terms(node.expression, values, self.unit)
+                if node.root_places is None:
+                    expected = evaluate_terms(node.expression, values, self.unit)
+                else:
+                    expected = evaluate_terms(
+                        node.expression, values, self.unit, root_places=node.root_places
+                    )
                 if answer.magnitude != expected:
                     return report(State.FAIL, describe(answer.magnitude), describe(expected))
                 self.verified = signature
         except (ArithmeticError, KeyError, ValueError, TypeError, RecursionError):
             return report(State.UNKNOWN, "unresolved expression", "exact calculation")
-        return report(State.PASS, "agrees", "exact calculation")
+        return report(
+            State.PASS,
+            "agrees",
+            "exact calculation" if node.root_places is None else "verified display rounding",
+        )

@@ -289,6 +289,8 @@ def calculate(c, blocks, spec):
         calculations=[dict(key="result", unit=spec.unit, expression=binding)],
         outputs=[dict(path=spec.path, text=text)],
     )
+    if isinstance(tree, ast.Call) and spec.places is not None:
+        plan["root_places"] = spec.places
     return plan, {name: catalog[key] for name, key in aliases.items()}
 
 
@@ -382,7 +384,13 @@ class Offer:
                     outputs=(spec.path,),
                     reason="Restore the named measurements, order and factors before calculating.",
                 )
-            exact = recalculate(spec.formula, self.fields, spec.unit)
+            places = self.project.graph.nodes["calc/result"].root_places
+            if places is None:
+                exact = recalculate(spec.formula, self.fields, spec.unit)
+            else:
+                if places != spec.places:
+                    raise ValueError("the requested root precision changed")
+                exact = recalculate(spec.formula, self.fields, spec.unit, root_places=places)
             answer = self.project.facts["result"]
             agrees = answer.unit == spec.unit and answer.magnitude == exact
             target = display_value(exact, spec.places)
@@ -406,7 +414,7 @@ class Offer:
                 "requested_quantity/" + spec.path,
                 State.FAIL,
                 "calculation or preview differs from the independent reading",
-                "agreement on exact value and display",
+                "agreement on the calculation and requested display",
                 unit=spec.unit,
                 outputs=(spec.path,),
                 evidence=tuple(sorted(self.versions)),
@@ -455,6 +463,7 @@ class Offer:
                 entry["canonical"] = canonical_measurement(item["value"], item["unit"])
             fields[name] = entry
         answer = self.project.facts["result"]
+        places = self.project.graph.nodes["calc/result"].root_places
         return json.dumps(
             {
                 "sources": fields,
@@ -466,7 +475,13 @@ class Offer:
                     else {}
                 ),
                 **({"assumption": self.spec.network.description()} if self.spec.network else {}),
-                "before_display": canonical_measurement(answer.magnitude, answer.unit),
+                **(
+                    {"before_display": canonical_measurement(answer.magnitude, answer.unit)}
+                    if places is None
+                    else {
+                        "display_rounding": f"Square root to {places} decimal places in {answer.unit}, ties to even"
+                    }
+                ),
                 "units": self.spec.unit,
                 "file": self.spec.path,
                 "line": self.expected.decode().strip(),
@@ -492,6 +507,8 @@ class Offer:
             return ""
         value = display(project.facts["result"], self.spec.places, fixed=self.spec.places is not None)
         line = f"Verified {self.spec.target} = {value} {self.spec.unit} using {self.spec.formula}."
+        if project.graph.nodes["calc/result"].root_places is not None:
+            line = f"Verified {self.spec.target} rounded to {self.spec.places} decimal places as {value} {self.spec.unit} using {self.spec.formula}."
         if self.spec.network:
             line += " Checked by pairwise reduction for " + self.spec.network.description() + "."
         if self.spec.reduction:

@@ -31,6 +31,7 @@ from .evidence import (
     Source,
     describe,
     evaluate_exact,
+    evaluate_result,
     exact_convert,
     expression,
     key_name,
@@ -161,11 +162,31 @@ class Project:
         archive: str = "",
         *,
         relations: tuple[PhysicalRelation, ...] = (),
+        root_places: int | None = None,
     ) -> None:
         if not 0 < len(inputs) <= 100 or len(calculations) > 200 or not 0 < len(outputs) <= 32:
             raise ValueError("invalid project dimensions")
         if self.specs or self.facts:
             raise ValueError("new plans require a fresh project")
+        if root_places is not None:
+            # A displayed root is a reporting decision. Never use it in a
+            # downstream derivation, alternate proof, drawing or source cell.
+            if type(root_places) is not int or not 0 <= root_places <= 9:
+                raise ValueError("invalid root precision")
+            amount = "{{result:fixed" + str(root_places) + "}}"
+            if (
+                self.policy == "B"
+                or relations
+                or archive
+                or len(calculations) != 1
+                or len(outputs) != 1
+                or set(calculations[0]) != {"key", "expression", "unit"}
+                or calculations[0]["key"] != "result"
+                or set(outputs[0]) != {"path", "text"}
+                or not outputs[0]["path"].lower().endswith((".txt", ".md"))
+                or outputs[0]["text"] not in (amount, amount + " {{result:unit}}")
+            ):
+                raise ValueError("a rounded root requires one final scalar display")
         self.relations = relations if self.policy != "B" else ()
         # A proposed plan is speculative. Keep its paths local until the first
         # version survives promotion. Check every path against the same permissions.
@@ -230,6 +251,8 @@ class Project:
                 or bind_steady(*criteria)
                 or bind_continuity(*criteria)
             )
+            if root_places is not None and self.relations:
+                raise ValueError("a rounded root cannot be a physical input")
         while pending:
             ready = sorted(k for k, (_, deps) in pending.items() if set(deps) <= self.facts.keys())
             if not ready:
@@ -241,11 +264,12 @@ class Project:
                     "calc/" + key,
                     spec["expression"],
                     deps,
-                    int(spec.get("precision", 6)),
+                    root_places if root_places is not None else int(spec.get("precision", 6)),
                     tuple(spec.get("assumptions", ())),
                     (key,),
                     tuple([spec["check"]] if spec.get("check") else ())
                     + tuple(r.key for r in self.relations if key in r.targets),
+                    root_places=root_places,
                 )
                 self.graph.put(calc)
                 for k in deps:
@@ -358,11 +382,17 @@ class Project:
     def calculate(self, key: str) -> None:
         spec = self.calcs[key]
         label = spec["unit"]
+        method = self.graph.nodes["calc/" + key]
         try:
-            value = evaluate_exact(spec["expression"], self.facts, label)
+            if method.root_places is None:
+                value = evaluate_exact(spec["expression"], self.facts, label)
+            else:
+                value = evaluate_result(
+                    spec["expression"], self.facts, label, root_places=method.root_places
+                )
         except ValueError as exc:
             raise ValueError(f"{key} ({label}): {exc}") from exc
-        deps = self.graph.nodes["calc/" + key].inputs
+        deps = method.inputs
         frame = next((self.facts[k].frame for k in deps if self.facts[k].frame), "")
         q = Quantity(
             key, None, label, unit(label)[2], frame=frame, kind="inferred", lineage=deps

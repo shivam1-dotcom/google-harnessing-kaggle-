@@ -54,18 +54,45 @@ class Term:
         )
 
 
-def recalculate(formula: str, fields: dict, target: str) -> Fraction:
+def recalculate(formula: str, fields: dict, target: str, *, root_places: int | None = None) -> Fraction:
     """Resolve the labels in a scalar review before reading its expression."""
     if not 0 < len(formula) <= 512 or not 1 <= len(fields) <= 8:
         raise ValueError("unsupported expression size")
     if not all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,39}", key) for key in fields):
         raise ValueError("invalid measurement name")
     values = {name: (literal(f["value"]), f["unit"]) for name, f in fields.items()}
-    return evaluate_terms(formula, values, target, limit=128)
+    return evaluate_terms(formula, values, target, limit=128, root_places=root_places)
+
+
+def reported_root(square: Fraction, places: int) -> Fraction:
+    """Find the first display bin whose upper boundary contains the root.
+
+    Work with the squared boundaries. Ties belong to even bins. This uses
+    neither the forward integer-root computation nor a decimal estimate.
+    """
+    if square < 0 or type(places) is not int or not 0 <= places <= 9:
+        raise ValueError("invalid reported square root")
+    steps = 10**places
+    numerator = square.numerator * (2 * steps) ** 2
+    denominator = square.denominator
+    lo, hi = 0, 1 << (((numerator // denominator).bit_length() + 1) // 2)
+    while lo < hi:
+        middle = (lo + hi) // 2
+        edge = (2 * middle + 1) ** 2 * denominator
+        if numerator < edge or (numerator == edge and middle % 2 == 0):
+            hi = middle
+        else:
+            lo = middle + 1
+    return Fraction(lo, steps)
 
 
 def evaluate_terms(
-    formula: str, values: dict[str, tuple[Fraction, str]], target: str, *, limit=512
+    formula: str,
+    values: dict[str, tuple[Fraction, str]],
+    target: str,
+    *,
+    limit=512,
+    root_places: int | None = None,
 ) -> Fraction:
     """Use precedence climbing and exact SI values instead of the plan's AST.
 
@@ -89,11 +116,20 @@ def evaluate_terms(
         nesting += (part[0] == "(") - (part[0] == ")")
         pos = part.end()
     tokens.append("")
+    factor, expected, _ = exact_unit(target)
+    outer = -1
+    if root_places is not None:
+        outer = 0
+        while tokens[outer] == "(":
+            outer += 1
+        if tokens[outer : outer + 2] != ["sqrt", "("]:
+            raise ValueError("expected an outer square root")
     used = set()
     index = 0
 
     def parse(minimum: int) -> Term:
         nonlocal index
+        report = index == outer
         token = tokens[index]
         index += 1
         radical = token == "sqrt" and tokens[index] == "("
@@ -106,7 +142,14 @@ def evaluate_terms(
             if tokens[index] != ")":
                 raise ValueError("unclosed expression")
             index += 1
-            if radical:
+            if report:
+                if tokens[index:] != [")"] * outer + [""] or left.dimensions != tuple(
+                    2 * d for d in expected
+                ):
+                    raise ValueError("expected only a final square root with matching units")
+                amount = reported_root(left.value / (factor * factor), root_places)
+                left = Term(amount * factor, expected)
+            elif radical:
                 # Test the integer product, since sqrt(n/d) = sqrt(n*d)/d.
                 product = left.value.numerator * left.value.denominator
                 root = isqrt(product)
@@ -133,7 +176,6 @@ def evaluate_terms(
         return left
 
     result = parse(1)
-    factor, expected, _ = exact_unit(target)
     if tokens[index] or used != values.keys() or result.dimensions != expected:
         raise ValueError("incomplete or inconsistent expression")
     return result.value / factor
