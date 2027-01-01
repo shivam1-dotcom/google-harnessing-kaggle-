@@ -15,6 +15,7 @@ from .cell_scope import requires_literals
 from .checks import Check, State, compare, result
 from .checks.continuity import bind_continuity
 from .checks.derivations import Derivation
+from .checks.interval import bind_interval
 from .checks.point_load import bind_point
 from .checks.ramps import bind_ramps
 from .checks.reading import Reader, primary_path
@@ -251,6 +252,7 @@ class Project:
                 or bind_point(*criteria)
                 or bind_ramps(*criteria)
                 or bind_steady(*criteria)
+                or bind_interval(*criteria)
                 or bind_continuity(*criteria)
             )
             if root_places is not None and self.relations:

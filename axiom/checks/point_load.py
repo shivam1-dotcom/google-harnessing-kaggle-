@@ -13,6 +13,7 @@ from fractions import Fraction
 from ..evidence import exact_convert, exact_unit
 from .ramps import normal
 from .relations import BeamResult
+from .roles import printed_roles
 from .statics import reduce_loads
 
 _LOAD = re.compile(
@@ -49,7 +50,7 @@ _ROLES = {
         r"(?:offset|distance|load_distance|load_offset|distance_to_load)_from_right(?:_support)?",
     ),
 }
-_ATTRIBUTE = {"field", "parameter", "attribute", "measure", "property", "dimension"}
+
 _TARGET = re.compile(r"(?P<side>left|right)(?:_support)?(?:_reaction)?|reaction_(?P<after>left|right)")
 
 
@@ -59,56 +60,8 @@ def role_of(name):
 
 def inputs(catalog, aliases):
     """Bind all labels, including superseded issues, to the same three roles."""
-    if len(aliases) != 3 or len(set(aliases.values())) != 3:
-        return None
-    roles = {}
-    entities = set()
-    for alias, key in aliases.items():
-        item = catalog[key]
-        found = set()
-        sources = item.get("sources", [item])
-        if not isinstance(sources, (list, tuple)) or not sources:
-            return None
-        for source in sources:
-            if not isinstance(source, dict) or not isinstance(source.get("match", {}), dict):
-                return None
-            label = source.get("field")
-            if not isinstance(label, str):
-                return None
-            marker = []
-            attrs = []
-            for k, v in source.get("match", {}).items():
-                if not isinstance(k, str) or not isinstance(v, str):
-                    return None
-                if k.casefold() in _ATTRIBUTE:
-                    attrs.append(v)
-                else:
-                    marker.append((k.casefold(), v))
-            if attrs:
-                if len(attrs) != 1 or normal(label) not in {
-                    "reading",
-                    "value",
-                    "amount",
-                    "measurement",
-                }:
-                    return None
-                label = attrs[0]
-            if header := re.fullmatch(r"(.+?)\s*(?:\[([a-zA-Z]+)\]|\(([a-zA-Z]+)\))", label.strip()):
-                try:
-                    if exact_unit(header[2] or header[3])[1] != exact_unit(item["unit"])[1]:
-                        return None
-                except ValueError:
-                    return None
-                label = header[1]
-            found.add(role_of(label))
-            entities.add(tuple(sorted(marker)))
-        if len(found) != 1 or None in found or len(entities) > 1:
-            return None
-        (role,) = found
-        if role in roles or exact_unit(item["unit"])[2] != _ROLES[role][0]:
-            return None
-        roles[role] = (alias, key)
-    if not {"span", "load"} <= roles.keys():
+    roles = printed_roles(catalog, aliases, 3, role_of, _ROLES)
+    if not roles or not {"span", "load"} <= roles.keys():
         return None
     (origin,) = roles.keys() - {"span", "load"}
     return origin, (roles["span"], roles["load"], roles[origin])

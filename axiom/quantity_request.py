@@ -21,6 +21,7 @@ from .allocations import distribution, recorded
 from .checks import State, result
 from .checks.allocation import Allocation
 from .checks.arithmetic import display_value, recalculate
+from .checks.interval import Interval, interval
 from .checks.lumped import Group, Network
 from .checks.profile import Profile
 from .checks.recorded_share import RecordedShare
@@ -83,7 +84,15 @@ class Request:
     selector: tuple[str, str] | None
     network: Network | None = None
     reduction: (
-        Reduction | Allocation | RecordedShare | Profile | Vector | Equation | SupportResult | None
+        Reduction
+        | Allocation
+        | RecordedShare
+        | Profile
+        | Vector
+        | Equation
+        | SupportResult
+        | Interval
+        | None
     ) = None
     proposed: bool = False
 
@@ -107,6 +116,7 @@ def request(c: Contracts) -> Request | None:
     if (
         parsed := distribution(parts)
         or recorded(parts)
+        or interval(parts)
         or profile(parts)
         or vector(parts)
         or equation(parts)
@@ -289,6 +299,10 @@ def calculate(c, blocks, spec):
         aliases, relations = spec.reduction.resolve(c.instruction, catalog, readings, spec.unit)
         if set(names) != aliases.keys() or spec.formula != spec.reduction.formula:
             raise ValueError("the support calculation must use all three measurements")
+    elif isinstance(spec.reduction, Interval):
+        aliases, relations = spec.reduction.resolve(catalog, readings)
+        if set(names) != aliases.keys() or spec.formula != spec.reduction.formula:
+            raise ValueError("the calculation must use the rate and the full duration")
     elif isinstance(spec.reduction, RecordedShare):
         aliases = spec.reduction.resolve(catalog, readings)
         if set(names) != aliases.keys() or spec.formula != spec.reduction.formula:
@@ -556,7 +570,8 @@ class Offer:
                 **(
                     {"basis": self.spec.reduction.basis()}
                     if isinstance(
-                        self.spec.reduction, (Profile, Vector, Equation, SupportResult, RecordedShare)
+                        self.spec.reduction,
+                        (Profile, Vector, Equation, SupportResult, RecordedShare, Interval),
                     )
                     else {}
                 ),
