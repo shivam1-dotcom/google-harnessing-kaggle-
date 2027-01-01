@@ -102,6 +102,14 @@ When a single recognized physical relation fails before writing, the worker hold
 | Read-only file review | Reopen the named input and repeat the retained check even after a broader request | Review permission gives no right to issue or replace the file |
 | Final delivery | Reopen actual files, replay retained obligations and compare observed versions again | The transport cannot guarantee that a later writer leaves those versions unchanged |
 
+## What happens if another writer edits a file?
+
+The [transaction helper](axiom/io.py) checks the previous version again after copying into a sibling temporary file and checks every destination after replacement. If an acknowledgment or a file check fails, recovery handles each member independently. A path that still contains this worker’s output can be restored. A later edit or deletion stays in place. The remaining originals can still be recovered.
+
+If any original cannot be confirmed, the worker names the affected group and holds further saves to those paths for the rest of the session. Reopen the files and reconcile them with the current source and the independent edit. This warning survives failure of the first save. It does not require the project to have been registered successfully.
+
+This protocol is optimistic. A digest is an observation at one instant. Another process could intervene between a check and a move or replace content with identical bytes. An interrupted machine can also leave a partial set. The [disk tests](tests/test_independent_edits.py) cover edits during a copy, lost backups, independent changes and repeated restoration. The [worker tests](tests/test_recovery_delivery.py) insert a separate revision after an actual temporary file update.
+
 ## Verification boundaries
 
 Use `read_file` to navigate a complete task file. An optional `find` argument searches for a literal, case-sensitive substring on the chosen sheet, PDF page or decoded document. Text positions count Unicode characters from one. Tabular positions count rows from one, including the header and skipping completely blank CSV records. Follow `next` with the same query, `start` set to the returned number and `sha256` set to the prior digest. A different file version rejects that continuation. `session_state` retains the 24 most recent read locators. Each request fetches a complete protocol response. Files too large for the relay need task-side tools.

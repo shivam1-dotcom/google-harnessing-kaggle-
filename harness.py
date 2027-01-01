@@ -395,10 +395,25 @@ class Worker:
         self.method_updates = 0
         self.approved_methods = 0
 
+    def recovery_checks(self):
+        if not self.io.recovery_required:
+            return []
+        return [
+            result(
+                "publication/recovery",
+                State.UNKNOWN,
+                "could not confirm every original",
+                "verified restoration after a failed save",
+                outputs=tuple(sorted(self.io.recovery_required)),
+                reason="Preserve later edits and inspect each affected file before relying on it.",
+            )
+        ]
+
     def state(self):
         unresolved = [
             *self.method_holds.outstanding(),
             *self.checks,
+            *self.recovery_checks(),
             *(c for p in self.projects for c in p.checks),
         ]
         if self.conversion_hold:
@@ -1362,7 +1377,7 @@ class Worker:
         return observed
 
     async def audit(self):
-        checks = []
+        checks = self.recovery_checks()
         # A cancelled review cannot leave earlier confirmations active.
         self.audit_pending = True
         if self.record_graph:
@@ -1704,6 +1719,16 @@ class Worker:
         return lines or ["Final verification could not be completed."]
 
     def closing(self, text: str = ""):
+        if self.io.recovery_required:
+            paths = sorted(self.io.recovery_required)
+            warning = (
+                "File recovery is incomplete. Preserve later edits. Recheck "
+                + ", ".join(paths[:40])
+                + (" and other affected files." if len(paths) > 40 else ".")
+            )
+            if self.apps.actions:
+                warning += " Reconcile application records before any further change."
+            return self.gateway.clean(warning)
         assertion = self.gateway.clean(text)[:24000]
         if self.status_condition and self.status_condition.blocked:
             if (
@@ -2965,7 +2990,11 @@ class Worker:
     async def finish(self):
         estimate = self.budget.usage.estimated_usd(os.getenv("MODEL_API", self.gateway.name))
         clean = (
-            not self.audit_pending and not self.faults and bool(self.checks) and complete(self.checks)
+            not self.audit_pending
+            and not self.io.recovery_required
+            and not self.faults
+            and bool(self.checks)
+            and complete(self.checks)
         )
         confirmed = sum(
             1
@@ -3096,6 +3125,7 @@ class Worker:
             "form_errors": self.form_errors,
             "output_recoveries": len(self.output_recoveries),
             "rollbacks": self.tx.rollbacks + sum(p.tx.rollbacks for p in self.projects),
+            "recovery_pending": len(self.io.recovery_required),
             "truncated": self.io.truncations,
             "timeouts": self.io.timeouts,
             "check_failures": sum(c.state == State.FAIL for c in self.checks),

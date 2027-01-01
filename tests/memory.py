@@ -19,6 +19,7 @@ class Memory:
         self.promoted = []
         self.fail_index = None
         self.corrupt = False
+        self.bad_read = None
         self.step = 0
 
     async def read_result(self, path):
@@ -26,6 +27,11 @@ class Memory:
         if path not in self.files:
             return {"ok": False, "error": "no such file or directory"}
         data = self.files[path]
+        if path == self.bad_read:
+            # Corrupt the returned observation. A genuine second writer
+            # changes files[path] and needs a different recovery outcome.
+            data = b"damaged read-back"
+            self.bad_read = None
         return {
             "ok": True,
             "size": len(data),
@@ -57,13 +63,19 @@ class Memory:
                     return {"exit_code": 1, "output": "concurrent change"}
                 if prev and self.files.setdefault(prev, original) != original:
                     return {"exit_code": 1, "output": "backup changed"}
+        failed = False
         for i, record in enumerate(p["files"]):
             k = record["path"]
             if p["restore"]:
-                if sha(self.files.get(k)) == record["before"]:
+                current = sha(self.files.get(k))
+                if current == record["before"]:
+                    continue
+                backup = self.files.get(record["old"])
+                if current != record["after"] or sha(backup) != record["before"]:
+                    failed = True
                     continue
                 if record["old"]:
-                    self.files[k] = self.files[record["old"]]
+                    self.files[k] = backup
                 else:
                     self.files.pop(k, None)
             else:
@@ -73,7 +85,9 @@ class Memory:
                 self.files[k] = self.files[record["new"]]
                 self.promoted.append((self.step, k, self.files[k]))
                 if self.corrupt == (self.step, i):
-                    self.files[k] = b"external mutation"
+                    self.bad_read = k
+        if failed:
+            return {"exit_code": 1, "output": "incomplete restoration"}
         return {"exit_code": 0, "output": "committed\n", "truncated": False, "timed_out": False}
 
 

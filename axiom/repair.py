@@ -178,6 +178,8 @@ class Transaction:
             raise ValueError("invalid promotion dependencies")
         if set(proposed) != set(previous) or not proposed or len(proposed) > 40:
             raise ValueError("incomplete snapshot")
+        if self.io.recovery_required.intersection(proposed):
+            raise Regression("preserve files awaiting recovery review")
         if (
             sum(len(v) for v in proposed.values()) + sum(len(v or b"") for v in previous.values())
             > MAX_PROJECT
@@ -238,24 +240,29 @@ class Transaction:
         self.journal.append(entry)
         if self.budget.left < min(2.0, self.budget.seconds * 0.1):
             raise Exhausted("insufficient promotion margin")
-        acknowledged = False
         try:
             await self.io.action(payload)
-            acknowledged = True
             actual = await self.io.read_set(proposed)
             if actual != proposed or not validate(actual):
                 raise Regression("final verification failed")
         except (Exception, asyncio.CancelledError) as original:
             entry["status"] = "recovery required"
+            # Keep this group unconfirmed if recovery itself is interrupted.
+            self.io.recovery_required.update(changed)
             if not self.io.session.cancelled.is_set():
                 try:
-                    await self.io.action({**payload, "restore": True, "damaged": acknowledged})
+                    # Acknowledgment covers the original promotion only.
+                    # Restore each member only if it still contains our bytes.
+                    await self.io.action({**payload, "restore": True})
                     for path in changed:
                         if await self.io.read(path, missing=True) != previous[path]:
                             raise Regression("restoration incomplete")
                     entry["status"] = "restored"
+                    self.io.recovery_required.difference_update(changed)
                     self.rollbacks += 1
                 except Exception as recovery:
+                    if isinstance(original, asyncio.CancelledError):
+                        raise original from recovery
                     raise Regression("unconfirmed restoration. Reopen destinations") from recovery
             raise original
         entry["status"] = "committed"

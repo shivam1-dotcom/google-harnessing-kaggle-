@@ -78,6 +78,9 @@ class TaskIO:
         self.contracts = contracts
         self.scratch = "/tmp/axiom-" + secrets.token_hex(12)
         self.written: dict[str, str] = {}
+        # Shared by linked projects and individual saves for this task.
+        # A first save can fail before the project is registered.
+        self.recovery_required: set[str] = set()
         self.pdf_evidence = PDFEvidence()
         self.truncations = 0
         self.timeouts = 0
@@ -147,7 +150,9 @@ class TaskIO:
         # A command's text alone cannot establish which files it will change.
         # Prohibitions apply to the task, even after a change of tool menu.
         c = self.contracts
-        return bool(c.excluded or c.denied or c.no_file_writes or c.require_issue)
+        return bool(
+            c.excluded or c.denied or c.no_file_writes or c.require_issue or self.recovery_required
+        )
 
     async def command(self, command: str, timeout_sec: int = 120) -> dict[str, Any]:
         if self.contracts.require_issue:
@@ -200,58 +205,79 @@ def digest(q):
     if not q.exists(): return None
     if not q.is_file() or q.stat().st_size>10000000: raise ValueError("unbounded file")
     return hashlib.sha256(q.read_bytes()).hexdigest()
-def copyatomic(src,dst,expected):
-    dst.parent.mkdir(parents=True,exist_ok=True)
+def unchanged(q,expected):
+    if digest(safe(q))!=expected: raise ValueError("concurrent change")
+def copyatomic(src,dst,expected,prior):
     if src is None:
+        unchanged(dst,prior)
         if dst.exists(): dst.unlink()
         return
+    dst.parent.mkdir(parents=True,exist_ok=True)
     fd,t=tempfile.mkstemp(prefix=".axiom-",dir=str(dst.parent))
     try:
-        with os.fdopen(fd,"wb") as f,src.open("rb") as fp:
+        with os.fdopen(fd,"wb") as f,safe(src).open("rb") as fp:
             shutil.copyfileobj(fp,f)
             f.flush()
             os.fsync(f.fileno())
         if digest(P(t))!=expected: raise ValueError("copy checksum")
+        # A large file can take time to copy. Check again just before the move.
+        unchanged(dst,prior)
         os.replace(t,dst)
     finally:
         if os.path.exists(t): os.unlink(t)
 def halt(*_): raise InterruptedError()
 def check_dependencies():
-    if p["restore"]: return
     for path,expected in p.get("dependencies",{}).items():
         if not expected or digest(safe(path))!=expected:
             raise ValueError("changed dependency")
+def staged(q):
+    path=safe(q)
+    if path.parent!=root: raise ValueError("outside staging")
+    return path
+def recover(items):
+    # Only undo our own bytes. An absent or different file may be an
+    # intentional change. Each unaffected sibling can still be restored.
+    failed=False
+    for item in reversed(items):
+        try:
+            dest=safe(item["path"])
+            if digest(dest)==item["before"]: continue
+            old=staged(item["old"]) if item["old"] else None
+            if (old is None)!=(item["before"] is None): raise ValueError("missing backup")
+            copyatomic(old,dest,item["before"],item["after"])
+            unchanged(dest,item["before"])
+        except (OSError,ValueError,RuntimeError):
+            failed=True
+    if failed: raise ValueError("incomplete restoration")
 signal.signal(signal.SIGTERM,halt)
 safe(root)
-check_dependencies()
-entries=[]
-for item in p["files"]:
-    dest=safe(item["path"])
-    new=safe(item["new"])
-    old=safe(item["old"]) if item["old"] else None
-    if new.parent!=root or (old and old.parent!=root): raise ValueError("outside staging")
-    current=digest(dest)
-    if not p["restore"] and current!=item["before"]: raise ValueError("concurrent change")
-    if p["restore"] and current==item["before"]: continue
-    if p["restore"] and current!=item["after"] and not p.get("damaged"):
-        raise ValueError("unrelated modification")
-    if old and not p["restore"] and not old.exists():
-        copyatomic(dest,old,item["before"])
-    if old and digest(old)!=item["before"]: raise ValueError("backup changed")
-    if not p["restore"] and digest(new)!=item["after"]: raise ValueError("staging changed")
-    entries.append((dest,new,old,item))
-done=[]
-try:
-    for dest,new,old,item in entries:
-        if p["restore"]: copyatomic(old,dest,item["before"])
-        else:
-            if digest(dest)!=item["before"]: raise ValueError("concurrent change")
-            done.append((dest,old,item))
-            copyatomic(new,dest,item["after"])
+if p["restore"]:
+    recover(p["files"])
+else:
     check_dependencies()
-except BaseException:
-    for dest,old,item in reversed(done):
-        copyatomic(old,dest,item["before"])
-    raise
+    entries=[]
+    for item in p["files"]:
+        dest=safe(item["path"])
+        new=staged(item["new"])
+        old=staged(item["old"]) if item["old"] else None
+        unchanged(dest,item["before"])
+        if (old is None)!=(item["before"] is None): raise ValueError("missing backup")
+        if old and not old.exists():
+            copyatomic(dest,old,item["before"],None)
+        if old and digest(old)!=item["before"]: raise ValueError("backup changed")
+        if digest(new)!=item["after"]: raise ValueError("staging changed")
+        entries.append((dest,new,item))
+    done=[]
+    try:
+        for dest,new,item in entries:
+            unchanged(dest,item["before"])
+            done.append(item)
+            copyatomic(new,dest,item["after"],item["before"])
+        check_dependencies()
+        for dest,_,item in entries:
+            unchanged(dest,item["after"])
+    except BaseException:
+        recover(done)
+        raise
 print("committed")
 """
