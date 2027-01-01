@@ -890,7 +890,9 @@ class Worker:
             raise ValueError("review the selection in a single action")
         if self.measurement_offer and not self.is_single_call:
             raise ValueError("review the calculation in a single action")
-        if name not in {"read_file", "session_state"}:
+        # A listing may locate the next input. Only complete read_file
+        # observations count, and the proposal is rebuilt from fresh bytes.
+        if name not in {"read_file", "session_state", "inventory"}:
             self.quantity_inspection = None
         if name == "show_tools":
             if self.quantity_offer and self.quantity_contract and not self.quantity_revisited:
@@ -1925,6 +1927,9 @@ class Worker:
             OSError,
             taskbridge.TaskError,
         ) as exc:
+            if name == "inventory":
+                # Never join observations across an invalid or stale page.
+                self.quantity_inspection = None
             if self.form:
                 self.form_errors += 1
                 if self.form_errors >= 2 or isinstance(exc, Regression):
