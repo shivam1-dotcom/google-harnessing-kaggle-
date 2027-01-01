@@ -30,11 +30,12 @@ from .forms import COLUMN, ENTITY, catalogued, extension, index, positive_inputs
 from .io import sha
 from .profiles import profile
 from .project import Project, complete
+from .quantity_language import LEADING, SOURCE, clauses
 from .reductions import Reduction, destination_line, expand, requested_unit
 from .render import display
 from .repair import Regression, merge_versions
 from .requirements import Contracts, destination
-from .scalar_syntax import LITERAL, NAME, PATH, SCALAR, UNIT, verbal_formula
+from .scalar_syntax import LITERAL, NAME, SCALAR, UNIT, verbal_formula
 from .symbols import bind
 from .upstream import tool
 from .vectors import vector
@@ -55,10 +56,6 @@ CHOICE = (
     "If unsure or incorrect, call show_tools to inspect or change the plan."
 )
 
-_SOURCE = re.compile(
-    rf"(?:please )?(?:read|use) (?P<paths>{PATH}(?:(?:, | and |, and ){PATH}){{0,3}})",
-    re.I,
-)
 _IDENTITIES = ENTITY | {"circuit", "station", "equipment"}
 _METHOD = re.compile(
     rf"(?:for (?P<key>{NAME}) "
@@ -92,25 +89,27 @@ def request(c: Contracts) -> Request | None:
         or c.held_outputs
         or c.require_issue
         or len(c.instruction) > 900
-        or not positive_inputs(c)
+        or not (
+            positive_inputs(c) or (LEADING.match(c.instruction) and positive_inputs(c, direct=LEADING))
+        )
     ):
         return None
     text = " ".join(c.instruction.split()).removesuffix(".")
-    parts = expand(re.split(r"(?:\.\s+|;\s*)", text))
+    parts = expand(clauses(text))
     interpretation = None
     if parsed := distribution(parts) or profile(parts) or vector(parts):
         interpretation, line = parsed
         parts = [parts[0], f"Compute {interpretation.kind} = {interpretation.formula}", line]
     if len(parts) != 3:
         return None
-    start = _SOURCE.fullmatch(parts[0])
+    start = SOURCE.fullmatch(parts[0])
     method = _METHOD.fullmatch(parts[1])
     out = destination_line(parts[2])
     if not start or not method or not out:
         return None
     if method["key"] and method["key"].lower() not in _IDENTITIES:
         return None
-    sources = re.split(r", and |, | and ", start["paths"], flags=re.I)
+    sources = re.split(r", and |, | and ", start["sources"], flags=re.I)
     if len(sources) != len(c.sources) or {destination(p, c.workdir) for p in sources} != c.sources:
         return None
     path = c.permit(out["file"])
