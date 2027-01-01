@@ -397,6 +397,7 @@ _units(
 _units((1, 0, -1, 0, 0), "m/s", {"m/s": "1", "mm/s": ".001"})
 _units((3, 0, -1, 0, 0), "m3/s", {"m3/s": "1", "L/s": ".001", "m3/h": _catalogue("m3/h")})
 _units((0, 1, -1, 0, 0), "kg/s", {"kg/s": "1", "g/s": ".001"})
+_units((-1, 1, 0, 0, 0), "kg/m", {"kg/m": "1"})
 _units((-3, 1, 0, 0, 0), "kg/m3", {"kg/m3": "1"})
 _units((2, 0, -2, 0, -1), "J/kg/K", {"J/kg/K": "1", "kJ/kg/K": "1000"})
 _units((1, 0, -2, 0, 0), "m/s2", {"m/s2": "1"})
@@ -406,6 +407,17 @@ _units((-2, 0, 0, 1, 0), "A/m2", {"A/m2": "1"})
 _units((0, 1, -3, 0, 0), "W/m2", {"W/m2": "1"})
 _units((1, 1, -3, 0, -1), "W/(m*K)", {"W/(m*K)": "1"})
 _units((0, 1, -3, 0, -1), "W/(m2*K)", {"W/(m2*K)": "1"})
+# Register a representative of each additional dimension. All other spellings
+# and their scale factors come from the same bounded compound-unit grammar.
+_units((1, 1, -1, 0, 0), "N*s", {"N*s": "1"})
+_units((2, 1, 0, 0, 0), "kg*m2", {"kg*m2": "1"})
+_units((3, 1, -2, 0, 0), "N*m2", {"N*m2": "1"})
+_units((0, -1, 2, 0, 0), "m/N", {"m/N": "1"})
+_units((2, 0, -1, 0, 0), "m2/s", {"m2/s": "1"})
+_units((-1, 1, -1, 0, 0), "Pa*s", {"Pa*s": "1"})
+_units((2, 1, -2, 0, -1), "J/K", {"J/K": "1"})
+_units((2, 1, -3, 0, -1), "W/K", {"W/K": "1"})
+_units((-2, -1, 3, 0, 1), "K/W", {"K/W": "1"})
 CANONICAL = {dim: canonical for _, dim, canonical in UNITS.values()}
 
 
