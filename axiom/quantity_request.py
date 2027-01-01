@@ -26,6 +26,7 @@ from .checks.lumped import Group, Network
 from .checks.preview import complete_view
 from .checks.profile import Profile
 from .checks.recorded_share import RecordedShare
+from .checks.review_binding import ReviewBinding
 from .checks.shared_terms import shared_keys
 from .checks.sources import DRAFT, STALE, subject
 from .checks.vector import Vector
@@ -395,6 +396,7 @@ class Offer:
     versions: dict[str, str]
     fields: dict
     expected: bytes
+    binding: ReviewBinding
 
     def observed(self, path, view):
         """Only a complete, correctly versioned page counts as an inspection."""
@@ -495,6 +497,19 @@ class Offer:
                 if places != spec.places:
                     raise ValueError("the requested root precision changed")
                 exact = recalculate(spec.formula, self.fields, spec.unit, root_places=places)
+            # A malformed or dimensionally unsupported calculation stays
+            # unknown. Once it is calculable, verify its evidence as well.
+            if not self.binding.matches(self):
+                return result(
+                    "requested_quantity/" + spec.path,
+                    State.FAIL,
+                    "the request, evidence or calculation differs from the reviewed preview",
+                    "the same evidence and dependency links used in review",
+                    unit=spec.unit,
+                    evidence=tuple(path for path, _ in self.binding.versions),
+                    outputs=(spec.path,),
+                    reason="Rebuild the proposal from the original sources before saving.",
+                )
             answer = self.project.facts["result"]
             agrees = answer.unit == spec.unit and answer.magnitude == exact and self.entity_matches()
             target = display_value(exact, spec.places)
@@ -608,12 +623,19 @@ class Offer:
             separators=(",", ":"),
         )
 
-    async def guard(self, proposed, retain):
+    def _check_proposal(self, proposed):
         if proposed != {self.spec.path: self.expected}:
             raise Regression("the reviewed result changed")
         if self.verify(self.expected).state != State.PASS:
             raise Regression("the calculation could not be confirmed")
-        return merge_versions(self.versions, await retain(proposed))
+
+    async def guard(self, proposed, retain):
+        self._check_proposal(proposed)
+        retained = await retain(proposed)
+        # Preservation can suspend on task I/O. Check again before authorizing
+        # any writes, including the exact set of output paths and bytes.
+        self._check_proposal(proposed)
+        return merge_versions(self.versions, retained)
 
     def receipt(self):
         project = self.project
@@ -651,7 +673,8 @@ async def checked_offer(io, budget, policy, blocks, spec, required=None):
     project = Project(io, budget, policy)
     project.plan(**plan)
     await project.scan()
-    if project.source_versions != versions or not complete(project.source_checks()[0]):
+    checks, decisions = project.source_checks()
+    if project.source_versions != versions or not complete(checks):
         return None
     if project.coordinate_checks()[1] or project.conditions(spec.path):
         return None
@@ -661,7 +684,8 @@ async def checked_offer(io, budget, policy, blocks, spec, required=None):
     expected = printed(spec, answer)
     if not complete(project.validate({spec.path: expected})):
         return None
-    offer = Offer(project, spec, versions, fields, expected)
+    binding = ReviewBinding.capture(project, spec, versions, fields, decisions, expected)
+    offer = Offer(project, spec, versions, fields, expected, binding)
     if offer.verify(expected).state != State.PASS:
         return None
     if len(offer.preview()) <= 3500 and budget.left - budget.reserve >= 3:

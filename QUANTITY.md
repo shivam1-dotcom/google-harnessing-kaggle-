@@ -12,6 +12,14 @@ The [register test](tests/test_quantity_dispatch.py) requests energy from force 
 
 A prose reply, an argument overriding the number or a batch of calls cannot approve that proposal. A reviewer can inspect the files with `show_tools` and `read_file`. Once all named sources have been seen in full, the worker can offer one fresh decision if the calculation, versions and format still match. [Expanding the menu](tests/test_quantity_obligation.py) retains the original numerical and file constraints. There is no implicit approval.
 
+## What if two sources give the same value?
+
+Suppose the width and height come from different files and both are 3 m. Swapping the records preserves the product of 9 m². Repeating the arithmetic cannot detect that error.
+
+The [review record](axiom/checks/review_binding.py) retains the request, selected observations and file versions, the graph links used for repair, the calculation and its output. It compares these with the live project before and after the worker checks which earlier files to preserve. If the evidence changes while the worker waits, it stops before staging. A new proposal needs its own approval.
+
+The closing audit adds the governing source IDs and keeps superseded readings as alternatives. A verified receipt requires those annotations, the approved output path and the digest of the reopened bytes. These comparisons check consistency within a task. The worker also reads the source files again to detect external edits. See the [equal input example](tests/test_review_binding.py) and [revision and save tests](tests/test_review_lineage.py).
+
 ## Does a directory listing count as evidence?
 
 It can locate a source. A calculation still needs the file contents. The [directory reader](axiom/inventory.py) prioritizes visible files named in the brief, excludes forbidden paths and reports whether the scan was partial. Use `folder` to narrow the search and `find` for a literal path fragment. To request another page, keep the filters and pass the returned `next` as `start` along with the returned `sha256`. The stamp describes the search and file metadata. It cannot establish that file contents are unchanged.
@@ -122,6 +130,7 @@ On revision, the right reaction increases from 3.5 to 5.25 kN and the left falls
 Use the [offline setup](README.md#start-offline) with CPython 3.12. Run from the repository root.
 
 ```bash
+python -m pytest -q tests/test_review_binding.py tests/test_review_lineage.py
 python -m pytest -q tests/test_initial_reads.py tests/test_read_history.py tests/test_read_recovery.py tests/test_first_draft.py
 python -m pytest -q tests/test_rate_tables.py tests/test_history_checks.py tests/test_history_delivery.py
 python -m pytest -q tests/test_numeric_format.py tests/test_numeric_delivery.py
