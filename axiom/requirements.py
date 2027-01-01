@@ -272,8 +272,18 @@ _ISSUE = r"(?:the )?(?:governing|controlling|applicable|authoritative) (?:revisi
 _FILE_ACTION = r"(?:create|produce|generate|write|save|export|deliver|publish)"
 _FILE_CHANGE = rf"(?:{_FILE_ACTION}|edit|overwrite|modify|change|update|replace)"
 _FILE_SCOPE = r"(?:output )?files?"
+_EVERY_FILE = r"(?:all files|every file)"
+_UNCHANGED = r"(?:unchanged|untouched|unmodified)"
+_NO_MUTATIONS = (
+    rf"(?:keep|leave) {_EVERY_FILE} {_UNCHANGED}|"
+    rf"{_EVERY_FILE} (?:must|shall) remain {_UNCHANGED}|"
+    r"no file writes(?: (?:are )?(?:allowed|permitted))?|"
+    r"(?:(?:all )?file writes (?:are )?|file creation (?:is )?)"
+    r"(?:forbidden|prohibited|not (?:allowed|permitted))"
+)
 _FILE_STOP = re.compile(
     rf"(?:please )?(?:"
+    rf"{_NO_MUTATIONS}|"
     rf"(?:(?:you |the agent )?(?:do not|never|don['’]t|must not|shall not|may not) )"
     rf"(?:(?:edit|overwrite|modify|change|update|replace)(?:,| and| or|, and|, or) ){{0,5}}"
     rf"{_FILE_ACTION}(?:(?:,| and| or|, and|, or) {_FILE_CHANGE}){{0,5}} "

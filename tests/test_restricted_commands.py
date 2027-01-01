@@ -12,6 +12,8 @@ BANS = (
     "Read raw.txt. Never write report.txt.",
     "Use raw.txt. Never report the number in cm to converted.txt.",
     "Read raw.txt. Do not change raw.txt. Save the value in converted.txt.",
+    "Read raw.txt. Save converted.txt. Keep all files unchanged.",
+    "Read raw.txt. Save converted.txt. No file writes allowed.",
 )
 
 
@@ -28,7 +30,7 @@ async def test_general_commands_cannot_bypass_file_restrictions(task):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("task", BANS[:2])
+@pytest.mark.parametrize("task", BANS[:2] + BANS[-2:])
 async def test_file_prohibition_covers_staging_itself(task):
     p, memory = project(INPUT, task)
     with pytest.raises(ValueError):
