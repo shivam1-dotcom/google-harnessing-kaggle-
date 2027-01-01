@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import io
+import math
 import operator
 from collections import defaultdict
 from dataclasses import dataclass
@@ -125,6 +126,11 @@ def bind(spec, facts, calcs, token):
                         )
                     case ast.UnaryOp(operand=a, op=op):
                         term = "(" + ("-" if isinstance(op, ast.USub) else "+") + visit(a) + ")"
+                    case ast.Call(func=ast.Name(id="sqrt"), args=[a], keywords=[]):
+                        # The graph requires a rational root and even dimensions.
+                        # Preserve the calculation in the sheet so an edit to
+                        # one of the measured components updates the result.
+                        term = "SQRT(" + visit(a) + ")"
                     case ast.BinOp(left=a, right=b, op=ast.Pow()):
                         if (
                             not isinstance(b, ast.Constant)
@@ -191,6 +197,8 @@ def values(rows, required):
                 return calculated[cell]
             case ast.Constant(value=v) if type(v) in (int, float):
                 return float(v)
+            case ast.Call(func=ast.Name(id="SQRT"), args=[arg], keywords=[]):
+                return math.sqrt(native(arg))
             case ast.UnaryOp(operand=a, op=op):
                 return (-1 if isinstance(op, ast.USub) else 1) * native(a)
             case ast.BinOp(left=a, right=b, op=op) if type(op) in BINARY:

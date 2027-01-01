@@ -112,6 +112,14 @@ This protocol is optimistic. A digest is an observation at one instant. Another 
 
 When every proposed file already matches, the [transaction](axiom/repair.py) checks the inputs and then the outputs in groups of at most four. It checks the decision again before returning. This path records no new delivery. A validation callback can reject a file set. It cannot change the proposed bytes. See the [interruption and snapshot tests](tests/test_unchanged_transaction.py).
 
+## What gets checked in an editable workbook?
+
+A linked calculation can use a rational square root, including `sqrt(x**2 + y**2)` for orthogonal components. The [worksheet writer](axiom/worksheet.py) preserves cell references, unit conversions and the square root. Other cells can refer to that result. The [file test](tests/test_workbook_span.py) revises the components from 3 and 4 metres to 5 and 12 metres, then reopens the workbook and accompanying memo. The length changes from 5 to 13 metres and the separate datum stays at 9 metres.
+
+The [independent reader](axiom/checks/formulas.py) checks the supplied method and follows the actual cell dependencies. It evaluates a bounded subset including `ABS`, `SQRT`, percent and integer powers from −12 to 12. The [Excel precedence rules](https://support.microsoft.com/en-us/excel/calculation-operators-and-precedence-in-excel) place negation before percent and percent before powers. For example, `=-2^2` gives 4 while `=-(2^2)` gives −4. A [negative square root](https://support.microsoft.com/en-us/excel/functions/sqrt-function) fails. A root without a rational result, an unsupported expression or a possible floating point discrepancy stays unverified. The writer accepts a smaller input language than the reader.
+
+The worker does not launch a spreadsheet application. Saved expressions, cached values and a second numerical calculation each provide different evidence. See the [boundary tests](tests/test_workbook_boundaries.py) for uncertain inputs, distinct worksheet names and live file creation.
+
 ## Verification boundaries
 
 Use `read_file` to navigate a complete task file. An optional `find` argument searches for a literal, case-sensitive substring on the chosen sheet, PDF page or decoded document. Text positions count Unicode characters from one. Tabular positions count rows from one, including the header and skipping completely blank CSV records. Follow `next` with the same query, `start` set to the returned number and `sha256` set to the prior digest. A different file version rejects that continuation. `session_state` retains the 24 most recent read locators. Each request fetches a complete protocol response. Files too large for the relay need task-side tools.

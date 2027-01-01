@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import math
 import operator
 import re
@@ -11,7 +10,7 @@ from decimal import Decimal
 from fractions import Fraction
 from time import perf_counter
 
-from ..evidence import bounded_ratio, describe, expression, number, within
+from ..evidence import bounded_ratio, describe, number, within
 from . import Check, State, compare, result
 from .saved_results import SavedResults
 from .sources import MAX_CELLS, Formula, sheet_rows
@@ -70,12 +69,26 @@ def tokens(text):
 
     if not isinstance(text, str) or len(text) > 512 or not text.startswith("="):
         raise ValueError("expected a bounded Excel expression")
+    # Tokenizer discards a newline even inside a number or address.
+    # Preserve token boundaries in wrapped expressions without rewriting
+    # the name inside a quoted worksheet reference.
+    if re.search(r"[\x00-\x1f]", text):
+        if "'" in text or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", text):
+            raise ValueError("unsupported control character in formula")
+        text = re.sub(r"[\t\r\n]", " ", text)
     try:
         parts = []
         for token in Tokenizer(text).items:
             if token.type == "WHITE-SPACE":
                 continue
-            item = reference(token.value) if token.subtype == "RANGE" else token.value.upper()
+            if token.subtype == "RANGE":
+                item = reference(token.value)
+            elif token.value.isascii():
+                item = token.value.upper()
+            else:
+                # Unicode sheet titles are allowed in reference(). Other
+                # tokens must not become valid functions by case folding.
+                raise ValueError("expected ASCII formula token")
             parts.append((token.type, token.subtype, item))
     except TokenizerError as exc:
         raise ValueError("unsupported Excel syntax") from exc
@@ -84,7 +97,10 @@ def tokens(text):
     return parts
 
 
-OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+_OPERATIONS = {"+": operator.add, "-": operator.sub, "*": operator.mul, "/": operator.truediv}
+# Excel puts negation before percent and percent before powers. Operators
+# of equal precedence, including successive powers, go left to right.
+_PRECEDENCE = {"+": 1, "-": 1, "*": 2, "/": 2, "^": 3, "neg": 5, "pos": 5}
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,31 +128,114 @@ class CellValue:
         return True if within(Decimal(str(self.floating)), wanted, tolerance) else None
 
 
-def arithmetic(tree, atoms):
-    """Evaluate only generated operand names and the four permitted operations."""
-    match tree:
-        case ast.Name(id=name):
-            return atoms[name]
-        case ast.UnaryOp(operand=a, op=op):
-            v = arithmetic(a, atoms)
-            if isinstance(op, ast.USub):
-                return CellValue(-v.exact, None if v.floating is None else -v.floating)
-            return v
-        case ast.BinOp(left=a, right=b, op=op) if type(op) in OPS:
-            x, y = arithmetic(a, atoms), arithmetic(b, atoms)
-            divide = isinstance(op, ast.Div)
-            if divide and not y.exact:
-                raise Broken("zero denominator")
-            apply = OPS[type(op)]
-            exact = bounded_ratio(apply(x.exact, y.exact))
-            # A denominator that vanishes only in binary64 is not proof of a
-            # mathematical singularity. Keep the two paths separate.
-            approx = None
-            if x.floating is not None and y.floating is not None and not (divide and not y.floating):
-                approx = apply(x.floating, y.floating)
-            return CellValue(exact, approx)
-        case _:
-            raise ValueError("unsupported worksheet operation")
+def _unary(op: str, arg: CellValue) -> CellValue:
+    n, estimate = arg.exact, arg.floating
+    if op == "SQRT(":
+        if n < 0:
+            raise Broken("negative square root")
+        a, b = math.isqrt(n.numerator), math.isqrt(n.denominator)
+        if a * a != n.numerator or b * b != n.denominator:
+            raise ValueError("non-rational worksheet root")
+        exact = Fraction(a, b)
+        floating = math.sqrt(estimate) if estimate is not None and estimate >= 0 else None
+    else:
+        fn = {"neg": operator.neg, "pos": operator.pos, "ABS(": abs, "%": lambda v: v / 100}[op]
+        exact = fn(n)
+        floating = None if estimate is None else fn(estimate)
+    return CellValue(bounded_ratio(exact), floating)
+
+
+def _combine(op: str, left: CellValue, right: CellValue) -> CellValue:
+    a, b = left.exact, right.exact
+    x, y = left.floating, right.floating
+    if op == "^":
+        if b.denominator != 1 or abs(b) > 12 or not (a or b):
+            raise ValueError("expected a bounded, defined integer power")
+        if not a and b < 0:
+            raise Broken("zero denominator")
+        exact = a ** int(b)
+        estimate = None
+        # A lost bit in a calculated exponent changes the operation itself.
+        if x is not None and y == b and (x or b >= 0):
+            try:
+                estimate = x ** int(b)
+            except OverflowError:
+                pass
+    else:
+        if op == "/" and not b:
+            raise Broken("zero denominator")
+        fn = _OPERATIONS[op]
+        exact = fn(a, b)
+        estimate = None
+        if x is not None and y is not None and (op != "/" or y):
+            estimate = fn(x, y)
+    if estimate is not None and not math.isfinite(estimate):
+        estimate = None
+    return CellValue(bounded_ratio(exact), estimate)
+
+
+class _Expression:
+    """Reduce the bounded token stream without Python syntax or recursion."""
+
+    def __init__(self):
+        self.ops: list[str] = []
+        self.operands: list[CellValue] = []
+        self.need_value = True
+
+    def reduce(self, level):
+        while self.ops and _PRECEDENCE.get(self.ops[-1], 0) >= level:
+            op = self.ops.pop()
+            operand = self.operands.pop()
+            if op in {"pos", "neg"}:
+                self.operands.append(_unary(op, operand))
+            else:
+                self.operands.append(_combine(op, self.operands.pop(), operand))
+
+    def accept_operator(self, kind, sub, value):
+        if self.need_value:
+            if kind == "OPERATOR-PREFIX" and value in {"-", "+"}:
+                self.ops.append("neg" if value == "-" else "pos")
+            elif (kind, sub, value) in {
+                ("PAREN", "OPEN", "("),
+                ("FUNC", "OPEN", "SQRT("),
+                ("FUNC", "OPEN", "ABS("),
+            }:
+                self.ops.append(value)
+            else:
+                return False
+        elif kind == "OPERATOR-INFIX" and value in {"+", "-", "*", "/", "^"}:
+            self.reduce(_PRECEDENCE[value])
+            self.ops.append(value)
+            self.need_value = True
+        elif kind == "OPERATOR-POSTFIX" and value == "%":
+            self.reduce(4)
+            self.operands[-1] = _unary("%", self.operands[-1])
+        elif (kind, sub, value) in {("PAREN", "CLOSE", ")"), ("FUNC", "CLOSE", ")")}:
+            self.reduce(1)
+            if not self.ops:
+                raise ValueError("unmatched closing bracket")
+            opening = self.ops.pop()
+            if (opening == "(") != (kind == "PAREN"):
+                raise ValueError("mismatched function")
+            if opening != "(":
+                self.operands[-1] = _unary(opening, self.operands[-1])
+        else:
+            raise ValueError("missing worksheet operator")
+        return True
+
+    def push(self, amount):
+        if not self.need_value:
+            raise ValueError("unexpected worksheet operand")
+        self.operands.append(amount)
+        self.need_value = False
+
+    def result(self):
+        if self.need_value:
+            raise ValueError("missing worksheet operand")
+        self.reduce(1)
+        if self.ops or len(self.operands) != 1:
+            raise ValueError("unclosed formula")
+        return self.operands[0]
 
 
 class Sheet:
@@ -300,18 +399,14 @@ class Sheet:
         return CellValue(bounded_ratio(exact), approx)
 
     def calculate(self, text: str, current: str) -> CellValue:
-        """Translate a closed list of Excel tokens into the safe arithmetic evaluator."""
+        """Only scalar arithmetic and complete, named range functions are supported."""
         parts = tokens(text)
-        atoms = {}
-        expr = []
+        expr = _Expression()
         i = 0
         while i < len(parts):
             kind, sub, value = parts[i]
             i += 1
-            if (kind in {"OPERATOR-INFIX", "OPERATOR-PREFIX"} and value in {"+", "-", "*", "/"}) or (
-                kind == "PAREN" and value in {"(", ")"}
-            ):
-                expr.append(value)
+            if expr.accept_operator(kind, sub, value):
                 continue
             if kind == "OPERAND" and sub == "RANGE" and value[2] is None:
                 amount = self.value((value[0] or current, *value[1]))
@@ -340,10 +435,8 @@ class Sheet:
                 i += 4
             else:
                 raise ValueError("unsupported function or operand")
-            symbol = f"v{len(atoms)}"
-            atoms[symbol] = amount
-            expr.append(symbol)
-        return arithmetic(expression(" ".join(expr))[0], atoms)
+            expr.push(amount)
+        return expr.result()
 
 
 def check_formulas(

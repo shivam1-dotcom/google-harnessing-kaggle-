@@ -69,11 +69,30 @@ def test_altered_cell_reference_constant_and_range_fail(cell, value):
 
 
 @pytest.mark.parametrize(
-    "unsupported", ["=SUM(E2:E3)", "=Other!B2", "=IF(B2>0,B2,0)", "=B2^2", "=ROUND(B2,0)", "=NOW()"]
+    "unsupported",
+    [
+        "=SUM(E2:E3)",
+        "=Other!B2",
+        "=IF(B2>0,B2,0)",
+        "=B2^2",
+        "=B2^13",
+        "=B2^0.5",
+        "=ROUND(B2,0)",
+        "=NOW()",
+    ],
 )
 def test_unsupported_or_unseen_operand_is_unknown(unsupported):
-    result = read({"D2": {"expression": unsupported, "value": 5}}, {"D2": unsupported})
-    assert result[-1].state == State.UNKNOWN, result
+    claim = {"D2": {"expression": unsupported, "value": 5}}
+    result = read(claim, {"D2": unsupported})
+    if unsupported == "=B2^2":
+        # Powers now have an independent evaluator. Keep the original
+        # disputed case and require a definitive verdict for known inputs.
+        assert result[-1].state is State.FAIL, result
+        correct = {"D2": {"expression": unsupported, "value": 400}}
+        assert read(correct, {"D2": unsupported})[-1].state is State.PASS
+        # The expression still cannot certify a value from an unseen source.
+        result = read(claim, {"D2": unsupported, "B2": "=Other!B2"})
+    assert result[-1].state is State.UNKNOWN, result
 
 
 @pytest.mark.parametrize("invalid", ["=D3", "=D4", "=B2/0", "=1+#REF!"])
