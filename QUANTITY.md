@@ -44,11 +44,29 @@ An exact square root such as `sqrt(area)` for an area of 9 m² can feed another 
 
 The [allocation checks](tests/test_allocations.py) reconstruct a total from equal shares and named deductions. The [profile checks](tests/test_profiles.py) recover an implied mean from an integrated quantity and the stated interval. A linear ramp needs explicit endpoints. Unspecified laws, unresolved roles or ambiguous units can still require manual analysis. The absence of a proposal never establishes that a project is safe or complete.
 
+## Who chooses the equation?
+
+If the project supplies a reversible equality, the [equation reader](axiom/equations.py) can isolate one unknown. Consider `work = force * x` with 100 J and 3 kN. The exact distance is one thirtieth of a metre. A [second calculation](tests/test_equations.py) substitutes that exact distance back into the supplied equality before rounding the line to `33.33 mm`. A zero coefficient can destroy uniqueness. Multiple occurrences of the unknown can also defeat this restricted solver.
+
+The [optional proposal](axiom/calculation_draft.py) handles a different situation. A required output is still missing after two text replies with no tool action. The worker checks for a small set of named measurements, a single destination, clear permission and enough time for review. Conflicting revisions, conditional instructions and applications require the full workflow.
+
+The first request asks the model to propose a symbolic expression. A fresh request gives the same model the original instruction, names and units, withholding the first formula, the extracted readings and the earlier conversation. The [comparison](axiom/checks/variation.py) checks exact agreement on the actual readings and on two sets of changed inputs. It varies each input separately in each set and requires a response. Artificial readings stay out of the deliverable.
+
+The [spring example](tests/test_calculation_draft.py) uses a rate of 20 N/m and a displacement of 500 mm from the unloaded position. The formulas `springRate * travel**2 / 2` and `0.5 * springRate * travel * travel` give 2.5 J. Both generations can still omit the same factor. The reviewer sees both expressions and has to approve the save separately. A file can pass these checks while the physical interpretation remains wrong.
+
 ## Why check a linked calculation again?
 
 A calculation can feed both a table and a memo. Comparing those files with each other cannot detect a shared wrong intermediate value. The [derivation check](axiom/checks/derivations.py) compares the original graph, the current plan and an independent recalculation on each numerical dependency. A mismatch blocks publication. Unresolved arithmetic stays unknown. Only a successful calculation on the same operands, units and exact result can be reused. The proof belongs to one project. It cannot exempt new file bytes or new source revisions from inspection.
 
 The [pump example](tests/test_repair_transfer_selective.py) changes both gauge readings by the same amount. The midpoint moves while their difference stays constant. The changed gauges require fresh checks. The downstream power and energy still have the same numerical inputs. The [proof tests](tests/test_derivations.py) also vary just one gauge so that those downstream values must change. The project report counts independent arithmetic evaluations separately from generation and file repairs. Policy B remains the general control.
+
+## When can force balance miss an error?
+
+The [point-load test](tests/test_point_load.py) starts with a 14 kN downward load on a simply supported 8 m beam. The problem explicitly excludes beam weight. The first register puts the load 2 m from the left support. A superseding issue moves it to 3 m. The two reactions still sum to 14 kN in both cases.
+
+The [evidence resolver](axiom/checks/sources.py) reads the governing CSV issue. The [physical check](axiom/checks/point_load.py) uses the printed distance origin and a separate [force and moment calculation](axiom/checks/statics.py). A method that always splits the load in the original proportion will fail on changed positions even if the original answers are exact. The position probes stay inside the span, including when the original load sits directly over a support.
+
+On revision, the right reaction increases from 3.5 to 5.25 kN and the left falls from 10,500 to 8,750 N. The [repair](axiom/repair.py) updates the table and note together. The registered span stays at 8 m. Policy E keeps its separate file unchanged. A new distance beyond the span blocks the correction. The last saved bytes remain available and the unresolved revision still needs attention. This check requires a single downward point load and unambiguous geometry. Other loading conditions require their own justification.
 
 ## Reproduce locally
 
@@ -60,6 +78,8 @@ python -m pytest -q tests/test_arithmetic_review.py tests/test_derivations.py te
 python -m pytest -q tests/test_approval_pair.py tests/test_record_pair.py tests/test_released_result.py tests/test_repair_transfer_selective.py
 python -m pytest -q tests/test_quantity_language.py tests/test_allocations.py tests/test_profiles.py
 python -m pytest -q tests/test_exact_root.py tests/test_root_reporting.py tests/test_vectors.py
+python -m pytest -q tests/test_equations.py tests/test_factored_units.py tests/test_compound_dimensions.py
+python -m pytest -q tests/test_quantity_formats.py tests/test_calculation_draft.py tests/test_point_load.py
 ```
 
 These checks need no model key, weights, judge or dataset access. The worker never receives the private test oracle. Consult the [verification record](VERIFICATION.md) for the exact scope of previous runs. A new source revision needs its own acceptance and service results.
