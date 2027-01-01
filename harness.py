@@ -1006,7 +1006,7 @@ class Worker:
                 raise ValueError("no input accepted for this application read")
             return await self.query(self.queries[name], {})
         if name == "inventory":
-            return await self.io.inventory()
+            return await self.io.inventory(**args)
         if name == "bash":
             # A general task command can write a held output without going
             # through save(). A textual check cannot bound the effects of a
@@ -1878,6 +1878,10 @@ class Worker:
             # The view includes the file digest, selected page and position.
             # Normalize path aliases and omit default options already in it.
             args = {"path": self.io.path(args["path"])}
+        if name == "inventory":
+            # Filters and permissions are bound by the metadata stamp. A
+            # case variant of the same filter is not a new observation.
+            args = {}
         if name in {"view_page", "view_image"} and self.images:
             value = self.images[-1]
         if name in {"verify_file", "verify_claim", "check_table", "inspect_cad"}:
