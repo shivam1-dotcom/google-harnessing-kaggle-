@@ -390,6 +390,36 @@ def source_opening(text: str, workdir: str) -> Opening | None:
     return Opening(path, sheet, tail.span("sheet"), bool(_CLOSED_SOURCE.match(text, tail.end())))
 
 
+_POST_PREFIX = re.compile(
+    r"\b(?:a|the|each|this|that|every|one|either|another)"
+    r"(?:\s+(?:steel|timber|wooden|wood|concrete|vertical|corner|end|intermediate|"
+    r"support|fence|gate|railing|guard|sign|square|circular|round|hollow|central)){0,3}\s+$",
+    re.I,
+)
+_POST_ROLE = re.compile(
+    r"(?:['’]s)?\s+(?:height|length|diameter|width|thickness|spacing|section|cross[ -]section|"
+    r"base|top|elevation|embedment|deflection|capacity|reaction|load|axis|centreline|centerline|"
+    r"stands|starts|ends|carries|supports|extends|projects|rests|rises|terminates|"
+    r"(?:is|was)\s+(?:vertical|plumb|fixed|supported|anchored|embedded|mounted))\b",
+    re.I,
+)
+
+
+def application_request(words: str, match: re.Match) -> bool:
+    """Recognize the action at this position, preserving any later verbs."""
+    before = words[: match.start()]
+    if prohibited(before) or SOFT.search(before):
+        return False
+    verb = match[0].casefold()
+    if verb == "record in":
+        return bool(_LEAD.search(before))
+    if verb == "post" and _POST_PREFIX.search(before) and _POST_ROLE.match(words, match.end()):
+        # Require a determiner as well as engineering context. An imperative
+        # like "Post height to the ticket" must still receive app review.
+        return False
+    return True
+
+
 _APPLICATION_NAME = r"(?:the )?(?:[\w-]+ ){0,3}(?:app|application)"
 _APP_POSITION = rf"(?:in|using|via|through|on) {_APPLICATION_NAME}"
 _RECORD_ACTION = re.compile(
@@ -927,10 +957,7 @@ class Contracts:
             ):
                 context = ""
             if application_edit(words) or any(
-                not prohibited(words[: m.start()])
-                and not SOFT.search(words[: m.start()])
-                and (m[0].lower() != "record in" or _LEAD.search(words[: m.start()]))
-                for m in APPLICATION.finditer(words)
+                application_request(words, m) for m in APPLICATION.finditer(words)
             ):
                 result.apps.append(line[:400])
             if HARD.search(words) or SOFT.search(words):
