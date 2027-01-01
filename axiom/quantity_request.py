@@ -37,6 +37,7 @@ from .render import display
 from .repair import Regression, merge_versions
 from .requirements import Contracts, destination
 from .scalar_syntax import LITERAL, NAME, SCALAR, UNIT, verbal_formula
+from .support_result import SupportBrief, SupportResult
 from .symbols import bind
 from .upstream import tool
 from .vectors import vector
@@ -79,7 +80,7 @@ class Request:
     places: int | None
     selector: tuple[str, str] | None
     network: Network | None = None
-    reduction: Reduction | Allocation | Profile | Vector | Equation | None = None
+    reduction: Reduction | Allocation | Profile | Vector | Equation | SupportResult | None = None
     proposed: bool = False
 
 
@@ -273,16 +274,22 @@ def calculate(c, blocks, spec):
     ):
         raise ValueError("review additional quantities outside the requested balance")
     aliases = {}
-    for name in names:
-        (key,) = (
-            k
-            for k, item in catalog.items()
-            if item["field"] == name.casefold()
-            and selected(item, spec.selector)
-            and all(printed_name(loc) == name for loc in readings[k]["sources"])
-        )
-        catalog[key]["field"] = name
-        aliases[name] = key
+    relations = ()
+    if isinstance(spec.reduction, SupportResult):
+        aliases, relations = spec.reduction.resolve(c.instruction, catalog, readings, spec.unit)
+        if set(names) != aliases.keys() or spec.formula != spec.reduction.formula:
+            raise ValueError("the support calculation must use all three measurements")
+    else:
+        for name in names:
+            (key,) = (
+                k
+                for k, item in catalog.items()
+                if item["field"] == name.casefold()
+                and selected(item, spec.selector)
+                and all(printed_name(loc) == name for loc in readings[k]["sources"])
+            )
+            catalog[key]["field"] = name
+            aliases[name] = key
     inputs = [readings[k] for k in aliases.values()]
     if isinstance(spec.reduction, Vector):
         frames = {row["frame"] for row in inputs}
@@ -300,6 +307,8 @@ def calculate(c, blocks, spec):
         calculations=[dict(key="result", unit=spec.unit, expression=binding)],
         outputs=[dict(path=spec.path, text=text)],
     )
+    if relations:
+        plan["relations"] = relations
     if isinstance(tree, ast.Call) and spec.places is not None:
         plan["root_places"] = spec.places
     return plan, {name: catalog[key] for name, key in aliases.items()}
@@ -472,6 +481,8 @@ class Offer:
         fields = {}
         for name, item in self.fields.items():
             entry = {k: v for k, v in item.items() if v and k != "field"}
+            if isinstance(self.spec.reduction, SupportResult):
+                entry["label"] = self.spec.reduction.measurements()[name].label
             if item["unit"] != exact_unit(item["unit"])[2]:
                 entry["canonical"] = canonical_measurement(item["value"], item["unit"])
             fields[name] = entry
@@ -489,7 +500,7 @@ class Offer:
                 ),
                 **(
                     {"basis": self.spec.reduction.basis()}
-                    if isinstance(self.spec.reduction, (Profile, Vector, Equation))
+                    if isinstance(self.spec.reduction, (Profile, Vector, Equation, SupportResult))
                     else {}
                 ),
                 **({"assumption": self.spec.network.description()} if self.spec.network else {}),
@@ -575,7 +586,7 @@ async def prepare_quantity(io, budget, policy, *, condition=None):
     c = io.contracts
     try:
         spec = released(c, condition) if condition else request(c)
-        group = None if spec or condition else Group.match(c)
+        group = None if spec or condition else Group.match(c) or SupportBrief.match(c)
         if not spec and not group:
             return None
         output = spec.path if spec else group.output
@@ -589,7 +600,19 @@ async def prepare_quantity(io, budget, policy, *, condition=None):
             blocks[path] = raw
         if await io.read(output, missing=True) is not None:
             return None
-        if group:
+        if isinstance(group, SupportBrief):
+            support = group.bind(blocks[group.source])
+            spec = Request(
+                output,
+                support.kind,
+                support.formula,
+                group.unit,
+                group.show_unit,
+                group.places,
+                None,
+                reduction=support,
+            )
+        elif group:
             network = group.bind(blocks[group.source])
             spec = Request(
                 output,
