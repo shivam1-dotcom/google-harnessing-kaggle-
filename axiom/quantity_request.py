@@ -17,7 +17,9 @@ from fractions import Fraction
 
 import taskbridge
 
+from .allocations import distribution
 from .checks import State, result
+from .checks.allocation import Allocation
 from .checks.arithmetic import display_value, recalculate
 from .checks.lumped import Group, Network
 from .checks.sources import DRAFT, STALE, subject
@@ -75,7 +77,7 @@ class Request:
     places: int | None
     selector: tuple[str, str] | None
     network: Network | None = None
-    reduction: Reduction | None = None
+    reduction: Reduction | Allocation | None = None
 
 
 def request(c: Contracts) -> Request | None:
@@ -91,6 +93,10 @@ def request(c: Contracts) -> Request | None:
         return None
     text = " ".join(c.instruction.split()).removesuffix(".")
     parts = expand(re.split(r"(?:\.\s+|;\s*)", text))
+    allocation = None
+    if parsed := distribution(parts):
+        allocation, line = parsed
+        parts = [parts[0], "Compute share = " + allocation.formula, line]
     if len(parts) != 3:
         return None
     start = _SOURCE.fullmatch(parts[0])
@@ -115,7 +121,7 @@ def request(c: Contracts) -> Request | None:
         return None
     target = method["target"] or method["field"] or "result"
     formula = method["formula"] or method["field"]
-    reduction = Reduction.parse(method["direct"])
+    reduction = allocation or Reduction.parse(method["direct"])
     if reduction:
         formula = reduction.formula
         target = reduction.kind
@@ -257,6 +263,8 @@ def calculate(c, blocks, spec):
     if not candidate:
         raise ValueError("incomplete register")
     catalog, readings = candidate
+    if isinstance(spec.reduction, Allocation) and len(catalog) != len(names):
+        raise ValueError("review additional stock, reserves or withdrawals")
     aliases = {}
     for name in names:
         (key,) = (
@@ -368,7 +376,11 @@ class Offer:
             if spec.network:
                 agrees = agrees and spec.network.matches(target)
             if spec.reduction:
-                agrees = agrees and spec.reduction.confirms(self.fields, spec.unit, exact)
+                agrees = (
+                    agrees
+                    and spec.formula == spec.reduction.formula
+                    and spec.reduction.confirms(self.fields, spec.unit, exact)
+                )
         except (ArithmeticError, KeyError, ValueError, TypeError):
             return result(
                 "requested_quantity/" + spec.path,
