@@ -23,6 +23,7 @@ from .checks.allocation import Allocation
 from .checks.arithmetic import display_value, recalculate
 from .checks.lumped import Group, Network
 from .checks.profile import Profile
+from .checks.shared_terms import shared_keys
 from .checks.sources import DRAFT, STALE, subject
 from .checks.vector import Vector
 from .equations import Equation, equation
@@ -280,12 +281,20 @@ def calculate(c, blocks, spec):
         if set(names) != aliases.keys() or spec.formula != spec.reduction.formula:
             raise ValueError("the support calculation must use all three measurements")
     else:
+        shared = set()
+        if (
+            spec.selector
+            and spec.reduction is None
+            and not spec.proposed
+            and re.search(r"\b" + re.escape(spec.target) + r"\s*=", c.instruction)
+        ):
+            shared = shared_keys(names, catalog, readings, blocks, spec.selector)
         for name in names:
             (key,) = (
                 k
                 for k, item in catalog.items()
                 if item["field"] == name.casefold()
-                and selected(item, spec.selector)
+                and (selected(item, spec.selector) or k in shared)
                 and all(printed_name(loc) == name for loc in readings[k]["sources"])
             )
             catalog[key]["field"] = name
@@ -389,6 +398,37 @@ class Offer:
         digits = len(literal.partition(".")[2])
         return (spec.places is None or digits == spec.places) and Fraction(literal) == target
 
+    def entity_matches(self):
+        """Reconcile scoped operands with the original source locators."""
+        selector = self.spec.selector
+        if not selector:
+            return not any(item.get("match") for item in self.fields.values())
+        keyed = False
+        seen = set()
+        for key, sources in self.project.readings.items():
+            if not sources:
+                return False
+            name = printed_name(sources[0])
+            if name not in self.fields or name in seen:
+                return False
+            seen.add(name)
+            item = self.fields[name]
+            local = selector if item["match"] else None
+            if item["field"] != name or not selected(item, local):
+                return False
+            if not all(
+                printed_name(loc) == name and selected({"match": loc.get("match", {})}, local)
+                for loc in sources
+            ):
+                return False
+            if not item["files"] or not set(item["files"]) <= {loc["path"] for loc in sources}:
+                return False
+            fact = self.project.facts[key]
+            if fact.unit != item["unit"] or fact.magnitude != Fraction(item["value"]):
+                return False
+            keyed |= bool(local)
+        return keyed and seen == self.fields.keys()
+
     def verify(self, raw):
         """Compare one reopened line without using the worker's renderer or parser."""
         spec = self.spec
@@ -412,7 +452,7 @@ class Offer:
                     raise ValueError("the requested root precision changed")
                 exact = recalculate(spec.formula, self.fields, spec.unit, root_places=places)
             answer = self.project.facts["result"]
-            agrees = answer.unit == spec.unit and answer.magnitude == exact
+            agrees = answer.unit == spec.unit and answer.magnitude == exact and self.entity_matches()
             target = display_value(exact, spec.places)
             if spec.network:
                 agrees = agrees and spec.network.matches(target)
@@ -481,6 +521,8 @@ class Offer:
         fields = {}
         for name, item in self.fields.items():
             entry = {k: v for k, v in item.items() if v and k != "field"}
+            if self.spec.selector and not item["match"]:
+                entry["scope"] = "separate named measurement without an entity key"
             if isinstance(self.spec.reduction, SupportResult):
                 entry["label"] = self.spec.reduction.measurements()[name].label
             if item["unit"] != exact_unit(item["unit"])[2]:
