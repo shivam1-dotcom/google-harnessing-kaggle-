@@ -89,9 +89,14 @@ _SPELLED = re.compile(
 )
 
 
+def spelled_unit(label: str) -> bool:
+    """A unit name in prose does not prescribe an abbreviation to print."""
+    return label.casefold() in _NAMES
+
+
 def destination_line(line):
     out = SCALAR.fullmatch(line)
-    if out and (not out["unit"] or out["unit"].casefold() not in _NAMES):
+    if out and (not out["unit"] or not spelled_unit(out["unit"])):
         return out
     phrase = _SPELLED.fullmatch(line)
     if not phrase or not (unit := _NAMES.get(phrase[2].casefold())):

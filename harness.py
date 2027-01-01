@@ -20,6 +20,7 @@ from axiom.checks import State, result
 from axiom.checks.claims import audit_claim
 from axiom.checks.engineering import invariant
 from axiom.checks.files import inspect_file, select_rows, summary
+from axiom.checks.numeric_format import NumericLine
 from axiom.checks.printed import PrintedPhrases
 from axiom.checks.relations import ASSUMPTION, Product
 from axiom.checks.variation import supports
@@ -274,6 +275,7 @@ class Worker:
             cap,
         )
         self.contracts = Contracts.parse(session.instruction, session.workdir)
+        self.numeric_line = NumericLine.from_task(self.contracts) if self.policy != "B" else None
         self.record_rule = None
         if not session.mcp_servers:
             self.record_rule = RecordRule.attach(self.contracts) or Threshold.attach(self.contracts)
@@ -443,6 +445,8 @@ class Worker:
                 "_printed": self.printed_phrases,
             },
         )
+        if self.numeric_line and self.numeric_line.path == path and raw is not None:
+            checks = [*checks, self.numeric_line.check(raw)]
         if self.quantity_contract and path == self.quantity_contract.spec.path:
             return [*checks, self.quantity_contract.verify(raw)]
         return checks
@@ -499,6 +503,8 @@ class Worker:
             # Reject an incorrect first proposal before staging. A correction
             # can then proceed without having to restore a damaged file.
             self.quantity_contract.require(proposed)
+        if self.numeric_line:
+            self.numeric_line.require(proposed)
         if self.contracts.require_issue and any(
             not path.startswith(self.io.scratch + "/") for path in proposed
         ):
@@ -606,6 +612,8 @@ class Worker:
 
     async def retain(self, proposed, *, check_files=True, observations=None) -> dict[str, str]:
         """Recheck prior obligations and return their exact promotion preconditions."""
+        if check_files and self.numeric_line:
+            self.numeric_line.require(proposed)
         if self.conversion_hold and self.conversion_hold.path in proposed:
             raise Regression(self.conversion_hold.explanation)
         dependencies = merge_versions(
