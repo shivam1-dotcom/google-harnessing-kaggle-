@@ -656,6 +656,13 @@ def catalogued(c, groups, *, printed_units=False):
         )
         if any(r.count_from_label and r.source.id in choice.proven for r in rows):
             catalog[key]["unit_basis"] = "integer count established by the printed label"
+        components = [
+            {"file": r.source.path, "printed": r.components}
+            for r in rows
+            if r.components and r.source.id in choice.proven
+        ]
+        if components:
+            catalog[key]["components"] = components
     return catalog, inputs
 
 

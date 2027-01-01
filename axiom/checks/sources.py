@@ -29,6 +29,7 @@ from ..evidence import (
 )
 from ..jsondata import decode
 from . import Check, State, compare
+from .mixed_units import combine
 from .sheet_view import ConcealedSheet, SheetVisibility, StoredNumber, TablePosition
 
 ACTIVE = {"approved", "governing", "issued for construction", "current", "final", "ifc"}
@@ -72,6 +73,7 @@ class Reading:
     entity: tuple[tuple[str, str], ...]
     computed: Computed | None = None
     count_from_label: bool = False
+    components: str = ""
 
 
 @dataclass(frozen=True)
@@ -384,7 +386,18 @@ def metric(name: str) -> str:
 
 
 def _measurement(
-    digest, path, row, selector, method, raw_value, label, field, match, *, count_from_label=False
+    digest,
+    path,
+    row,
+    selector,
+    method,
+    raw_value,
+    label,
+    field,
+    match,
+    *,
+    count_from_label=False,
+    components="",
 ) -> Reading:
     exact_unit(label)
     status = _metadata(row, "status").casefold()
@@ -415,7 +428,15 @@ def _measurement(
         raise ValueError("missing measurement name")
     if isinstance(raw_value, Computed):
         return Reading(source, raw_value.exact, label, name, entity, raw_value)
-    return Reading(source, number(raw_value), label, name, entity, count_from_label=count_from_label)
+    return Reading(
+        source,
+        number(raw_value),
+        label,
+        name,
+        entity,
+        count_from_label=count_from_label,
+        components=components,
+    )
 
 
 class RecordIndex:
@@ -900,8 +921,12 @@ def read_series(
         _match_document(row, match)
         position = lines[i - 1][0] if ext == ".docx" else f"page {page} line {i}"
         selector, method = f"{position} {field}", "labelled text"
+        components = ""
         if count:
             selector += " [integer count from label]"
+        elif ext in {".txt", ".md"} and (parts := combine(raw_value, label)):
+            raw_value, label, components = parts
+            selector += " [mixed measurement]"
     return [
         _measurement(
             hashlib.sha256(raw).hexdigest(),
@@ -914,6 +939,7 @@ def read_series(
             field,
             match,
             count_from_label=count,
+            components=components,
         )
     ]
 
