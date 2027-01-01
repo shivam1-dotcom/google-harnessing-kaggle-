@@ -351,6 +351,7 @@ class Worker:
         self.initial_reads = calculation_draft.InitialReads()
         self.read_loop = False
         self.draft_after_reads = False
+        self.draft_initial = False
         self.draft_review = False
         self.draft_agreement = False
         self.draft_accepted = False
@@ -2347,9 +2348,20 @@ class Worker:
         )
         return True
 
-    async def recover_calculation(self, *, repeated_reads=False):
-        """Can one more focused review rescue a missing deliverable?"""
-        if repeated_reads:
+    async def recover_calculation(self, *, repeated_reads=False, initial=False):
+        """Allow at most one draft, at entry or after an unproductive start."""
+        if initial:
+            if (
+                repeated_reads
+                or self.rounds
+                or self.reviewed
+                or self.budget.tools
+                or self.budget.calls
+                or (self.source_note and not self.source_note.version)
+                or os.getenv("AXIOM_EARLY_DRAFT", "0") != "1"
+            ):
+                return False
+        elif repeated_reads:
             if self.reviewed or not self.initial_reads.repeated(
                 self.rounds, self.budget.tools, self.contracts.sources
             ):
@@ -2387,12 +2399,19 @@ class Worker:
             return False
         if repeated_reads and draft.versions != self.initial_reads.versions:
             return False
+        if initial and self.source_note:
+            if draft.versions.get(self.source_note.source) != self.source_note.version:
+                return False
+            if self.source_note.output != draft.spec.path:
+                return False
         if self.gateway.clean(draft.preview()) != draft.preview():
             return False
         self.draft = draft
         self.draft_started = True
         self.draft_after_reads = repeated_reads
-        self.reviewed = True
+        self.draft_initial = initial
+        # A first-turn proposal consumes no earlier general review.
+        self.reviewed = not initial
         self.standard_messages = self.messages[:2]
         self.messages = draft.messages()
         self.tools = [calculation_draft.DRAFT, SHOW]
@@ -2754,6 +2773,9 @@ class Worker:
             if note and self.gateway.clean(note.content) == note.content:
                 self.source_note = note
                 self.messages[1]["content"] += "\n\n" + note.content
+            # Opt-in only. Keep the ordinary source note and task for a
+            # model that requests the full menu instead of a calculation.
+            await self.recover_calculation(initial=True)
         while self.budget.left > self.budget.reserve:
             self.rounds += 1
             try:
@@ -3022,6 +3044,7 @@ class Worker:
             "draft_started": self.draft_started,
             "read_loop": self.read_loop,
             "draft_after_reads": self.draft_after_reads,
+            "draft_initial": self.draft_initial,
             "draft_agreement": self.draft_agreement,
             "draft_accepted": self.draft_accepted,
             "quantity_revisited": self.quantity_revisited,

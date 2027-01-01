@@ -93,7 +93,11 @@ For a clear request for one numeric line in a single text or Markdown file, poli
 
 If the project supplies a reversible equality, the [equation reader](axiom/equations.py) can isolate one unknown. Consider `work = force * x` with 100 J and 3 kN. The exact distance is one thirtieth of a metre. A [second calculation](tests/test_equations.py) substitutes that exact distance back into the supplied equality before rounding the line to `33.33 mm`. A zero coefficient can destroy uniqueness. Multiple occurrences of the unknown can also defeat this restricted solver.
 
-The [optional proposal](axiom/calculation_draft.py) handles a different situation. A required output is still missing after two text replies with no tool action. The worker checks for a small set of named measurements, a single destination, clear permission and enough time for review. Conflicting revisions, conditional instructions and applications require the full workflow.
+The [optional proposal](axiom/calculation_draft.py) covers a small set of named measurements, a single destination, clear permission and enough time for review. Conflicting revisions, conditional instructions and applications require the full workflow. At most one draft sequence can start per session.
+
+By default a missing result can receive this review after two replies with no tool action, or when the worker would otherwise stop after [repeated reads](tests/test_read_recovery.py). The latter requires an uninterrupted sequence of single, successful, complete reads, every declared input and at least one repeated observation. A filtered view, a batch of calls or a version change closes that path.
+
+Set `AXIOM_EARLY_DRAFT=1` to try the same calculation review before the first reply on a qualifying project. This experiment is disabled by default. It applies to the guided interface under C, D or E. A direct calculation still has priority. Any earlier source observation must refer to the same destination and match the version read for the draft. The worker can select `show_tools` to return to the ordinary task. See the [first-turn checks](tests/test_first_draft.py) for the review sequence, unchanged files on refusal and return to the full menu.
 
 The first request asks the model to propose a symbolic expression. A fresh request gives the same model the original instruction, names and units, withholding the first formula, the extracted readings and the earlier conversation. The [comparison](axiom/checks/variation.py) checks exact agreement on the actual readings and on two sets of changed inputs. It varies each input separately in each set and requires a response. Artificial readings stay out of the deliverable.
 
@@ -118,6 +122,7 @@ On revision, the right reaction increases from 3.5 to 5.25 kN and the left falls
 Use the [offline setup](README.md#start-offline) with CPython 3.12. Run from the repository root.
 
 ```bash
+python -m pytest -q tests/test_initial_reads.py tests/test_read_history.py tests/test_read_recovery.py tests/test_first_draft.py
 python -m pytest -q tests/test_rate_tables.py tests/test_history_checks.py tests/test_history_delivery.py
 python -m pytest -q tests/test_numeric_format.py tests/test_numeric_delivery.py
 python -m pytest -q tests/test_quantity_dispatch.py tests/test_quantity_inspection.py tests/test_quantity_obligation.py
