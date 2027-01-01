@@ -56,13 +56,30 @@ _WORDS = {
     "second": "s",
     "watt-hour": "Wh",
     "kilowatt-hour": "kWh",
+    "ampere-hour": "Ah",
+    "milliampere-hour": "mAh",
+    "kiloampere-hour": "kAh",
+    "megawatt-hour": "MWh",
+    "hectare": "ha",
+    "tonne": "t",
 }
 _NAMES = {label + ending: unit for label, unit in _WORDS.items() for ending in ("", "s")}
 _NAMES.update(
     {
+        "foot": "ft",
+        "feet": "ft",
+        "inch": "in",
+        "inches": "in",
+        "hertz": "Hz",
+        "kilohertz": "kHz",
+        "kips": "kip",
+    }
+)
+_NAMES.update(
+    {
         prefix + " " + label: unit + power
         for label, unit in _NAMES.copy().items()
-        if unit in {"mm", "cm", "m"}
+        if unit in {"mm", "cm", "m", "km", "ft", "in"}
         for prefix, power in (("square", "2"), ("cubic", "3"))
     }
 )

@@ -24,7 +24,7 @@ LEADING = re.compile(r"^\s*" + _START, _FLAGS)
 _ACTION = r"write|save|store|record|put"
 _SEPARATOR = re.compile(rf"(?: and | and then |, then )(?=(?:{_ACTION}) )", _FLAGS)
 _OUTPUT = re.compile(
-    rf"(?P<verb>{_ACTION}) (?P<label>[A-Za-z0-9_ -]{{1,90}}?) "
+    rf"(?P<verb>{_ACTION}) (?P<label>[A-Za-z0-9_, -]{{1,240}}?) "
     rf"(?:in (?P<unit>{UNIT}(?: [A-Za-z-]+)?) (?:to|in|into) (?P<file>{PATH})"
     rf"|(?:to|in|into) (?P<path>{PATH}) in (?P<post>{UNIT}(?: [A-Za-z-]+)?))"
     r"(?P<format> (?:as |with |rounded |to ).{1,115})?",
@@ -35,6 +35,17 @@ _FORMAT = re.compile(
     r"(?P<what>only (?:the |a )?number(?: and (?:its |the )?unit)?|"
     r"(?:the |a )?(?:bare number|number only|number and unit|number with its unit))"
     r"(?P<digits> (?:rounded )?to .+)?",
+    _FLAGS,
+)
+_SPACED = re.compile(
+    rf"(?:as |use |write |include )?(?:a |the )?number(?:,? followed by |, )"
+    rf"(?:one|a single|a) space,? (?:(?:and|then) )?(?P<symbol>{UNIT})"
+    r"(?P<places> (?:rounded )?to .+)?",
+    _FLAGS,
+)
+_BARE = re.compile(
+    r"(?:as |use |write |include )?(?:a |the )?number (?:without (?:a |the )?units?|only|with no units?)"
+    r"(?P<places> (?:rounded )?to .+)?",
     _FLAGS,
 )
 _DIGITS = "zero one two three four five six seven eight nine".split()
@@ -66,19 +77,31 @@ def output(line, following=None):
     if not match:
         return None
     label = match["label"]
+    if label.lower() == "the answer":
+        label = "the result"
     unit = match["unit"] or match["post"]
     file = match["file"] or match["path"]
     fmt = (match["format"] or "").strip()
     if following:
         if fmt:
             return None
-        if m := _FORMAT.fullmatch(following):
+        if _SPACED.fullmatch(following) or _BARE.fullmatch(following):
+            fmt = following
+        elif m := _FORMAT.fullmatch(following):
             fmt = "as a number and unit" if "unit" in m["what"].lower() else "as a number only"
             fmt += m["digits"] or ""
         elif following.lower().startswith("use ") and _PRECISION.fullmatch(following):
             fmt = following
         else:
             return None
+    if m := _SPACED.fullmatch(fmt):
+        # Units are case-sensitive. Preserve a contradiction, including
+        # a spelled-out unit with an unstated symbol, for manual review.
+        if m["symbol"] != unit:
+            return None
+        fmt = "as a number and unit" + (m["places"] or "")
+    elif m := _BARE.fullmatch(fmt):
+        fmt = "as a number only" + (m["places"] or "")
     if fmt:
         fmt = " " + precision(fmt)
     return f"Write {label} in {unit} to {file}{fmt}"
