@@ -471,7 +471,7 @@ class Offer:
             keyed |= bool(local)
         return keyed and seen == self.fields.keys()
 
-    def verify(self, raw):
+    def verify(self, raw, *, review=False):
         """Compare one reopened line without using the worker's renderer or parser."""
         spec = self.spec
         try:
@@ -499,7 +499,7 @@ class Offer:
                 exact = recalculate(spec.formula, self.fields, spec.unit, root_places=places)
             # A malformed or dimensionally unsupported calculation stays
             # unknown. Once it is calculable, verify its evidence as well.
-            if not self.binding.matches(self):
+            if not self.binding.matches(self, review=review):
                 return result(
                     "requested_quantity/" + spec.path,
                     State.FAIL,

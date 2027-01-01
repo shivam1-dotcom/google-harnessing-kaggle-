@@ -136,9 +136,16 @@ class ReviewBinding:
         nodes = project.graph.nodes
         return nodes.get(destination.id) == destination and nodes.get(requirement.id) == requirement
 
-    def matches(self, offer: Offer):
+    def matches(self, offer: Offer, *, review: bool):
         project = offer.project
         graph = project.graph
+        # begin_review marks *every* node unconfirmed before any task I/O.
+        # A closing read can test its own bytes in that state. Only reconcile
+        # may restore confirmation after all source and output reads finish.
+        if graph.unconfirmed and not (
+            review and project.audit_complete and graph.unconfirmed == graph.nodes.keys()
+        ):
+            return False
         return (
             self.instruction == project.io.contracts.instruction
             and self.request == offer.spec
@@ -147,7 +154,7 @@ class ReviewBinding:
             and project.source_versions == offer.versions
             and project.relations == self.relations
             and not project.incomplete
-            and not graph.pending()
+            and not graph.stale
             and project.evidence.keys() == project.readings.keys()
             and project.facts.keys() == project.readings.keys() | {"result"}
             and self.selection == _selection(offer.fields, project)

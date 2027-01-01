@@ -423,7 +423,7 @@ class Worker:
             + self.recent_reads,
         }
 
-    async def inspect(self, path, raw, options):
+    async def inspect(self, path, raw, options, *, review=False):
         if raw and PurePosixPath(path).suffix.lower() in {".ifc", ".dxf"}:
             _, checks = await self.geometry.inspect(path, raw)
             if options:
@@ -452,7 +452,7 @@ class Worker:
         if self.numeric_line and self.numeric_line.path == path and raw is not None:
             checks = [*checks, self.numeric_line.check(raw)]
         if self.quantity_contract and path == self.quantity_contract.spec.path:
-            return [*checks, self.quantity_contract.verify(raw)]
+            return [*checks, self.quantity_contract.verify(raw, review=review)]
         return checks
 
     def review_path(self, name, args):
@@ -486,7 +486,7 @@ class Worker:
         options = list(self.probes.get(path, {}).values()) or [{}]
         verified = []
         for spec in options:
-            verified.extend(await self.inspect(path, raw, spec))
+            verified.extend(await self.inspect(path, raw, spec, review=review))
         if self.transfer and path == self.transfer.path:
             verified.append(self.transfer.verify(raw))
         if self.notice and path == self.notice.path:
