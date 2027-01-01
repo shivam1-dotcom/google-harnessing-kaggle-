@@ -98,6 +98,27 @@ def evaluate_terms(
 
     A calculated input may be an exact ratio whose decimal display is rounded.
     """
+    factor, expected, _ = exact_unit(target)
+    result, used = _parse(formula, values, limit, report=(factor, expected, root_places))
+    if used != values.keys() or result.dimensions != expected:
+        raise ValueError("incomplete or inconsistent expression")
+    return result.value / factor
+
+
+def balanced(left: str, right: str, values: dict[str, tuple[Fraction, str]], unknown: str) -> bool:
+    """Substitute the exact answer and prove uniqueness along its single path.
+
+    Keep each side in SI with its dimensions. Dividing one side by the other
+    to check a ratio of one would lose valid balances with zero on both sides.
+    """
+    if unknown not in values or not 2 <= len(values) <= 9:
+        return False
+    a, used_a = _parse(left, values, 128, unknown=unknown)
+    b, used_b = _parse(right, values, 128, unknown=unknown)
+    return a == b and unknown in used_a ^ used_b and used_a | used_b == values.keys()
+
+
+def _parse(formula, values, limit, *, report=None, unknown=None):
     if not 0 < len(formula) <= 512 or not 1 <= len(values) <= 100:
         raise ValueError("unsupported expression size")
     if not all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,47}", key) for key in values):
@@ -116,9 +137,9 @@ def evaluate_terms(
         nesting += (part[0] == "(") - (part[0] == ")")
         pos = part.end()
     tokens.append("")
-    factor, expected, _ = exact_unit(target)
     outer = -1
-    if root_places is not None:
+    if report is not None and report[2] is not None:
+        factor, expected, root_places = report
         outer = 0
         while tokens[outer] == "(":
             outer += 1
@@ -129,6 +150,7 @@ def evaluate_terms(
 
     def parse(minimum: int) -> Term:
         nonlocal index
+        initial = unknown in used
         report = index == outer
         token = tokens[index]
         index += 1
@@ -150,6 +172,8 @@ def evaluate_terms(
                 amount = reported_root(left.value / (factor * factor), root_places)
                 left = Term(amount * factor, expected)
             elif radical:
+                if not initial and unknown in used:
+                    raise ValueError("cannot certify an unknown under a root")
                 # Test the integer product, since sqrt(n/d) = sqrt(n*d)/d.
                 product = left.value.numerator * left.value.denominator
                 root = isqrt(product)
@@ -161,6 +185,8 @@ def evaluate_terms(
             operand = parse(3)
             left = operand if token == "+" else Term(-operand.value, operand.dimensions)
         elif token in values:
+            if token == unknown and token in used:
+                raise ValueError("repeated unknown")
             used.add(token)
             value, unit = values[token]
             scale, dimensions, _ = exact_unit(unit)
@@ -171,14 +197,23 @@ def evaluate_terms(
             op = tokens[index]
             index += 1
             # Powers associate to the right, other operations to the left.
+            preceding = unknown in used
             right = parse(power if op == "**" else power + 1)
+            if not initial and unknown in used:
+                # Each step containing the unknown must be one-to-one on its
+                # domain. Translation and sign changes always are. Both the
+                # multiplier and the numerator of a reciprocal must be nonzero.
+                if op == "**" or (op == "*" and not (right if preceding else left).value):
+                    raise ValueError("non-invertible factor or power")
+                if op == "/" and not preceding and not left.value:
+                    raise ValueError("zero numerator hides the denominator")
             left = left.combine(op, right)
         return left
 
     result = parse(1)
-    if tokens[index] or used != values.keys() or result.dimensions != expected:
+    if tokens[index]:
         raise ValueError("incomplete or inconsistent expression")
-    return result.value / factor
+    return result, used
 
 
 def display_value(value: Fraction, places: int | None) -> Fraction:

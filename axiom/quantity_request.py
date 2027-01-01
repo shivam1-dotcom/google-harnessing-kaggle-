@@ -25,6 +25,7 @@ from .checks.lumped import Group, Network
 from .checks.profile import Profile
 from .checks.sources import DRAFT, STALE, subject
 from .checks.vector import Vector
+from .equations import Equation, equation
 from .evidence import describe, exact_convert, exact_unit, expression
 from .forms import COLUMN, ENTITY, catalogued, extension, index, positive_inputs
 from .io import sha
@@ -78,7 +79,7 @@ class Request:
     places: int | None
     selector: tuple[str, str] | None
     network: Network | None = None
-    reduction: Reduction | Allocation | Profile | Vector | None = None
+    reduction: Reduction | Allocation | Profile | Vector | Equation | None = None
 
 
 def request(c: Contracts) -> Request | None:
@@ -97,7 +98,7 @@ def request(c: Contracts) -> Request | None:
     text = " ".join(c.instruction.split()).removesuffix(".")
     parts = expand(clauses(text))
     interpretation = None
-    if parsed := distribution(parts) or profile(parts) or vector(parts):
+    if parsed := distribution(parts) or profile(parts) or vector(parts) or equation(parts):
         interpretation, line = parsed
         parts = [parts[0], f"Compute {interpretation.kind} = {interpretation.formula}", line]
     if len(parts) != 3:
@@ -266,7 +267,9 @@ def calculate(c, blocks, spec):
     if not candidate:
         raise ValueError("incomplete register")
     catalog, readings = candidate
-    if isinstance(spec.reduction, (Allocation, Profile, Vector)) and len(catalog) != len(names):
+    if isinstance(spec.reduction, (Allocation, Profile, Vector, Equation)) and len(catalog) != len(
+        names
+    ):
         raise ValueError("review additional quantities outside the requested balance")
     aliases = {}
     for name in names:
@@ -480,7 +483,7 @@ class Offer:
                 "expression": self.spec.formula,
                 **(
                     {"basis": self.spec.reduction.basis()}
-                    if isinstance(self.spec.reduction, (Profile, Vector))
+                    if isinstance(self.spec.reduction, (Profile, Vector, Equation))
                     else {}
                 ),
                 **({"assumption": self.spec.network.description()} if self.spec.network else {}),
