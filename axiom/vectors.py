@@ -2,7 +2,7 @@
 
 import re
 
-from .checks.vector import Vector
+from .checks.vector import Vector, axis_order
 from .reductions import destination_line
 from .scalar_syntax import _RESERVED, NAME
 
@@ -46,8 +46,14 @@ def vector(parts):
     else:
         return None
     names = {key.casefold() for key in rule.names}
-    if len(names) != len(rule.names) or names & _EXCLUDE:
+    if len(names) != len(rule.names) or not rule.aligned():
         return None
+    for coordinates in (rule.first, rule.second):
+        reserved = {k.casefold() for k in coordinates} & _EXCLUDE
+        # A coordinate such as By is meaningful alongside Bx or Bz. It
+        # remains a preposition in ordinary wording and unlabelled lists.
+        if reserved and (reserved != {"by"} or not axis_order(coordinates)):
+            return None
     # Generic scalar directives must satisfy the ordinary destination
     # checks. Also allow the original geometric noun to be repeated.
     line = parts[2]

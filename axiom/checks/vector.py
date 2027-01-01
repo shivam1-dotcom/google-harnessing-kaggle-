@@ -13,6 +13,20 @@ SYMBOLS = {
 }
 
 
+def axis_order(names):
+    """Recognize a consistent X/Y/Z prefix or suffix on one coordinate tuple."""
+    if not 2 <= len(names) <= 3 or not all(isinstance(k, str) and k for k in names):
+        return ()
+    labels = tuple(k.casefold() for k in names)
+    for indices, stems in (
+        (tuple(x[0] for x in labels), {x[1:] for x in labels}),
+        (tuple(x[-1] for x in labels), {x[:-1] for x in labels}),
+    ):
+        if len(stems) == 1 and len(set(indices)) == len(indices) and set(indices) <= set("xyz"):
+            return indices
+    return ()
+
+
 def measure(label):
     return next((k for k, choices in SYMBOLS.items() if label.replace("²", "2") in choices), "")
 
@@ -72,12 +86,18 @@ class Vector:
             and (not self.second or kind == "displacement")
         )
 
+    def aligned(self):
+        """Do not silently repair conflicting axis names by permuting one point."""
+        first, second = axis_order(self.first), axis_order(self.second)
+        return not first or not second or first == second
+
     def confirms(self, fields, unit, answer, places=None):
         if (
             len(self.first) not in {2, 3}
             or self.second
             and len(self.second) != len(self.first)
             or set(self.names) != fields.keys()
+            or not self.aligned()
             or len(set(k.casefold() for k in self.names)) != len(self.names)
             or not self.accepts(unit)
             or any(measure(item["unit"]) != measure(unit) for item in fields.values())
