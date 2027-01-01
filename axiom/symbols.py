@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import keyword
 import re
-from itertools import combinations
+from collections import defaultdict
+from itertools import combinations, combinations_with_replacement, groupby, product
 
 from .evidence import ZERO, unit
 
@@ -69,7 +70,7 @@ def bind(text: str, aliases: dict[str, str]) -> str:
 
 
 def choices(operands: dict[str, str], target: str) -> list[str]:
-    """Find the shortest matching dimensions in distinct terms, with bounded search.
+    """Prefer short products of distinct terms, then consider other dimensions.
 
     Do not suggest cancellations, arbitrary scale factors, or products with
     dimensionless inputs. A coefficient still depends on the physical model.
@@ -95,4 +96,62 @@ def choices(operands: dict[str, str], target: str) -> list[str]:
                 return []
         if hits:
             return hits
+    return _additional_terms(items, dims, want)
+
+
+def _factor_products(parts, items):
+    """Render a signed multiset in a form the safe calculator can read."""
+    numerator, denominator = [], []
+    for (i, sign), copies in groupby(parts):
+        count = sum(1 for _ in copies)
+        label = items[i] if count == 1 else f"{items[i]}**{count}"
+        (numerator if sign > 0 else denominator).append(label)
+    top = "*".join(numerator) or "1"
+    if not denominator:
+        return top
+    bottom = "*".join(denominator)
+    return top + "/" + (f"({bottom})" if len(denominator) > 1 else bottom)
+
+
+def _additional_terms(items, dims, want):
+    """Consider up to four factors including powers and compound divisors.
+
+    Index the dimensions of single factors and pairs. A given left side
+    only needs the matching residual, not a scan over all quadruples.
+    Keep the index local to the task. The caller has already tried simpler
+    products and excluded dimensionless inputs.
+    """
+    units = {
+        (i, sign): tuple(sign * d for d in dims[name])
+        for i, name in enumerate(items)
+        for sign in (-1, 1)
+    }
+    singles = defaultdict(list)
+    for factor, powers in units.items():
+        singles[powers].append((factor,))
+    groups = [{ZERO: [()]}, singles]
+    for order in range(1, 5):
+        if order == 3:
+            pairs = defaultdict(list)
+            for a, b in combinations_with_replacement(units, 2):
+                if a[0] == b[0] and a[1] != b[1]:
+                    continue
+                powers = tuple(x + y for x, y in zip(units[a], units[b], strict=True))
+                pairs[powers].append((a, b))
+            groups.append(pairs)
+        hits = []
+        for powers, left in groups[order // 2].items():
+            need = tuple(x - y for x, y in zip(want, powers, strict=True))
+            right = groups[order - order // 2].get(need, ())
+            for a, b in product(left, right):
+                if a and a[-1] > b[0]:
+                    continue
+                parts = a + b
+                if len(set(parts)) != len({i for i, _ in parts}):
+                    continue
+                hits.append(_factor_products(parts, items))
+                if len(hits) > 4:
+                    return []
+        if hits:
+            return sorted(hits)
     return []
