@@ -71,6 +71,7 @@ class Reading:
     field: str
     entity: tuple[tuple[str, str], ...]
     computed: Computed | None = None
+    count_from_label: bool = False
 
 
 @dataclass(frozen=True)
@@ -382,7 +383,9 @@ def metric(name: str) -> str:
     return name.casefold()
 
 
-def _measurement(digest, path, row, selector, method, raw_value, label, field, match) -> Reading:
+def _measurement(
+    digest, path, row, selector, method, raw_value, label, field, match, *, count_from_label=False
+) -> Reading:
     exact_unit(label)
     status = _metadata(row, "status").casefold()
     revision = _metadata(row, "revision")
@@ -412,7 +415,7 @@ def _measurement(digest, path, row, selector, method, raw_value, label, field, m
         raise ValueError("missing measurement name")
     if isinstance(raw_value, Computed):
         return Reading(source, raw_value.exact, label, name, entity, raw_value)
-    return Reading(source, number(raw_value), label, name, entity)
+    return Reading(source, number(raw_value), label, name, entity, count_from_label=count_from_label)
 
 
 class RecordIndex:
@@ -640,7 +643,29 @@ PRINTED_VALUE = re.compile(
 )
 
 
+_COUNT_LABEL = re.compile(r"(?:[a-z][a-z0-9]*(?:[ _-][a-z0-9]+)*[ _-])?count", re.ASCII)
+_COUNT_LITERAL = re.compile(r"(?:0|[1-9][0-9]{0,35})", re.ASCII)
+_QUALIFIED = frozenset(
+    "per for each of over by to at vs from times plus minus divided after before "
+    "rate ratio factor normalized average mean percent percentage fraction unit "
+    "index code id missing unknown not no without count".split()
+)
+
+
+def integer_count(name: str, raw: str) -> bool:
+    if not _COUNT_LABEL.fullmatch(name) or not _COUNT_LITERAL.fullmatch(raw):
+        return False
+    return _QUALIFIED.isdisjoint(re.split(r"[ _-]", name)[:-1])
+
+
 def labelled(text: str, field: str) -> tuple[int, str, str, dict[str, str]]:
+    """General document evidence still requires a printed unit."""
+    return _labelled(text, field, allow_count=False)[:4]
+
+
+def _labelled(
+    text: str, field: str, *, allow_count: bool
+) -> tuple[int, str, str, dict[str, str], bool]:
     """Read one unambiguous field and its title block using the same line boundaries."""
     if not isinstance(field, str) or not field.strip() or len(field) > 256:
         raise ValueError("expected printed field name")
@@ -669,12 +694,18 @@ def labelled(text: str, field: str) -> tuple[int, str, str, dict[str, str]]:
         if found is not None:
             raise ValueError("expected one labelled measurement")
         hit = PRINTED_VALUE.fullmatch(raw)
+        if not hit and allow_count and integer_count(name, raw):
+            # The printed label establishes an integer count. Do not infer
+            # a scale for unitless lengths, percentages or opaque identifiers.
+            found = (i, raw, "1", True)
+            continue
         if not hit:
             raise ValueError("incomplete labelled measurement")
-        found = (i, hit[1].replace("−", "-"), hit[2])
+        found = (i, hit[1].replace("−", "-"), hit[2], False)
     if found is None:
         raise ValueError("expected one labelled measurement")
-    return *found, block
+    i, value, unit, inferred = found
+    return i, value, unit, block, inferred
 
 
 def _locator(location: dict, ext: str) -> None:
@@ -865,13 +896,24 @@ def read_series(
             text = "\n".join(line for _, line in lines)
         else:
             text = document(raw, path, page)
-        i, raw_value, label, row = labelled(text, field)
+        i, raw_value, label, row, count = _labelled(text, field, allow_count=ext in {".txt", ".md"})
         _match_document(row, match)
         position = lines[i - 1][0] if ext == ".docx" else f"page {page} line {i}"
         selector, method = f"{position} {field}", "labelled text"
+        if count:
+            selector += " [integer count from label]"
     return [
         _measurement(
-            hashlib.sha256(raw).hexdigest(), path, row, selector, method, raw_value, label, field, match
+            hashlib.sha256(raw).hexdigest(),
+            path,
+            row,
+            selector,
+            method,
+            raw_value,
+            label,
+            field,
+            match,
+            count_from_label=count,
         )
     ]
 

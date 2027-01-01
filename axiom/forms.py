@@ -654,6 +654,8 @@ def catalogued(c, groups, *, printed_units=False):
             issues=issues,
             files=sorted({s.path for s in live}),
         )
+        if any(r.count_from_label and r.source.id in choice.proven for r in rows):
+            catalog[key]["unit_basis"] = "integer count established by the printed label"
     return catalog, inputs
 
 
