@@ -15,6 +15,7 @@ from .cell_scope import requires_literals
 from .checks import Check, State, compare, result
 from .checks.continuity import bind_continuity
 from .checks.derivations import Derivation
+from .checks.point_load import bind_point
 from .checks.ramps import bind_ramps
 from .checks.reading import Reader, primary_path
 from .checks.relations import PhysicalRelation, linked_rectangle
@@ -247,6 +248,7 @@ class Project:
             )
             self.relations = (
                 linked_rectangle(criteria[0], primary, criteria[3])
+                or bind_point(*criteria)
                 or bind_ramps(*criteria)
                 or bind_steady(*criteria)
                 or bind_continuity(*criteria)

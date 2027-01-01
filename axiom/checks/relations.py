@@ -94,6 +94,15 @@ class PhysicalRelation(ABC):
                     ),
                 )
 
+    def variations(self, facts):
+        """Challenge the method on copies, keeping shared graph quantities intact."""
+        for description, changes in self.challenges():
+            variant = dict(facts)
+            for key, factor in changes:
+                q = variant[key]
+                variant[key] = q.with_exact(q.magnitude * Fraction(factor))
+            yield description, variant
+
     def inspect(
         self, facts: dict[str, Quantity], calculations: dict, outputs: tuple[str, ...], *, probe=False
     ) -> Check:
@@ -124,11 +133,7 @@ class PhysicalRelation(ABC):
             if probe:
                 # Calculations have already been topologically ordered. Recompute
                 # the entire relevant program, including any paired result.
-                for description, changes in self.challenges():
-                    variant = dict(facts)
-                    for key, factor in changes:
-                        q = variant[key]
-                        variant[key] = q.with_exact(q.magnitude * Fraction(factor))
+                for description, variant in self.variations(facts):
                     pending = set(self.targets)
                     for target, spec in calculations.items():
                         value = evaluate(spec["expression"], variant, spec["unit"])

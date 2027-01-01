@@ -23,6 +23,7 @@ from .cell_scope import directions, literal_only
 from .checks import State, result
 from .checks.continuity import bind_continuity
 from .checks.disagreement import contradicts
+from .checks.point_load import bind_point
 from .checks.ramps import bind_ramps
 from .checks.relations import ASSUMPTION, BeamResult, rectangle, simple_supports
 from .checks.sources import ACTIVE, SUBJECTS, TITLE_FIELDS, issue_ids, read_series, resolve, subject
@@ -402,7 +403,8 @@ class Form:
             rectangle(*args)
             or simple_supports(*args)
             or (
-                bind_ramps(self.instructions, self.catalog, self.symbols, self.layout.columns)
+                bind_point(self.instructions, self.catalog, self.symbols, self.layout.columns)
+                or bind_ramps(self.instructions, self.catalog, self.symbols, self.layout.columns)
                 or bind_steady(self.instructions, self.catalog, self.symbols, self.layout.columns)
                 or bind_continuity(self.instructions, self.catalog, self.symbols, self.layout.columns)
                 if self.layout.record
