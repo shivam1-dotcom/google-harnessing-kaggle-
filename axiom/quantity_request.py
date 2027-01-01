@@ -23,6 +23,7 @@ from .checks.allocation import Allocation
 from .checks.arithmetic import display_value, recalculate
 from .checks.interval import Interval, interval
 from .checks.lumped import Group, Network
+from .checks.preview import complete_view
 from .checks.profile import Profile
 from .checks.recorded_share import RecordedShare
 from .checks.shared_terms import shared_keys
@@ -388,17 +389,7 @@ class Offer:
 
     def observed(self, path, view):
         """Only a complete, correctly versioned page counts as an inspection."""
-        return (
-            self.versions.get(path) == view.get("sha256")
-            and path in self.versions
-            and view.get("start") == 1
-            and "find" not in view
-            and view.get("next") is None
-            and not view.get("omitted_rows")
-            and not view.get("omitted_chars")
-            and not view.get("partial_rows")
-            and ("text" in view or "sample" in view)
-        )
+        return complete_view(view, self.versions.get(path))
 
     def same_review(self, other):
         return (

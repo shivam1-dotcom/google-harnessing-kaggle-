@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 
 import taskbridge
-from axiom import calculation_draft, quantity_request
+from axiom import calculation_draft, quantity_request, source_note
 from axiom.apps import Applications
 from axiom.cell_scope import requires_literals
 from axiom.checks import State, result
@@ -335,6 +335,7 @@ class Worker:
         # A separate review after inspection requires new evidence reads.
         self.quantity_contract: quantity_request.Offer | None = None
         self.quantity_inspection: set[str] | None = None
+        self.source_note: source_note.SourceNote | None = None
         self.quantity_revisited = False
         self.status_condition: StatusCondition | None = None
         self.status_requested = False
@@ -612,6 +613,8 @@ class Worker:
             self.locations.versions if self.locations and self.locations.output in proposed else None,
             await self.status_condition.permission(self.io) if self.status_condition else None,
         )
+        if self.source_note and self.source_note.output in proposed:
+            dependencies = merge_versions(dependencies, await self.source_note.dependencies(self.io))
         if self.quantity_contract and self.quantity_contract.spec.path in proposed:
             required = self.quantity_contract.require(proposed)
             # Stop before staging if a source changed while the reviewer
@@ -1059,6 +1062,10 @@ class Worker:
                 },
             )
             del self.recent_reads[24:]
+            if self.source_note and self.is_single_call and not self.io.written:
+                note = self.source_note.after_read(path, data, view)
+                if note is not self.source_note:
+                    self.refresh_note(note, view)
             self.literal_queries += int("find" in view)
             self.pinned_continuations += int(bool(opts.get("sha256")) and opts.get("start", 1) > 1)
             if self.quantity_inspection is not None and path in self.quantity_contract.versions:
@@ -1463,6 +1470,14 @@ class Worker:
                     )
                 )
         observed_sources = await self.final_reviews(view, checks)
+        if self.source_note and self.source_note.version and self.source_note.output in requested:
+            source = self.source_note.source
+            if source not in observed_sources:
+                try:
+                    observed_sources[source] = sha(await self.io.read(source, missing=True))
+                except (taskbridge.TaskError, ValueError, OSError):
+                    observed_sources[source] = None
+            checks.append(self.source_note.current(observed_sources[source]))
         for projection in self.projections.values():
             source = projection.source
             if source not in observed_sources:
@@ -1897,6 +1912,19 @@ class Worker:
             elif isinstance(value, dict) and "checks" in value:
                 value = {**value, "checks": [facts(item) for item in value["checks"]]}
         return stable("observation", name, args, value)
+
+    def refresh_note(self, note, view):
+        update = "These readings replace the previous data. Recompute the result."
+        body = json.dumps(dict(view, changed=update), default=str, ensure_ascii=False)
+        if clip(self.gateway.clean(body)) != body:
+            return
+        if self.source_note.content:
+            old = "\n\n" + self.source_note.content
+            for message in self.messages:
+                if message.get("role") == "user" and isinstance(message.get("content"), str):
+                    message["content"] = message["content"].removesuffix(old)
+        view["changed"] = update
+        self.source_note = note
 
     async def invoke(self, call: dict):
         name = call["name"]
@@ -2686,6 +2714,23 @@ class Worker:
                 await self.focus_field(conversion)
         if self.quantity_offer:
             self.review_quantity()
+        elif (
+            self.interface == "guided"
+            and not self.session.mcp_servers
+            and not self.status_condition
+            and not self.record_rule
+            and not self.conditional_publication
+            and not self.coverage
+            and not self.standard_messages
+            and not self.register_focus
+            and not self.ordered
+            and not self.printed
+            and self.tools is self.standard
+        ):
+            note = await source_note.prepare(self.io, self.budget, self.policy)
+            if note and self.gateway.clean(note.content) == note.content:
+                self.source_note = note
+                self.messages[1]["content"] += "\n\n" + note.content
         while self.budget.left > self.budget.reserve:
             self.rounds += 1
             try:
@@ -2893,6 +2938,8 @@ class Worker:
             and not self.notice
             and not self.register_focus,
             "register_focus": self.register_focus,
+            "source_context": bool(self.source_note and self.source_note.version),
+            "source_reminder": bool(self.source_note and not self.source_note.version),
             "register_lookups": self.lookups,
             "literal_queries": self.literal_queries,
             "located_records": self.locations.count if self.locations else 0,

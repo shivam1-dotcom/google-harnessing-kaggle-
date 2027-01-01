@@ -24,6 +24,19 @@ BODY = 15_400
 PAGE = 10_000
 
 
+def complete_view(view, version):
+    """Only an unfiltered, complete page can confirm this version was inspected."""
+    return (
+        version is not None
+        and view.get("sha256") == version
+        and view.get("start") == 1
+        and "find" not in view
+        and view.get("next") is None
+        and not any(view.get(k) for k in ("omitted_rows", "omitted_chars", "partial_rows"))
+        and ("text" in view or "sample" in view)
+    )
+
+
 def size(data) -> int:
     return len(json.dumps(data, default=str, ensure_ascii=False, allow_nan=False).encode("utf8"))
 
