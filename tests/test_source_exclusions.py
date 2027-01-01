@@ -170,13 +170,14 @@ async def test_full_worker_retains_the_legal_path():
 @pytest.mark.asyncio
 async def test_fixed_inventory_filters_excluded_names_before_metadata(tmp_path):
     # Execute only the checked constant inventory helper against a fresh temporary fixture.
+    from axiom.inventory import PROGRAM
     from axiom.io import TaskIO
 
     class Directory:
         async def exec(self, command, seconds):
             args = shlex.split(command)
             assert args[:3] == ["python3", "-I", "-c"] and len(args) == 5
-            assert "os.walk" in args[3]
+            assert args[3] == PROGRAM and "os.scandir" in PROGRAM
             proc = await asyncio.to_thread(
                 subprocess.run,
                 [sys.executable, *args[1:]],
@@ -192,6 +193,7 @@ async def test_fixed_inventory_filters_excluded_names_before_metadata(tmp_path):
     (tmp_path / "gone.csv").write_bytes(b"2")
     c = Contracts.parse("Do not open gone.csv.", "/app")
     # The protocol always speaks POSIX paths, use the host mapping for this helper test.
+    c.workdir = str(tmp_path)
     c.excluded = {str(tmp_path / "gone.csv")}
     rows = (await TaskIO(Directory(), c).inventory())["files"]
     assert len(rows) == 1 and rows[0][0].endswith("report.csv")

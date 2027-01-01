@@ -195,7 +195,17 @@ TOOLS = [
         page=INTEGER,
         box=array({"type": "number"}),
     ),
-    tool("inventory", "List bounded task files and available task-side parsers. No network.", []),
+    tool(
+        "inventory",
+        "List project file sizes and parsers. Named sources first. Optional relative folder "
+        "and case-insensitive literal path substring find. For more use start=next and sha256 "
+        "with the same filters. A partial tree can omit files. Read sources to verify contents.",
+        [],
+        folder=S,
+        find=S,
+        start=INTEGER,
+        sha256=S,
+    ),
     tool(
         "bash",
         "Execute a command in the isolated project for inspection, computation and specialized authoring. "

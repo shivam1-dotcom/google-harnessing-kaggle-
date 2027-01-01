@@ -14,6 +14,7 @@ from typing import Any
 
 import taskbridge
 
+from .inventory import Listing
 from .pdf_evidence import PDFEvidence
 from .requirements import Contracts, destination
 
@@ -154,31 +155,14 @@ class TaskIO:
             self.truncations += 1
         return {key: reply.get(key) for key in ("exit_code", "timed_out", "truncated", "output")}
 
-    async def inventory(self) -> dict:
-        # No file contents. Hidden or oversized trees are not fully traversed.
-        script = """import os,json,importlib.util,sys
-excluded=set(json.loads(sys.argv[1]))
-rows=[]
-for root,ds,fs in os.walk('.',followlinks=False):
-    ds[:]=sorted(x for x in ds if not x.startswith('.') and x not in ('node_modules','__pycache__'))[:100]
-    if root.count('/')>7: ds.clear()
-    for f in sorted(fs):
-        p=os.path.join(root,f)
-        if os.path.abspath(p) in excluded: continue
-        if f.startswith('.') or os.path.islink(p): continue
-        try: rows.append([p,os.stat(p).st_size])
-        except OSError: continue
-        if len(rows)>200: break
-    if len(rows)>200: break
-print(json.dumps(dict(files=rows[:200],limit_reached=len(rows)>200,
- available=[p for p in ['numpy','sympy','openpyxl','docx','pypdf','pymupdf','ifcopenshell','ezdxf','PIL','pytesseract'] if importlib.util.find_spec(p)])))"""
-        excluded = json.dumps(sorted(self.contracts.excluded))
-        if len(excluded) > 32000:
-            raise ValueError("too many inventory exclusions")
-        reply = await self.session.exec(
-            "python3 -I -c " + shlex.quote(script) + " " + shlex.quote(excluded), 20
-        )
-        return json.loads(checks_exec(reply))
+    async def inventory(self, *, folder="", find="", start=1, sha256=None) -> dict:
+        request = Listing.prepare(self.contracts, folder=folder, find=find, start=start, sha256=sha256)
+        reply = await self.session.exec(request.command(), 20)
+        if reply.get("timed_out"):
+            self.timeouts += 1
+        if reply.get("truncated"):
+            self.truncations += 1
+        return request.read(checks_exec(reply))
 
     async def action(self, payload: dict) -> None:
         """Send an immutable helper plus quoted JSON data. Never interpolate file names."""
