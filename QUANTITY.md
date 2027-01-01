@@ -111,6 +111,23 @@ Both methods require a single plain CSV or TSV with two to eight identified rows
 
 For a clear request for one numeric line in a single text or Markdown file, policies C, D and E check the [line format](axiom/checks/numeric_format.py) on manual and linked writes. A bare number excludes units and captions. If the instruction requests a number and unit with a known symbol, use one space followed by that exact symbol. The worker checks an explicit decimal-place count and accepts a final LF, CRLF or no line ending. The format check alone cannot establish that the answer is correct. A separate calculation can reject a well-formed line with the wrong value.
 
+## What if a result depends on several equations?
+
+The short review accepts two to six connected equations with explicit names. Here is one synthetic job.
+
+```text
+Read inputs.txt.
+Calculate power = voltage * current in W.
+Compute energy = power * duration.
+Write energy in Wh to answer.txt as a number and unit rounded to 2 decimal places.
+```
+
+A reading of 12 V and a current of 250 mA give 3 W. Over 90 minutes this gives `4.50 Wh`. The [plan](axiom/calculation_steps.py) puts each named value in the evidence graph with its own equation and unit. The review shows both calculations. The [second reading](axiom/checks/steps.py) checks the original operand order independently of the assigned graph names and recomputes each step before comparing the final display. Both paths use the same unit registry. The worker cannot establish whether the supplied power equation suits an actual device.
+
+Name a unit on each intermediate. Only the final value can round. Missing operands, circular definitions, inconsistent units and unrelated calculations require a different plan. The [branched area test](tests/test_step_repair.py) changes one or both ends of a measurement. Moving both marks by the same distance leaves the span unchanged. D and E can then reuse downstream numerical results during correction. The old file approval still expires. The worker requires a fresh reading and approval even if the number will be identical.
+
+[File delivery tests](tests/test_step_delivery.py) use temporary files. They cover separate meter and time records, similar asset names, an intervening revision and an explicit decision to inspect more evidence.
+
 ## Who chooses the equation?
 
 If the project supplies a reversible equality, the [equation reader](axiom/equations.py) can isolate one unknown. Consider `work = force * x` with 100 J and 3 kN. The exact distance is one thirtieth of a metre. A [second calculation](tests/test_equations.py) substitutes that exact distance back into the supplied equality before rounding the line to `33.33 mm`. A zero coefficient can destroy uniqueness. Multiple occurrences of the unknown can also defeat this restricted solver.
@@ -161,6 +178,7 @@ python -m pytest -q tests/test_inventory.py tests/test_inventory_review.py tests
 python -m pytest -q tests/test_recorded_share.py tests/test_support_result.py tests/test_shared_terms.py
 python -m pytest -q tests/test_source_note.py tests/test_source_note_worker.py tests/test_resource_use.py
 python -m pytest -q tests/test_mixed_units.py tests/test_constant_rate.py tests/test_interval_evidence.py
+python -m pytest -q tests/test_calculation_steps.py tests/test_step_evidence.py tests/test_step_repair.py tests/test_step_delivery.py
 ```
 
 These checks need no model key, weights, judge or dataset access. The worker never receives the private test oracle. Consult the [verification record](VERIFICATION.md) for the exact scope of previous runs. A new source revision needs its own acceptance and service results.

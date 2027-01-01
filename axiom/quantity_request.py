@@ -18,6 +18,7 @@ from fractions import Fraction
 import taskbridge
 
 from .allocations import distribution, recorded
+from .calculation_steps import CalculationSteps, calculations
 from .checks import State, result
 from .checks.allocation import Allocation
 from .checks.arithmetic import display_value, recalculate
@@ -29,9 +30,10 @@ from .checks.recorded_share import RecordedShare
 from .checks.review_binding import ReviewBinding
 from .checks.shared_terms import shared_keys
 from .checks.sources import DRAFT, STALE, subject
+from .checks.steps import check_steps
 from .checks.vector import Vector
 from .equations import Equation, equation
-from .evidence import describe, exact_convert, exact_unit, expression
+from .evidence import Calculation, describe, exact_convert, exact_unit, expression
 from .forms import COLUMN, ENTITY, catalogued, extension, index, positive_inputs
 from .io import sha
 from .profiles import profile
@@ -90,6 +92,7 @@ class Request:
     reduction: (
         Reduction
         | RelativeChange
+        | CalculationSteps
         | Allocation
         | RecordedShare
         | Profile
@@ -119,7 +122,10 @@ def request(c: Contracts) -> Request | None:
     text = " ".join(c.instruction.split()).removesuffix(".")
     parts = expand(clauses(text))
     interpretation = None
-    if (
+    if series := calculations(parts):
+        interpretation, method_text = series
+        parts = [parts[0], method_text, parts[-1]]
+    elif (
         parsed := distribution(parts)
         or recorded(parts)
         or interval(parts)
@@ -154,7 +160,12 @@ def request(c: Contracts) -> Request | None:
         or extension(path) not in {".txt", ".md"}
     ):
         return None
-    unit = requested_unit(method["unit"], out)
+    stated = (
+        interpretation.steps[-1].unit
+        if isinstance(interpretation, CalculationSteps)
+        else method["unit"]
+    )
+    unit = requested_unit(stated, out)
     if not unit:
         return None
     target = method["target"] or method["field"] or "result"
@@ -281,12 +292,15 @@ def printed_name(loc):
 
 def calculate(c, blocks, spec):
     # The task's explicit names must each address exactly one record.
-    tree, names = expression(spec.formula)
+    series = spec.reduction if isinstance(spec.reduction, CalculationSteps) else None
+    tree, names = (None, series.sources) if series else expression(spec.formula)
     history = spec.reduction if isinstance(spec.reduction, History) else None
     limit = 2 * len(history.rows) if history else 8
     if not 1 <= len(names) <= limit or len({v.casefold() for v in names}) != len(names):
         raise ValueError("ambiguous names")
-    if any(isinstance(n, ast.Constant) and type(n.value) not in (float, int) for n in ast.walk(tree)):
+    if tree is not None and any(
+        isinstance(n, ast.Constant) and type(n.value) not in (float, int) for n in ast.walk(tree)
+    ):
         raise ValueError("non-numeric operand")
     for path, raw in blocks.items():
         if extension(path) in {".txt", ".md"} and any(
@@ -304,6 +318,13 @@ def calculate(c, blocks, spec):
     if not candidate:
         raise ValueError("incomplete register")
     catalog, readings = candidate
+    if series:
+        calculated = {step.name.casefold() for step in series.steps}
+        if any(
+            item["field"].casefold() in calculated and selected(item, spec.selector)
+            for item in catalog.values()
+        ):
+            raise ValueError("a supplied measurement would be shadowed by a step")
     if isinstance(spec.reduction, (Allocation, Profile, Vector, Equation)) and len(catalog) != len(
         names
     ):
@@ -354,12 +375,16 @@ def calculate(c, blocks, spec):
             catalog[row["key"]]["frame"] = row["frame"]
     if {loc["path"] for row in inputs for loc in row["sources"]} != c.sources:
         raise ValueError("unaccounted source")
-    binding = bind(spec.formula, aliases)
+    methods = (
+        series.plan(aliases, spec.unit)
+        if series
+        else [dict(key="result", unit=spec.unit, expression=bind(spec.formula, aliases))]
+    )
     fmt = "" if spec.places is None else f":fixed{spec.places}"
     text = "{{result" + fmt + "}}" + (" {{result:unit}}" if spec.show_unit else "")
     plan = dict(
         inputs=inputs,
-        calculations=[dict(key="result", unit=spec.unit, expression=binding)],
+        calculations=methods,
         outputs=[dict(path=spec.path, text=text)],
     )
     if relations:
@@ -421,7 +446,7 @@ class Offer:
 
     def matches_line(self, raw, target):
         """Check one file against the independent result including requested precision."""
-        if not raw or len(raw) > 512:
+        if not isinstance(raw, bytes) or not raw or len(raw) > 512:
             return False
         spec = self.spec
         suffix = b" " + spec.unit.encode("utf-8") if spec.show_unit else b""
@@ -494,8 +519,15 @@ class Offer:
                     outputs=(spec.path,),
                     reason="Restore the named measurements, order and factors before calculating.",
                 )
-            places = self.project.graph.nodes["calc/result"].root_places
-            if isinstance(spec.reduction, History):
+            method = self.project.graph.nodes["calc/result"]
+            if not isinstance(method, Calculation):
+                raise ValueError("missing terminal calculation")
+            places = method.root_places
+            if isinstance(spec.reduction, CalculationSteps):
+                if places is not None:
+                    raise ValueError("no intermediate rounding")
+                exact = check_steps(spec.reduction, self.fields, self.project, spec.unit, printed_name)
+            elif isinstance(spec.reduction, History):
                 if places is not None:
                     raise ValueError("an integrated amount cannot use root precision")
                 exact = spec.reduction.recalculate(self.fields, spec.unit)
@@ -525,7 +557,7 @@ class Offer:
                 agrees = agrees and spec.network.matches(target)
             if isinstance(spec.reduction, Vector):
                 agrees = agrees and spec.reduction.confirms(self.fields, spec.unit, exact, spec.places)
-            elif spec.reduction:
+            elif spec.reduction and not isinstance(spec.reduction, CalculationSteps):
                 agrees = agrees and spec.reduction.confirms(self.fields, spec.unit, exact)
         except (ArithmeticError, KeyError, ValueError, TypeError):
             return result(
@@ -584,6 +616,26 @@ class Offer:
             )
         return self.versions
 
+    def _basis(self):
+        method = self.spec.reduction
+        if isinstance(method, CalculationSteps):
+            return {"basis": method.basis(self.project)}
+        if isinstance(
+            method,
+            (
+                Profile,
+                Vector,
+                Equation,
+                SupportResult,
+                RecordedShare,
+                Interval,
+                History,
+                RelativeChange,
+            ),
+        ):
+            return {"basis": method.basis()}
+        return {}
+
     def preview(self):
         fields = {}
         for name, item in self.fields.items():
@@ -607,23 +659,7 @@ class Offer:
                     if self.spec.proposed
                     else {}
                 ),
-                **(
-                    {"basis": self.spec.reduction.basis()}
-                    if isinstance(
-                        self.spec.reduction,
-                        (
-                            Profile,
-                            Vector,
-                            Equation,
-                            SupportResult,
-                            RecordedShare,
-                            Interval,
-                            History,
-                            RelativeChange,
-                        ),
-                    )
-                    else {}
-                ),
+                **self._basis(),
                 **({"assumption": self.spec.network.description()} if self.spec.network else {}),
                 **(
                     {"before_display": canonical_measurement(answer.magnitude, answer.unit)}
@@ -676,6 +712,8 @@ class Offer:
             line += " Checked by pairwise reduction for " + self.spec.network.description() + "."
         if isinstance(self.spec.reduction, Vector):
             line += " Checked the squared magnitude against the original coordinates."
+        elif isinstance(self.spec.reduction, CalculationSteps):
+            line += " Recomputed every named step before rounding the final value."
         elif self.spec.reduction:
             line += " Checked the balance against the named measurements."
         return line

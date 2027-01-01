@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from ..evidence import DEPENDENCY, Calculation, Deliverable, Quantity, Requirement, stable
 from ..io import sha
+from .derivations import Derivation
 from .relations import PhysicalRelation
 from .sources import Reading
 
@@ -85,14 +86,43 @@ class Operand:
         )
 
 
+def _derivations(project):
+    # The project records definitions in topological order. Start at the
+    # approved output and walk back to exactly the named primary readings.
+    leaves = {"result"}
+    derived = []
+    for key in reversed(project.calcs):
+        if key not in leaves:
+            raise ValueError("unrelated calculation")
+        leaves.remove(key)
+        node = project.graph.nodes["calc/" + key]
+        quantity = project.facts[key]
+        proof = project.derivations[key]
+        if (
+            not isinstance(node, Calculation)
+            or not isinstance(quantity, Quantity)
+            or not isinstance(proof, Derivation)
+            or node != proof.method
+            or node.outputs != (key,)
+            or proof.unit != quantity.unit
+            or node.expression != project.calcs[key]["expression"]
+            or quantity != project.graph.nodes.get(key)
+        ):
+            raise ValueError("inconsistent calculation step")
+        leaves.update(node.inputs)
+        derived.append((node, quantity))
+    if not derived or not leaves or leaves != project.readings.keys():
+        raise ValueError("unbound input")
+    return tuple(derived)
+
+
 @dataclass(frozen=True)
 class ReviewBinding:
     instruction: str
     request: Request
     versions: tuple[tuple[str, str], ...]
     selection: str
-    calculation: Calculation
-    result: Quantity
+    derived: tuple[tuple[Calculation, Quantity], ...]
     relations: tuple[PhysicalRelation, ...]
     operands: tuple[Operand, ...]
     links: frozenset[tuple[str, str, str]]
@@ -103,20 +133,17 @@ class ReviewBinding:
     @classmethod
     def capture(cls, project: Project, request, versions, fields, decisions, expected):
         graph = project.graph
-        calculation = graph.nodes["calc/result"]
-        if set(calculation.inputs) != project.readings.keys() or not project.readings:
-            raise ValueError("unbound input")
+
         return cls(
             project.io.contracts.instruction,
             request,
             tuple(sorted(versions.items())),
             _selection(fields, project),
-            calculation,
-            project.facts["result"],
+            _derivations(project),
             project.relations,
             tuple(
                 Operand(project.facts[key], tuple(project.evidence[key]), decisions[key].proven)
-                for key in calculation.inputs
+                for key in sorted(project.readings)
             ),
             _edges(graph),
             graph.nodes[stable("file", request.path)],
@@ -156,10 +183,10 @@ class ReviewBinding:
             and not project.incomplete
             and not graph.stale
             and project.evidence.keys() == project.readings.keys()
-            and project.facts.keys() == project.readings.keys() | {"result"}
+            and project.facts.keys() == project.readings.keys() | project.calcs.keys()
+            and project.derivations.keys() == project.calcs.keys()
             and self.selection == _selection(offer.fields, project)
-            and graph.nodes.get("calc/result") == self.calculation
-            and graph.nodes.get("result") == project.facts["result"] == self.result
+            and self.derived == _derivations(project)
             and self._delivery_matches(project)
             and self.links == _edges(graph)
             and all(entry.matches(project) for entry in self.operands)
