@@ -20,6 +20,7 @@ import taskbridge
 
 from .checks.registers import read_tables
 from .checks.relations import Product
+from .checks.schedule_approval import ScheduleDelivery, digest, plan_digest
 from .checks.sources import TITLE_FIELDS, Formula, identifier, read_series, subject
 from .columns import Columns, separate
 from .forms import FILE, PROSE, RECORD, Form, catalogued, describe, extension
@@ -348,12 +349,17 @@ class Schedule:
             data = json.dumps(review, ensure_ascii=False, separators=(",", ":"))
             if len(data.encode()) > 8400:
                 return None
-            return ProposedSchedule(self.fingerprint(), tuple(method.items()), data)
+            formulas = tuple(method.items())
+            plan = plan_digest(check, preview=self)
+            bound = digest(self.fingerprint(), formulas, data, plan)
+            return ProposedSchedule(bound, formulas, data, plan)
         except (ArithmeticError, KeyError, IndexError, TypeError, ValueError, RuntimeError):
             return None
 
     def fingerprint(self):
-        return sha(json.dumps(asdict(self), sort_keys=True, separators=(",", ":")).encode())
+        # Cached symbol assignments and relations are consumed by compile()
+        # but are absent from the dataclass fields.
+        return digest(asdict(self), [(row.symbols, row.relations) for row in self.forms])
 
 
 @dataclass(frozen=True)
@@ -361,11 +367,18 @@ class ProposedSchedule:
     binding: str
     formulas: tuple[tuple[str, str], ...]
     preview: str
+    plan: str
 
     def restore(self, schedule: Schedule):
-        if self.binding != schedule.fingerprint():
+        if self.binding != digest(schedule.fingerprint(), self.formulas, self.preview, self.plan):
             raise ValueError("reviewed schedule has changed")
         return dict(self.formulas)
+
+    def delivery(self, schedule, project, proposed):
+        self.restore(schedule)
+        if self.plan != plan_digest(project) or proposed.keys() != project.specs.keys():
+            raise ValueError("approved calculation or destinations changed")
+        return ScheduleDelivery.capture(project.io.contracts.instruction, schedule.versions, proposed)
 
 
 async def schedule(io, budget):

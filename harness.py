@@ -23,6 +23,7 @@ from axiom.checks.files import inspect_file, select_rows, summary
 from axiom.checks.numeric_format import NumericLine
 from axiom.checks.printed import PrintedPhrases
 from axiom.checks.relations import ASSUMPTION, Product
+from axiom.checks.schedule_approval import ScheduleDelivery
 from axiom.checks.variation import supports
 from axiom.control import Budget, Exhausted, StopRule
 from axiom.converted import Conflict, ConversionHold, Converted, converted_offer
@@ -360,6 +361,7 @@ class Worker:
         self.proposed_schedule: ProposedSchedule | None = None
         self.schedule_offered = False
         self.schedule_accepted = False
+        self.schedule_contract: ScheduleDelivery | None = None
         self.receipt = ""
         self.receipt_requested = False
         self.table_receipt = False
@@ -641,6 +643,8 @@ class Worker:
             self.locations.versions if self.locations and self.locations.output in proposed else None,
             await self.status_condition.permission(self.io) if self.status_condition else None,
         )
+        if self.schedule_contract:
+            dependencies = merge_versions(dependencies, self.schedule_contract.require(proposed))
         if self.source_note and self.source_note.output in proposed:
             dependencies = merge_versions(dependencies, await self.source_note.dependencies(self.io))
         if self.quantity_contract and self.quantity_contract.spec.path in proposed:
@@ -1053,7 +1057,7 @@ class Worker:
                 )
             if self.conversion_hold:
                 raise ValueError(self.conversion_hold.explanation)
-            if self.quantity_contract:
+            if self.quantity_contract or self.schedule_contract:
                 raise ValueError("use transactional file tools to preserve the requested calculation")
             if self.printed:
                 raise ValueError("use the transactional file tools to verify the requested conversion")
@@ -1225,7 +1229,8 @@ class Worker:
                 or self.budget.left <= self.budget.reserve
             ):
                 raise ValueError("approve one displayed schedule separately")
-            args = self.proposed_schedule.restore(self.form)
+            selection, offer = self.form, self.proposed_schedule
+            args = offer.restore(selection)
             name = "fill_table"
         if name in {"linked_outputs", "fill_table", "save_result"}:
             if len(self.projects) >= 12:
@@ -1290,7 +1295,26 @@ class Worker:
                 await self.coverage.require(self.io, versions)
             if any(set(project.specs) & p.specs.keys() for p in self.projects):
                 raise ValueError("use distinct project destinations")
+            if approved:
+                # Scope the model's acceptance to the displayed plan. The
+                # final content is known only after the writer renders it.
+                delivery = None
+
+                async def keep_schedule(proposed):
+                    nonlocal delivery
+                    checked = offer.delivery(selection, project, proposed)
+                    retained = await self.retain(proposed)
+                    if checked != offer.delivery(selection, project, proposed):
+                        raise Regression("approved schedule changed during review")
+                    delivery = checked
+                    return merge_versions(retained, dict(checked.sources))
+
+                guard = keep_schedule
             await project.first_save(guard, dependencies=versions)
+            if approved:
+                self.schedule_contract = delivery
+                self.standard = [t for t in self.standard if t["function"]["name"] != "bash"]
+                guard = self.retain
             self.projects.append(project)
             self.method_holds.committed(project)
             completed_form = self.form if name == "fill_table" else None
@@ -1560,6 +1584,15 @@ class Worker:
                     except (taskbridge.TaskError, OSError, ValueError):
                         observed_sources[path] = None
             checks.extend(c for c in p.checks if c.state != State.PASS)
+        if self.schedule_contract:
+            # A source may have changed between the first write and the
+            # independent audit, even if its figures still imply the same total.
+            for path, _ in self.schedule_contract.sources:
+                if path not in observed_sources:
+                    try:
+                        observed_sources[path] = sha(await self.io.read(path, missing=True))
+                    except (taskbridge.TaskError, OSError, ValueError):
+                        observed_sources[path] = None
         if self.session.mcp_servers and (
             (self.contracts.apps and not self.apps.actions) or self.apps.missing_reference()
         ):
@@ -1651,6 +1684,12 @@ class Worker:
                     self.io.written.get(path),
                 )
             )
+        if self.schedule_contract:
+            checks.append(
+                self.schedule_contract.check(
+                    self.session.instruction, observed_sources, reviewed_outputs
+                )
+            )
         if self.projects:
             blocked = {path for c in checks if c.hard and c.state != State.PASS for path in c.outputs}
             for project in self.projects:
@@ -1729,6 +1768,14 @@ class Worker:
             if self.apps.actions:
                 warning += " Reconcile application records before any further change."
             return self.gateway.clean(warning)
+        if self.schedule_contract and (
+            self.audit_pending
+            or not any(c.key == "schedule/approval" and c.state == State.PASS for c in self.checks)
+        ):
+            return (
+                "Schedule review required. The current inputs and delivered files could not "
+                "be confirmed against the approved schedule. Reopen the records before use."
+            )
         assertion = self.gateway.clean(text)[:24000]
         if self.status_condition and self.status_condition.blocked:
             if (

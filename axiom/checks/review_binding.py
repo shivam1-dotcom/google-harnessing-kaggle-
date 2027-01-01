@@ -35,7 +35,7 @@ def _selection(fields, project):
     )
 
 
-def _edges(graph):
+def checked_links(graph):
     # The dependency index is used by selective repairs. It must agree in
     # both directions with the actual relationships being reported.
     expected = set()
@@ -145,7 +145,7 @@ class ReviewBinding:
                 Operand(project.facts[key], tuple(project.evidence[key]), decisions[key].proven)
                 for key in sorted(project.readings)
             ),
-            _edges(graph),
+            checked_links(graph),
             graph.nodes[stable("file", request.path)],
             graph.nodes[stable("req", request.path)],
             expected,
@@ -188,6 +188,6 @@ class ReviewBinding:
             and self.selection == _selection(offer.fields, project)
             and self.derived == _derivations(project)
             and self._delivery_matches(project)
-            and self.links == _edges(graph)
+            and self.links == checked_links(graph)
             and all(entry.matches(project) for entry in self.operands)
         )

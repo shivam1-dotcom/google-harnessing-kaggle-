@@ -120,6 +120,14 @@ The [independent reader](axiom/checks/formulas.py) checks the supplied method an
 
 The worker does not launch a spreadsheet application. Saved expressions, cached values and a second numerical calculation each provide different evidence. See the [boundary tests](tests/test_workbook_boundaries.py) for uncertain inputs, distinct worksheet names and live file creation.
 
+## When does schedule approval expire?
+
+The worker shows the ordered rows, resolved observations, formulas and results before offering `approve_schedule`. The [approval check](axiom/checks/schedule_approval.py) ties that view to the row identifiers, unit conversions, physical relations, calculation graph and destination layouts. A report that cites revisions must include the same issues the source reader identified.
+
+Approval covers one set of files and source versions. A revision that arrives during the first save can cause the transaction to stop. A later revision, even with an identical total, requires a new review. The worker keeps the approved output and reports the discrepancy. This restriction applies to an accepted preview. An explicit method supplied by the worker still uses the ordinary source audit and dependency repair path.
+
+The [revision tests](tests/test_schedule_revision.py) change a real register just after a file group is delivered. They include a change from 3.6 W to 7.2 W and a change to both operands which leaves the product at 3.6 W. Neither edit carries the original approval forward.
+
 ## Verification boundaries
 
 Use `read_file` to navigate a complete task file. An optional `find` argument searches for a literal, case-sensitive substring on the chosen sheet, PDF page or decoded document. Text positions count Unicode characters from one. Tabular positions count rows from one, including the header and skipping completely blank CSV records. Follow `next` with the same query, `start` set to the returned number and `sha256` set to the prior digest. A different file version rejects that continuation. `session_state` retains the 24 most recent read locators. Each request fetches a complete protocol response. Files too large for the relay need task-side tools.
