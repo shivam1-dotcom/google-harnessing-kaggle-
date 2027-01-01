@@ -12,12 +12,13 @@ import asyncio
 import csv
 import json
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import taskbridge
 
 from .checks.arithmetic import literal
 from .checks.lumped import Group
+from .checks.preview import complete_view
 from .evidence import exact_unit, expression
 from .forms import catalogued, extension, index, positive_inputs
 from .io import sha
@@ -176,6 +177,40 @@ def measurements(c, blocks):
             return None
         seen.add(name)
     return fields if seen == fields.keys() else None
+
+
+@dataclass
+class InitialReads:
+    """Track an uninterrupted prefix of successful, single, complete reads.
+
+    The controller calls observe only on a successful single read. A gap
+    permanently closes this route, including a failed request, a batch,
+    a text response, an unrelated file, a search or a version change.
+    Store only the paths and digests already present in the task.
+    """
+
+    count: int = 0
+    versions: dict[str, str] = field(default_factory=dict)
+
+    def observe(self, turn, sources, path, view):
+        if turn != self.count + 1 or not 1 <= len(sources) <= 6 or path not in sources:
+            return
+        version = view.get("sha256")
+        if (
+            not isinstance(version, str)
+            or not re.fullmatch("[0-9a-f]{64}", version)
+            or not complete_view(view, self.versions.get(path, version))
+        ):
+            return
+        self.versions[path] = version
+        self.count = turn
+
+    def repeated(self, turns, calls, sources):
+        return (
+            turns == calls == self.count
+            and self.count > len(sources) > 0
+            and self.versions.keys() == sources
+        )
 
 
 def enough(budget):

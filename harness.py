@@ -348,6 +348,8 @@ class Worker:
         self.draft: calculation_draft.Draft | None = None
         self.first_proposal: quantity_request.Offer | None = None
         self.draft_started = False
+        self.initial_reads = calculation_draft.InitialReads()
+        self.read_loop = False
         self.draft_review = False
         self.draft_agreement = False
         self.draft_accepted = False
@@ -1950,6 +1952,10 @@ class Worker:
                 else json.dumps(value, default=str, ensure_ascii=False)
             )
             signal = self.observation(name, args, value), True
+            if name == "read_file" and self.is_single_call:
+                self.initial_reads.observe(
+                    self.rounds, self.contracts.sources, self.io.path(args["path"]), value
+                )
         except (taskbridge.Cancelled, Exhausted):
             raise
         except (
@@ -2892,6 +2898,9 @@ class Worker:
                 )
                 self.images = []
             if self.stop.record(prior, self.work_version(), attempts):
+                self.read_loop |= self.initial_reads.repeated(
+                    self.rounds, self.budget.tools, self.contracts.sources
+                )
                 self.stop_reason = "stalled"
                 self.faults.append("repeated unchanged action")
                 self.session.final_message = await self.settle(
@@ -2998,6 +3007,7 @@ class Worker:
             "form_saved": self.form_saved,
             "quantity_offered": self.quantity_offered,
             "draft_started": self.draft_started,
+            "read_loop": self.read_loop,
             "draft_agreement": self.draft_agreement,
             "draft_accepted": self.draft_accepted,
             "quantity_revisited": self.quantity_revisited,
