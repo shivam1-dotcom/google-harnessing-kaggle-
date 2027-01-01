@@ -1,4 +1,4 @@
-"""One bounded chance to propose a calculation after two actionless replies.
+"""One bounded chance to propose a calculation after an unproductive start.
 
 The task fixes the inputs, units, file and format. A model-chosen physical
 method is a hypothesis. Even after the arithmetic agrees, the model must

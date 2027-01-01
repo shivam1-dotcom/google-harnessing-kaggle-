@@ -350,6 +350,7 @@ class Worker:
         self.draft_started = False
         self.initial_reads = calculation_draft.InitialReads()
         self.read_loop = False
+        self.draft_after_reads = False
         self.draft_review = False
         self.draft_agreement = False
         self.draft_accepted = False
@@ -2346,17 +2347,21 @@ class Worker:
         )
         return True
 
-    async def recover_calculation(self):
+    async def recover_calculation(self, *, repeated_reads=False):
         """Can one more focused review rescue a missing deliverable?"""
+        if repeated_reads:
+            if self.reviewed or not self.initial_reads.repeated(
+                self.rounds, self.budget.tools, self.contracts.sources
+            ):
+                return False
+        elif self.rounds != 2 or not self.reviewed or self.budget.tools:
+            return False
         if (
             self.interface != "guided"
             or self.policy not in {"C", "D", "E"}
             or self.session.mcp_servers
             or self.session.cancelled.is_set()
             or self.session.instruction != self.contracts.instruction
-            or self.rounds != 2
-            or not self.reviewed
-            or self.budget.tools
             or self.output_recoveries
             or self.tools is not self.standard
             or self.standard_messages
@@ -2380,10 +2385,14 @@ class Worker:
         draft = await calculation_draft.prepare(self.io, self.budget, self.policy)
         if not draft or self.session.cancelled.is_set():
             return False
+        if repeated_reads and draft.versions != self.initial_reads.versions:
+            return False
         if self.gateway.clean(draft.preview()) != draft.preview():
             return False
         self.draft = draft
         self.draft_started = True
+        self.draft_after_reads = repeated_reads
+        self.reviewed = True
         self.standard_messages = self.messages[:2]
         self.messages = draft.messages()
         self.tools = [calculation_draft.DRAFT, SHOW]
@@ -2901,6 +2910,10 @@ class Worker:
                 self.read_loop |= self.initial_reads.repeated(
                     self.rounds, self.budget.tools, self.contracts.sources
                 )
+                # Only intervene where ordinary execution would stop. Keep
+                # the stop history and the existing budget and draft limits.
+                if await self.recover_calculation(repeated_reads=True):
+                    continue
                 self.stop_reason = "stalled"
                 self.faults.append("repeated unchanged action")
                 self.session.final_message = await self.settle(
@@ -3008,6 +3021,7 @@ class Worker:
             "quantity_offered": self.quantity_offered,
             "draft_started": self.draft_started,
             "read_loop": self.read_loop,
+            "draft_after_reads": self.draft_after_reads,
             "draft_agreement": self.draft_agreement,
             "draft_accepted": self.draft_accepted,
             "quantity_revisited": self.quantity_revisited,
