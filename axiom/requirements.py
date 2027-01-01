@@ -10,7 +10,7 @@ from pathlib import PurePosixPath
 from .allocations import share_role
 from .evidence import Requirement, stable, unit
 from .reductions import reduction_role
-from .scalar_syntax import report_role
+from .scalar_syntax import PATH, UNIT, report_role
 
 ACTION = re.compile(
     r"(?<!\.)\b(save|write|create|deliver|deliverables?|export|submit|produce|return|attach|provide|update|place|put|outputs?|modify|edit|change|replace|overwrite|generate|pack|package|archive|zip|include)\b",
@@ -90,6 +90,46 @@ _VALUE_CONTENT = re.compile(
     r"[.!]?",
     re.I,
 )
+
+
+# A resource use is a quantity in "write ... use in <unit> to <file>".
+# Keep the ordinary input interpretation of the verb everywhere else.
+_RESOURCE_USE = re.compile(
+    r"(?:please )?(?P<ban>(?:never|do not|don['’]t|(?:you )?(?:must|shall) not) )?"
+    r"(?:save|write) (?:the )?(?P<subject>(?:[A-Za-z][A-Za-z0-9-]{0,35} ){1,5})use "
+    rf"(?:in (?P<unit>{UNIT}) )?to (?P<file>{PATH})"
+    r"(?P<format> as a (?:bare number|number only|number (?:and unit|with its unit))"
+    r"(?: (?:rounded )?to [0-9] decimal places?)?)?[.!]?",
+    re.I,
+)
+_RESOURCE_CONNECTOR = re.compile(
+    r"\b(?:and|or|then|next|also|please|to|for|with|than|by|but|of|in|on|at|as|"
+    r"after|before|not|skip|omit|instead|only|can|must|shall|should|the)\b",
+    re.I,
+)
+
+
+def resource_role(line: str, name: str) -> str:
+    if len(line) > 700 or "use" not in line.lower():
+        return ""
+    m = _RESOURCE_USE.fullmatch(" ".join(line.split()))
+    if not m or m["file"] != name:
+        return ""
+    phrase = m["subject"]
+    if any(
+        rule.search(phrase)
+        for rule in (_RESOURCE_CONNECTOR, READ_ONLY, ACTION, _CONDITIONAL, NEGATED, SOFT, EXAMPLE)
+    ):
+        return ""
+    if m["ban"]:
+        return "deny"
+    if not m["format"] or not m["unit"]:
+        return ""
+    try:
+        unit(m["unit"])
+    except ValueError:
+        return ""
+    return "target"
 
 
 def scalar_destination(before: str, after: str) -> str:
@@ -950,7 +990,10 @@ class Contracts:
                     # Store and report can both be nouns. Require a complete
                     # directive and never upgrade an existing input to a target.
                     direct = (
-                        report_role(line, name) or reduction_role(line, name) or share_role(line, name)
+                        report_role(line, name)
+                        or reduction_role(line, name)
+                        or share_role(line, name)
+                        or resource_role(line, name)
                     )
                     if marked and not direct:
                         direct = scalar_destination(

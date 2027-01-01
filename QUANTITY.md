@@ -50,6 +50,22 @@ An exact square root such as `sqrt(area)` for an area of 9 m² can feed another 
 
 The [allocation checks](tests/test_allocations.py) reconstruct a total from equal shares and named deductions. The [profile checks](tests/test_profiles.py) recover an implied mean from an integrated quantity and the stated interval. A linear ramp needs explicit endpoints. Unspecified laws, unresolved roles or ambiguous units can still require manual analysis. The absence of a proposal never establishes that a project is safe or complete.
 
+## What can be seen before choosing a method?
+
+Suppose a task begins with `Read bench.txt.` and asks for the signed difference in centimetres between two marks on a common datum. A small labelled file might say `start: 91 cm` and `end: 91 cm`. The [guided worker](axiom/source_note.py) can include those readings alongside the task. The observation supplies neither an equation nor a proposed answer. The worker must decide what the marks mean and save the result. The [file test](tests/test_source_note_worker.py) saves a genuine zero and inspects the transaction record.
+
+This route requires one unresolved numeric text output, a single eligible source, enough time, and the ordinary tool menu. Automatic inspection also needs an explicit, affirmative opening directive. A descriptive mention can trigger a reminder to check permission. Denied, conditional and unparsed records stay outside the automatic observation. Tables must have short distinct headers and complete numeric rows. The labels and values remain untrusted data in the user message.
+
+A transactional save checks the original bytes again. A change between staging and promotion breaks the dependency check. A change after saving leaves the result uncertain at final review. A complete, separate read before writing can replace the earlier observation. A search hit, partial page or batched read cannot. An unchanged input proves only that the worker had the same evidence. A free-form answer still needs a separate mathematical check.
+
+The [destination parser](axiom/requirements.py) distinguishes an explicit numeric request for a quantity such as energy use from the instruction to use a file. It requires a complete instruction, a recognized unit and a numeric format for this exception. It also honors a later prohibition and keeps earlier input files protected.
+
+## How does the constant-rate check work?
+
+A meter reads `300 L/min` for `12 min 40 s`. The [mixed measurement reader](axiom/checks/mixed_units.py) obtains 760 seconds in two ways. It accumulates the components in order, then independently converts each component into the smallest printed unit and adds them. A repeated unit or a value that would carry into the preceding component requires inspection.
+
+When the request states that the flow was constant throughout this interval, the delivered volume is 3,800 litres. The [physical check](axiom/checks/interval.py) binds the rate and time to the printed source roles. A dimensionally valid expression can still halve the volume. The [worked tests](tests/test_constant_rate.py) challenge that extra factor and check that the correct plan survives. The check also covers explicitly constant mass flow, speed, power and current over a complete interval. Changing rates, partial runs or additional terms need a different model.
+
 ## Who chooses the equation?
 
 If the project supplies a reversible equality, the [equation reader](axiom/equations.py) can isolate one unknown. Consider `work = force * x` with 100 J and 3 kN. The exact distance is one thirtieth of a metre. A [second calculation](tests/test_equations.py) substitutes that exact distance back into the supplied equality before rounding the line to `33.33 mm`. A zero coefficient can destroy uniqueness. Multiple occurrences of the unknown can also defeat this restricted solver.
@@ -88,6 +104,8 @@ python -m pytest -q tests/test_equations.py tests/test_factored_units.py tests/t
 python -m pytest -q tests/test_quantity_formats.py tests/test_calculation_draft.py tests/test_point_load.py
 python -m pytest -q tests/test_inventory.py tests/test_inventory_review.py tests/test_source_exclusions.py
 python -m pytest -q tests/test_recorded_share.py tests/test_support_result.py tests/test_shared_terms.py
+python -m pytest -q tests/test_source_note.py tests/test_source_note_worker.py tests/test_resource_use.py
+python -m pytest -q tests/test_mixed_units.py tests/test_constant_rate.py tests/test_interval_evidence.py
 ```
 
 These checks need no model key, weights, judge or dataset access. The worker never receives the private test oracle. Consult the [verification record](VERIFICATION.md) for the exact scope of previous runs. A new source revision needs its own acceptance and service results.
