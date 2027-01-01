@@ -20,6 +20,8 @@ The [review record](axiom/checks/review_binding.py) retains the request, selecte
 
 The closing audit adds the governing source IDs and keeps superseded readings as alternatives. A verified receipt requires those annotations, the approved output path and the digest of the reopened bytes. These comparisons check consistency within a task. The worker also reads the source files again to detect external edits. See the [equal input example](tests/test_review_binding.py) and [revision and save tests](tests/test_review_lineage.py).
 
+The [closing review](tests/test_review_close.py) temporarily marks every record unconfirmed while it reopens files. It can compare the saved bytes during this step. A receipt stays unavailable until the source and output digests agree and the complete review finishes. Cancellation leaves the records unconfirmed.
+
 ## Does a directory listing count as evidence?
 
 It can locate a source. A calculation still needs the file contents. The [directory reader](axiom/inventory.py) prioritizes visible files named in the brief, excludes forbidden paths and reports whether the scan was partial. Use `folder` to narrow the search and `find` for a literal path fragment. To request another page, keep the filters and pass the returned `next` as `start` along with the returned `sha256`. The stamp describes the search and file metadata. It cannot establish that file contents are unchanged.
@@ -67,6 +69,18 @@ This route requires one unresolved numeric text output, a single eligible source
 A transactional save checks the original bytes again. A change between staging and promotion breaks the dependency check. A change after saving leaves the result uncertain at final review. A complete, separate read before writing can replace the earlier observation. A search hit, partial page or batched read cannot. An unchanged input proves only that the worker had the same evidence. A free-form answer still needs a separate mathematical check.
 
 The [destination parser](axiom/requirements.py) distinguishes an explicit numeric request for a quantity such as energy use from the instruction to use a file. It requires a complete instruction, a recognized unit and a numeric format for this exception. It also honors a later prohibition and keeps earlier input files protected.
+
+## How much did the reading fall?
+
+A feeder register gives the starting power as 2 kW and the final power as 1,850 W. A drop relative to the start is 7.5%. Dividing by the final value answers a different question.
+
+```text
+Read feeder.txt. Calculate the drop in power from inlet to outlet as a percentage of inlet. Write the result in % to loss.txt as a bare number.
+```
+
+With `inlet: 2 kW` and `outlet: 1850 W` on separate lines, the reviewer sees the two readings, direction, reference and expression before deciding whether to save `7.5`. The [independent check](axiom/relative.py) multiplies the start by the remaining fraction. It must recover exactly 1,850 W before display rounding. An increase uses the starting amount plus the stated gain. A request for signed percentage change still gives a negative answer for a fall.
+
+The starting value must be positive. Reversed movements, incompatible units, mismatched references and ambiguous records get no automatic proposal. A stated scale of 0 to 100 also limits the answer to that interval. The [register tests](tests/test_relative_records.py) use near-identical asset identifiers and superseded rows. The [worker tests](tests/test_relative_delivery.py) check approval and the effect of an intervening edit that leaves the percentage unchanged.
 
 ## How does the constant-rate check work?
 
@@ -130,7 +144,8 @@ On revision, the right reaction increases from 3.5 to 5.25 kN and the left falls
 Use the [offline setup](README.md#start-offline) with CPython 3.12. Run from the repository root.
 
 ```bash
-python -m pytest -q tests/test_review_binding.py tests/test_review_lineage.py
+python -m pytest -q tests/test_review_binding.py tests/test_review_lineage.py tests/test_review_close.py
+python -m pytest -q tests/test_relative_change.py tests/test_relative_records.py tests/test_relative_delivery.py
 python -m pytest -q tests/test_initial_reads.py tests/test_read_history.py tests/test_read_recovery.py tests/test_first_draft.py
 python -m pytest -q tests/test_rate_tables.py tests/test_history_checks.py tests/test_history_delivery.py
 python -m pytest -q tests/test_numeric_format.py tests/test_numeric_delivery.py

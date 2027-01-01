@@ -39,6 +39,7 @@ from .project import Project, complete
 from .quantity_language import LEADING, SOURCE, clauses
 from .rate_history import History, HistoryBrief
 from .reductions import Reduction, destination_line, expand, requested_unit
+from .relative import RelativeChange, relative
 from .render import display
 from .repair import Regression, merge_versions
 from .requirements import Contracts, destination
@@ -88,6 +89,7 @@ class Request:
     network: Network | None = None
     reduction: (
         Reduction
+        | RelativeChange
         | Allocation
         | RecordedShare
         | Profile
@@ -131,8 +133,14 @@ def request(c: Contracts) -> Request | None:
         return None
     start = SOURCE.fullmatch(parts[0])
     method = _METHOD.fullmatch(parts[1])
-    out = destination_line(parts[2])
-    if not start or not method or not out:
+    if not start or not method:
+        return None
+    # The selector belongs to the source binding, independent of the law.
+    output = parts[2]
+    if directed := relative(method["direct"], output):
+        interpretation, output = directed
+    out = destination_line(output)
+    if not out:
         return None
     if method["key"] and method["key"].lower() not in _IDENTITIES:
         return None
@@ -603,7 +611,16 @@ class Offer:
                     {"basis": self.spec.reduction.basis()}
                     if isinstance(
                         self.spec.reduction,
-                        (Profile, Vector, Equation, SupportResult, RecordedShare, Interval, History),
+                        (
+                            Profile,
+                            Vector,
+                            Equation,
+                            SupportResult,
+                            RecordedShare,
+                            Interval,
+                            History,
+                            RelativeChange,
+                        ),
                     )
                     else {}
                 ),

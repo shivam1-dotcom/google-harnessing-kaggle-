@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 
 from .evidence import ZERO, exact_convert, exact_unit
+from .relative import relative
 from .scalar_syntax import _NEGATION, _RESERVED, NAME, PATH, SCALAR, UNIT
 
 _LABELS = r"arithmetic mean|average|sum|product"
@@ -268,6 +269,8 @@ def inline(line):
     method = "Find the " + m[2]
     reduction = Reduction.parse(method)
     output = m[1] + " the result " + m[3]
+    if not reduction and (directed := relative(method, output)):
+        reduction, output = directed
     target = destination_line(output)
     if (
         not reduction
@@ -281,8 +284,8 @@ def inline(line):
 
 
 def reduction_role(line: str, name: str) -> str:
-    """'From' names an operand in a signed change, not a source path."""
-    if len(line) > 900 or "change" not in line.lower():
+    """Resolve 'from' as a measured operand only in a complete instruction."""
+    if len(line) > 900 or not re.search(r"\b(?:change|from)\b", line, re.I):
         return ""
     directive, denied = _NEGATION.subn("", " ".join(line.split()).removesuffix("."), count=1)
     match = inline(directive)
