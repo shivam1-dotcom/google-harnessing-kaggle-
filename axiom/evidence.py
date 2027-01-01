@@ -14,6 +14,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
 from decimal import Context, Decimal, Inexact, InvalidOperation
 from fractions import Fraction
+from math import isqrt
 from typing import Literal
 
 Kind = Literal["observed", "inferred", "assumption", "unknown"]
@@ -556,10 +557,30 @@ def expression(text: str) -> tuple[ast.AST, tuple[str, ...]]:
         ast.USub,
         ast.UAdd,
         ast.Pow,
+        ast.Call,
     )
     if any(not isinstance(n, allowed) for n in nodes):
         raise ValueError("use arithmetic only")
-    return node, tuple(sorted({n.id for n in nodes if isinstance(n, ast.Name)}))
+    # sqrt is a unary arithmetic primitive. Never resolve a callable, even
+    # when a field happens to be named sqrt. Require its literal spelling.
+    functions = set()
+    for term in nodes:
+        if not isinstance(term, ast.Call):
+            continue
+        if (
+            not isinstance(term.func, ast.Name)
+            or term.func.id != "sqrt"
+            or len(term.args) != 1
+            or term.keywords
+            or "," in text
+            or not re.match(r"sqrt[ \t]*\(", ast.get_source_segment(text, term) or "")
+        ):
+            raise ValueError("use arithmetic only")
+        functions.add(term.func)
+    inputs = {n.id for n in nodes if isinstance(n, ast.Name) and n not in functions}
+    if functions and "sqrt" in inputs:
+        raise ValueError("ambiguous square root operand")
+    return node, tuple(sorted(inputs))
 
 
 def same_expression(left: str, right: str) -> bool:
@@ -609,6 +630,14 @@ def evaluate_exact(text: str, facts: dict[str, Quantity], target: str) -> Fracti
             case ast.UnaryOp(operand=a, op=op):
                 x, dx = visit(a)
                 return (-x if isinstance(op, ast.USub) else x), dx
+            case ast.Call(func=ast.Name(id="sqrt"), args=[arg]):
+                x, dx = visit(arg)
+                if x < 0 or any(power % 2 for power in dx):
+                    raise ValueError("square root needs a nonnegative value and even unit powers")
+                n, d = isqrt(x.numerator), isqrt(x.denominator)
+                if n * n != x.numerator or d * d != x.denominator:
+                    raise ValueError("square root is not an exact ratio")
+                return bounded_ratio(Fraction(n, d)), tuple(power // 2 for power in dx)
             case ast.BinOp(left=a, right=b, op=op):
                 x, dx = visit(a)
                 y, dy = visit(b)

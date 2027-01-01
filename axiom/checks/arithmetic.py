@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from fractions import Fraction
+from math import isqrt
 
 from ..evidence import ZERO, Dimension, exact_unit
 
@@ -95,11 +96,24 @@ def evaluate_terms(
         nonlocal index
         token = tokens[index]
         index += 1
-        if token == "(":
+        radical = token == "sqrt" and tokens[index] == "("
+        if token == "(" or radical:
+            if radical:
+                if "sqrt" in values:
+                    raise ValueError("ambiguous root")
+                index += 1
             left = parse(1)
             if tokens[index] != ")":
                 raise ValueError("unclosed expression")
             index += 1
+            if radical:
+                # Test the integer product, since sqrt(n/d) = sqrt(n*d)/d.
+                product = left.value.numerator * left.value.denominator
+                root = isqrt(product)
+                dimensions = tuple(d // 2 for d in left.dimensions)
+                if root**2 != product or tuple(d * 2 for d in dimensions) != left.dimensions:
+                    raise ValueError("square root is not an exact quantity")
+                left = Term(Fraction(root, left.value.denominator), dimensions)
         elif token in ("+", "-"):
             operand = parse(3)
             left = operand if token == "+" else Term(-operand.value, operand.dimensions)
