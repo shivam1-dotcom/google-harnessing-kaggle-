@@ -239,6 +239,25 @@ def scope(c):
     return source, output, authorized
 
 
+def from_read(contracts, path, data, view):
+    """Retain only a digest after the worker itself inspected the whole input.
+
+    This performs no read. A mention or a partial view cannot supply a
+    dependency. Leave the existing authority and file checks in charge.
+    """
+    try:
+        eligible = scope(contracts)
+    except (ValueError, KeyError):
+        return None
+    if not eligible:
+        return None
+    source, output, authorized = eligible
+    if not authorized or source != path:
+        return None
+    version = sha(data)
+    return SourceNote(source, output, "", version) if complete_view(view, version) else None
+
+
 async def prepare(io, budget, policy):
     if policy not in {"C", "D", "E"} or budget.left - budget.reserve < 8 or io.written:
         return None

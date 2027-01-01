@@ -126,7 +126,7 @@ async def test_readings_preserved_by_real_worker_and_destination_reopened():
                 "Done.",
             ]
         ) as model,
-        server(model, "E") as url,
+        server(model, "E", injected={"AXIOM_SOURCE_NOTE": "1"}) as url,
     ):
         run = Evaluator(DATA, BASE + TEXT, model, real_storage=True)
         await run.run(url)

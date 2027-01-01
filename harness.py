@@ -338,6 +338,7 @@ class Worker:
         self.quantity_contract: quantity_request.Offer | None = None
         self.quantity_inspection: set[str] | None = None
         self.source_note: source_note.SourceNote | None = None
+        self.bind_requested_read = False
         self.quantity_revisited = False
         self.status_condition: StatusCondition | None = None
         self.status_requested = False
@@ -1074,10 +1075,19 @@ class Worker:
                 },
             )
             del self.recent_reads[24:]
-            if self.source_note and self.is_single_call and not self.io.written:
-                note = self.source_note.after_read(path, data, view)
-                if note is not self.source_note:
-                    self.refresh_note(note, view)
+            if self.is_single_call and not self.io.written:
+                if self.source_note:
+                    note = self.source_note.after_read(path, data, view)
+                    if note is not self.source_note:
+                        self.refresh_note(note, view)
+                elif self.bind_requested_read:
+                    # A digest must describe a complete observation that the
+                    # next model turn can actually see, even after redaction.
+                    note = source_note.from_read(self.contracts, path, data, view)
+                    if note:
+                        body = json.dumps(view, default=str, ensure_ascii=False)
+                        if clip(self.gateway.clean(body)) == body:
+                            self.source_note = note
             self.literal_queries += int("find" in view)
             self.pinned_continuations += int(bool(opts.get("sha256")) and opts.get("start", 1) > 1)
             if self.quantity_inspection is not None and path in self.quantity_contract.versions:
@@ -2769,10 +2779,13 @@ class Worker:
             and not self.printed
             and self.tools is self.standard
         ):
-            note = await source_note.prepare(self.io, self.budget, self.policy)
-            if note and self.gateway.clean(note.content) == note.content:
-                self.source_note = note
-                self.messages[1]["content"] += "\n\n" + note.content
+            if os.getenv("AXIOM_SOURCE_NOTE") == "1":
+                note = await source_note.prepare(self.io, self.budget, self.policy)
+                if note and self.gateway.clean(note.content) == note.content:
+                    self.source_note = note
+                    self.messages[1]["content"] += "\n\n" + note.content
+            else:
+                self.bind_requested_read = self.policy in {"C", "D", "E"}
             # Opt-in only. Keep the ordinary source note and task for a
             # model that requests the full menu instead of a calculation.
             await self.recover_calculation(initial=True)
@@ -2990,7 +3003,12 @@ class Worker:
             and not self.notice
             and not self.register_focus,
             "register_focus": self.register_focus,
-            "source_context": bool(self.source_note and self.source_note.version),
+            "source_context": bool(
+                self.source_note and self.source_note.version and not self.bind_requested_read
+            ),
+            "source_from_read": bool(
+                self.source_note and self.source_note.version and self.bind_requested_read
+            ),
             "source_reminder": bool(self.source_note and not self.source_note.version),
             "register_lookups": self.lookups,
             "literal_queries": self.literal_queries,

@@ -62,9 +62,9 @@ The [allocation checks](tests/test_allocations.py) reconstruct a total from equa
 
 ## What can be seen before choosing a method?
 
-Suppose a task begins with `Read bench.txt.` and asks for the signed difference in centimetres between two marks on a common datum. A small labelled file might say `start: 91 cm` and `end: 91 cm`. The [guided worker](axiom/source_note.py) can include those readings alongside the task. The observation supplies neither an equation nor a proposed answer. The worker must decide what the marks mean and save the result. The [file test](tests/test_source_note_worker.py) saves a genuine zero and inspects the transaction record.
+Suppose a task begins with `Read bench.txt.` and asks for the signed difference between two marks on a common datum. The file says `start: 91 cm` and `end: 91 cm`. On the ordinary guided path, the worker sees the task first. When it asks to read the entire file, the [read handler](axiom/source_note.py) keeps a file digest for the later save. This path requires one unresolved numeric text output and a single eligible, explicitly authorized source. A [worker test](tests/test_requested_read.py) checks the digest in the transaction journal and the zero in the saved file.
 
-This route requires one unresolved numeric text output, a single eligible source, enough time, and the ordinary tool menu. Automatic inspection also needs an explicit, affirmative opening directive. A descriptive mention can trigger a reminder to check permission. Denied, conditional and unparsed records stay outside the automatic observation. Tables must have short distinct headers and complete numeric rows. The labels and values remain untrusted data in the user message.
+Set `AXIOM_SOURCE_NOTE=1` to try including a short observation with the first message. This experiment is disabled by default. It needs adequate time and the ordinary tool menu. A descriptive mention can trigger a reminder to check permission. Denied, conditional and unparsed records stay outside automatic observation. Tables need short distinct headers and complete numeric rows. The labels and values are untrusted data. The [opt-in tests](tests/test_source_note_worker.py) check which observations and reminders the model receives.
 
 A transactional save checks the original bytes again. A change between staging and promotion breaks the dependency check. A change after saving leaves the result uncertain at final review. A complete, separate read before writing can replace the earlier observation. A search hit, partial page or batched read cannot. An unchanged input proves only that the worker had the same evidence. A free-form answer still needs a separate mathematical check.
 
@@ -146,6 +146,7 @@ Use the [offline setup](README.md#start-offline) with CPython 3.12. Run from the
 ```bash
 python -m pytest -q tests/test_review_binding.py tests/test_review_lineage.py tests/test_review_close.py
 python -m pytest -q tests/test_relative_change.py tests/test_relative_records.py tests/test_relative_delivery.py
+python -m pytest -q tests/test_requested_read.py tests/test_source_note.py tests/test_source_note_worker.py
 python -m pytest -q tests/test_initial_reads.py tests/test_read_history.py tests/test_read_recovery.py tests/test_first_draft.py
 python -m pytest -q tests/test_rate_tables.py tests/test_history_checks.py tests/test_history_delivery.py
 python -m pytest -q tests/test_numeric_format.py tests/test_numeric_delivery.py

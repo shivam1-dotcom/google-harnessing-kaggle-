@@ -8,6 +8,8 @@ from axiom.io import sha
 from tests.simulator import Evaluator, Model, call, server
 from tests.test_source_note import ASK, CHANGED, DEST, FILES, MENTION, SAME, SOURCE, TABLE
 
+ENABLED = {"AXIOM_SOURCE_NOTE": "1"}
+
 
 def save(value="0", ident="submit"):
     return call("write_file", dict(path="change.txt", content=value + "\n"), ident)
@@ -23,7 +25,7 @@ def finish(*steps):
 
 @pytest.mark.asyncio
 async def test_first_decision_is_user_data_and_zero_reaches_real_storage():
-    async with Model(finish([save()])) as model, server(model, "E") as url:
+    async with Model(finish([save()])) as model, server(model, "E", injected=ENABLED) as url:
         run = Evaluator(FILES, ASK, model, real_storage=True)
         await run.run(url)
     req = model.seen[0]
@@ -71,7 +73,7 @@ async def test_control_ambiguous_and_held_inputs(
 
     async with (
         Model(finish(inspect)) as model,
-        server(model, policy, injected={"AXIOM_INTERFACE": interface}) as url,
+        server(model, policy, injected={**ENABLED, "AXIOM_INTERFACE": interface}) as url,
     ):
         run = Evaluator(provided, request_text, model)
         await run.run(url)
@@ -92,7 +94,10 @@ async def test_control_ambiguous_and_held_inputs(
 @pytest.mark.asyncio
 async def test_explicit_review_preserves_priority():
     text = "Read stand.txt. Calculate thrust = pressure * piston. Write thrust in N to force.txt as a number only."
-    async with Model([[call("save_result", {}, "approve")]]) as model, server(model, "E") as url:
+    async with (
+        Model([[call("save_result", {}, "approve")]]) as model,
+        server(model, "E", injected=ENABLED) as url,
+    ):
         run = Evaluator({"/app/stand.txt": b"pressure: 450 kPa\npiston: 84 cm2\n"}, text, model)
         await run.run(url)
     end = run.logs[-1]
@@ -119,7 +124,7 @@ async def test_only_a_separate_complete_read_can_replace_stale_evidence(event):
     steps = [change]
     if event in {"complete", "find", "offset", "batch"}:
         steps.append([save("3", "next")])
-    async with Model(finish(*steps)) as model, server(model, "E") as url:
+    async with Model(finish(*steps)) as model, server(model, "E", injected=ENABLED) as url:
         run = Evaluator(FILES, ASK, model)
         await run.run(url)
     assert run.logs[-1]["source_context"]
@@ -146,7 +151,7 @@ async def test_change_at_commit_stops_real_promotion():
                 self.backing_file(SOURCE).write_bytes(CHANGED)
             return await super().promote(command)
 
-    async with Model(finish([save()])) as model, server(model, "E") as url:
+    async with Model(finish([save()])) as model, server(model, "E", injected=ENABLED) as url:
         run = Race(FILES, ASK, model, real_storage=True)
         await run.run(url)
     assert run.attempted and DEST not in run.memory.files and not run.memory.promoted
@@ -159,7 +164,10 @@ async def test_late_change_is_reported_without_destroying_an_existing_delivery()
         run.memory.files[SOURCE] = CHANGED
         return "All clear."
 
-    async with Model(finish([save()], after_write)) as model, server(model, "E") as url:
+    async with (
+        Model(finish([save()], after_write)) as model,
+        server(model, "E", injected=ENABLED) as url,
+    ):
         run = Evaluator(FILES, ASK, model)
         answer = await run.run(url)
     assert run.memory.files[DEST] == b"0\n" and run.memory.files[SOURCE] == CHANGED
