@@ -1,6 +1,6 @@
 # AxiomForge X
 
-**Experimental calculation branch.** [Trace a decision](QUANTITY.md) from a governing record through independent recalculation and a verified save. The platform results in the verification guide apply to their named revisions.
+**Experimental integration branch.** [Trace a decision](QUANTITY.md) from directory discovery and a governing record through independent recalculation and a verified save. The platform results in the verification guide apply to their named revisions.
 
 A single-worker harness for [Physical-Engineering’s Last Exam](https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3). It looks for an error that ordinary reconciliation can miss. A calculation, a consistent workbook and a convincing memo can all depend on the same superseded drawing.
 

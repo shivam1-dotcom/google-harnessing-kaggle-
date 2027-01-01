@@ -12,6 +12,12 @@ The [register test](tests/test_quantity_dispatch.py) requests energy from force 
 
 A prose reply, an argument overriding the number or a batch of calls cannot approve that proposal. A reviewer can inspect the files with `show_tools` and `read_file`. Once all named sources have been seen in full, the worker can offer one fresh decision if the calculation, versions and format still match. [Expanding the menu](tests/test_quantity_obligation.py) retains the original numerical and file constraints. There is no implicit approval.
 
+## Does a directory listing count as evidence?
+
+It can locate a source. A calculation still needs the file contents. The [directory reader](axiom/inventory.py) prioritizes visible files named in the brief, excludes forbidden paths and reports whether the scan was partial. Use `folder` to narrow the search and `find` for a literal path fragment. To request another page, keep the filters and pass the returned `next` as `start` along with the returned `sha256`. The stamp describes the search and file metadata. It cannot establish that file contents are unchanged.
+
+The [worker test](tests/test_inventory_review.py) reads an 8 km route, searches across two pages of a 209-file directory and reads a speed of 16 m/s. A successful search preserves the first reading without counting as the second. The worker computes 8,000 / 16 = 500 seconds and reopens the review only after fresh reads confirm the proposal. One explicit approval saves the result. A different route of 3 km with the same file size and modification time invalidates the original decision. A failed page request ends that inspection. The ordinary tools remain available.
+
 ## Which evidence does each check add?
 
 | Question | Evidence | Remaining limitation |
@@ -80,6 +86,8 @@ python -m pytest -q tests/test_quantity_language.py tests/test_allocations.py te
 python -m pytest -q tests/test_exact_root.py tests/test_root_reporting.py tests/test_vectors.py
 python -m pytest -q tests/test_equations.py tests/test_factored_units.py tests/test_compound_dimensions.py
 python -m pytest -q tests/test_quantity_formats.py tests/test_calculation_draft.py tests/test_point_load.py
+python -m pytest -q tests/test_inventory.py tests/test_inventory_review.py tests/test_source_exclusions.py
+python -m pytest -q tests/test_recorded_share.py tests/test_support_result.py tests/test_shared_terms.py
 ```
 
 These checks need no model key, weights, judge or dataset access. The worker never receives the private test oracle. Consult the [verification record](VERIFICATION.md) for the exact scope of previous runs. A new source revision needs its own acceptance and service results.
