@@ -5,7 +5,7 @@ import json
 import pytest
 
 from tests.simulator import Evaluator, Model, call, server
-from tests.test_calculation_draft import DATA, DEST, FIRST, SECOND, SRC, TASK, names, propose
+from tests.test_calculation_draft import DATA, DEST, FIRST, RECOVERY, SECOND, SRC, TASK, names, propose
 from tests.test_read_history import ARM, BOTH, TWO, read
 
 
@@ -23,7 +23,7 @@ async def test_repeated_full_reads_allow_one_review(policy, split, real):
     steps.extend(
         [propose(FIRST, "first"), propose(SECOND, "second"), [call("save_result", {}, "approve")]]
     )
-    async with Model(steps) as model, server(model, policy) as url:
+    async with Model(steps) as model, server(model, policy, injected=RECOVERY) as url:
         run = Evaluator(data, task, model, real_storage=real)
         answer = await run.run(url)
     assert run.memory.files.get(DEST) == b"2.5\n"
@@ -94,7 +94,7 @@ async def test_repeated_reads_cannot_approve_without_a_matching_review(variant):
         return [call("save_result", {"amount": 2.5} if variant == "override" else {}, "test")]
 
     steps = [read(), read(ident="two"), first, second, review, "Hold.", "No change.", "Stop."]
-    async with Model(steps) as model, server(model, "E") as url:
+    async with Model(steps) as model, server(model, "E", injected=RECOVERY) as url:
         runner = Evaluator(dict(DATA), TASK, model)
         await runner.run(url)
     assert not runner.memory.promoted
@@ -109,7 +109,10 @@ async def test_repeated_reads_cannot_approve_without_a_matching_review(variant):
 
 @pytest.mark.asyncio
 async def test_original_text_only_rescue_is_identifiable():
-    async with Model(["First.", "Second.", "Not sure."]) as model, server(model, "C") as url:
+    async with (
+        Model(["First.", "Second.", "Not sure."]) as model,
+        server(model, "C", injected=RECOVERY) as url,
+    ):
         runner = Evaluator(dict(DATA), TASK, model)
         await runner.run(url)
     last = runner.logs[-1]

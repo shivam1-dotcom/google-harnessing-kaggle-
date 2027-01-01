@@ -2396,6 +2396,8 @@ class Worker:
                 or os.getenv("AXIOM_EARLY_DRAFT", "0") != "1"
             ):
                 return False
+        elif os.getenv("AXIOM_RECOVERY_DRAFT", "0") != "1":
+            return False
         elif repeated_reads:
             if self.reviewed or not self.initial_reads.repeated(
                 self.rounds, self.budget.tools, self.contracts.sources

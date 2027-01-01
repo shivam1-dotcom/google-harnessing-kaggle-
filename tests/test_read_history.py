@@ -5,7 +5,7 @@ import json
 import pytest
 
 from tests.simulator import Evaluator, Model, call, server
-from tests.test_calculation_draft import DATA, DEST, SRC, TASK, names
+from tests.test_calculation_draft import DATA, DEST, RECOVERY, SRC, TASK, names
 
 ARM = "/app/arm.txt"
 TWO = TASK.replace("rig.txt", "rig.txt and arm.txt")
@@ -20,7 +20,10 @@ def read(path=SRC, ident="one", **opts):
 @pytest.mark.parametrize("policy,interface", [("B", "guided"), ("C", "full"), ("E", "full")])
 async def test_no_intervention_changes_the_control(policy, interface):
     steps = [read(), read("rig.txt", "two")]
-    async with Model(steps) as m, server(m, policy, injected={"AXIOM_INTERFACE": interface}) as url:
+    async with (
+        Model(steps) as m,
+        server(m, policy, injected={**RECOVERY, "AXIOM_INTERFACE": interface}) as url,
+    ):
         runner = Evaluator(DATA, TASK, m)
         await runner.run(url)
     log = runner.logs[-1]
@@ -79,7 +82,7 @@ async def test_no_recovery_after_incomplete_or_ineligible_prefix(variant):
         task = TASK.replace("Find", "Only if authorized, find")
     script.extend([read(ident=str(i), **read_opts) for i in range(4)])
     script += ["HOLD."] * 3
-    async with Model(script) as model, server(model, "E") as url:
+    async with Model(script) as model, server(model, "E", injected=RECOVERY) as url:
         runner = Evaluator(data, task, model)
         await runner.run(url)
     log = runner.logs[-1]

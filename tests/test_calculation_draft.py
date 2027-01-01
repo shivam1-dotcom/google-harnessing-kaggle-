@@ -10,6 +10,7 @@ from axiom.checks.variation import supports
 from tests.memory import project
 from tests.simulator import Evaluator, Model, call, server
 
+RECOVERY = {"AXIOM_RECOVERY_DRAFT": "1"}
 SRC = "/app/rig.txt"
 DEST = "/app/work.txt"
 DATA = {SRC: b"springRate: 20 N/m\ntravel: 500 mm\n"}
@@ -40,7 +41,7 @@ async def test_unwritten_result_is_reviewed_from_scratch(policy):
         [call("save_result", {}, "approval")],
         "Stop.",
     ]
-    async with Model(script) as m, server(m, policy) as url:
+    async with Model(script) as m, server(m, policy, injected=RECOVERY) as url:
         runner = Evaluator(dict(DATA), TASK, m, real_storage=True)
         final = await runner.run(url)
     log = runner.logs[-1]
@@ -122,7 +123,7 @@ async def test_no_approval_survives_a_scope_change(event):
         return approve
 
     script = ["Draft.", "Ready.", first, second, third, "Stop.", "End."]
-    async with Model(script) as m, server(m, "D") as url:
+    async with Model(script) as m, server(m, "D", injected=RECOVERY) as url:
         runner = Evaluator(dict(DATA), TASK, m, real_storage=True)
         await runner.run(url)
     log = runner.logs[-1]
@@ -149,7 +150,7 @@ async def test_no_loop_or_replacement_after_existing_work(kind):
         task = task.replace(TASK.split(". ")[1], "Calculate stored = springRate*travel**2/2")
     if kind == "tool":
         script[0] = [call("read_file", {"path": "rig.txt"}, "seen")]
-    async with Model(script) as m, server(m, "E") as url:
+    async with Model(script) as m, server(m, "E", injected=RECOVERY) as url:
         runner = Evaluator(dict(DATA), task, m, real_storage=True)
         await runner.run(url)
     assert DEST not in runner.memory.files
