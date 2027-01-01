@@ -24,6 +24,7 @@ from .checks.arithmetic import display_value, recalculate
 from .checks.lumped import Group, Network
 from .checks.profile import Profile
 from .checks.sources import DRAFT, STALE, subject
+from .checks.vector import Vector
 from .evidence import describe, exact_convert, exact_unit, expression
 from .forms import COLUMN, ENTITY, catalogued, extension, index, positive_inputs
 from .io import sha
@@ -36,6 +37,7 @@ from .requirements import Contracts, destination
 from .scalar_syntax import LITERAL, NAME, PATH, SCALAR, UNIT, verbal_formula
 from .symbols import bind
 from .upstream import tool
+from .vectors import vector
 
 SAVE = tool(
     "save_result",
@@ -79,7 +81,7 @@ class Request:
     places: int | None
     selector: tuple[str, str] | None
     network: Network | None = None
-    reduction: Reduction | Allocation | Profile | None = None
+    reduction: Reduction | Allocation | Profile | Vector | None = None
 
 
 def request(c: Contracts) -> Request | None:
@@ -96,7 +98,7 @@ def request(c: Contracts) -> Request | None:
     text = " ".join(c.instruction.split()).removesuffix(".")
     parts = expand(re.split(r"(?:\.\s+|;\s*)", text))
     interpretation = None
-    if parsed := distribution(parts) or profile(parts):
+    if parsed := distribution(parts) or profile(parts) or vector(parts):
         interpretation, line = parsed
         parts = [parts[0], f"Compute {interpretation.kind} = {interpretation.formula}", line]
     if len(parts) != 3:
@@ -265,7 +267,7 @@ def calculate(c, blocks, spec):
     if not candidate:
         raise ValueError("incomplete register")
     catalog, readings = candidate
-    if isinstance(spec.reduction, (Allocation, Profile)) and len(catalog) != len(names):
+    if isinstance(spec.reduction, (Allocation, Profile, Vector)) and len(catalog) != len(names):
         raise ValueError("review additional quantities outside the requested balance")
     aliases = {}
     for name in names:
@@ -279,6 +281,12 @@ def calculate(c, blocks, spec):
         catalog[key]["field"] = name
         aliases[name] = key
     inputs = [readings[k] for k in aliases.values()]
+    if isinstance(spec.reduction, Vector):
+        frames = {row["frame"] for row in inputs}
+        if len(frames) != 1 or (len(c.sources) > 1 and "" in frames):
+            raise ValueError("confirm a common frame before combining coordinates")
+        for row in inputs:
+            catalog[row["key"]]["frame"] = row["frame"]
     if {loc["path"] for row in inputs for loc in row["sources"]} != c.sources:
         raise ValueError("unaccounted source")
     binding = bind(spec.formula, aliases)
@@ -396,7 +404,9 @@ class Offer:
             target = display_value(exact, spec.places)
             if spec.network:
                 agrees = agrees and spec.network.matches(target)
-            if spec.reduction:
+            if isinstance(spec.reduction, Vector):
+                agrees = agrees and spec.reduction.confirms(self.fields, spec.unit, exact, spec.places)
+            elif spec.reduction:
                 agrees = agrees and spec.reduction.confirms(self.fields, spec.unit, exact)
         except (ArithmeticError, KeyError, ValueError, TypeError):
             return result(
@@ -471,7 +481,7 @@ class Offer:
                 "expression": self.spec.formula,
                 **(
                     {"basis": self.spec.reduction.basis()}
-                    if isinstance(self.spec.reduction, Profile)
+                    if isinstance(self.spec.reduction, (Profile, Vector))
                     else {}
                 ),
                 **({"assumption": self.spec.network.description()} if self.spec.network else {}),
@@ -511,7 +521,9 @@ class Offer:
             line = f"Verified {self.spec.target} rounded to {self.spec.places} decimal places as {value} {self.spec.unit} using {self.spec.formula}."
         if self.spec.network:
             line += " Checked by pairwise reduction for " + self.spec.network.description() + "."
-        if self.spec.reduction:
+        if isinstance(self.spec.reduction, Vector):
+            line += " Checked the squared magnitude against the original coordinates."
+        elif self.spec.reduction:
             line += " Checked the balance against the named measurements."
         return line
 
