@@ -22,10 +22,12 @@ from .checks import State, result
 from .checks.allocation import Allocation
 from .checks.arithmetic import display_value, recalculate
 from .checks.lumped import Group, Network
+from .checks.profile import Profile
 from .checks.sources import DRAFT, STALE, subject
 from .evidence import describe, exact_convert, exact_unit, expression
 from .forms import COLUMN, ENTITY, catalogued, extension, index, positive_inputs
 from .io import sha
+from .profiles import profile
 from .project import Project, complete
 from .reductions import Reduction, destination_line, expand, requested_unit
 from .render import display
@@ -77,7 +79,7 @@ class Request:
     places: int | None
     selector: tuple[str, str] | None
     network: Network | None = None
-    reduction: Reduction | Allocation | None = None
+    reduction: Reduction | Allocation | Profile | None = None
 
 
 def request(c: Contracts) -> Request | None:
@@ -93,10 +95,10 @@ def request(c: Contracts) -> Request | None:
         return None
     text = " ".join(c.instruction.split()).removesuffix(".")
     parts = expand(re.split(r"(?:\.\s+|;\s*)", text))
-    allocation = None
-    if parsed := distribution(parts):
-        allocation, line = parsed
-        parts = [parts[0], "Compute share = " + allocation.formula, line]
+    interpretation = None
+    if parsed := distribution(parts) or profile(parts):
+        interpretation, line = parsed
+        parts = [parts[0], f"Compute {interpretation.kind} = {interpretation.formula}", line]
     if len(parts) != 3:
         return None
     start = _SOURCE.fullmatch(parts[0])
@@ -121,7 +123,7 @@ def request(c: Contracts) -> Request | None:
         return None
     target = method["target"] or method["field"] or "result"
     formula = method["formula"] or method["field"]
-    reduction = allocation or Reduction.parse(method["direct"])
+    reduction = interpretation or Reduction.parse(method["direct"])
     if reduction:
         formula = reduction.formula
         target = reduction.kind
@@ -263,8 +265,8 @@ def calculate(c, blocks, spec):
     if not candidate:
         raise ValueError("incomplete register")
     catalog, readings = candidate
-    if isinstance(spec.reduction, Allocation) and len(catalog) != len(names):
-        raise ValueError("review additional stock, reserves or withdrawals")
+    if isinstance(spec.reduction, (Allocation, Profile)) and len(catalog) != len(names):
+        raise ValueError("review additional quantities outside the requested balance")
     aliases = {}
     for name in names:
         (key,) = (
@@ -369,6 +371,17 @@ class Offer:
         """Compare one reopened line without using the worker's renderer or parser."""
         spec = self.spec
         try:
+            if spec.reduction and spec.formula != spec.reduction.formula:
+                return result(
+                    "requested_quantity/" + spec.path,
+                    State.FAIL,
+                    "expression differs from the operation bound to the task",
+                    spec.reduction.formula,
+                    unit=spec.unit,
+                    evidence=tuple(sorted(self.versions)),
+                    outputs=(spec.path,),
+                    reason="Restore the named measurements, order and factors before calculating.",
+                )
             exact = recalculate(spec.formula, self.fields, spec.unit)
             answer = self.project.facts["result"]
             agrees = answer.unit == spec.unit and answer.magnitude == exact
@@ -376,11 +389,7 @@ class Offer:
             if spec.network:
                 agrees = agrees and spec.network.matches(target)
             if spec.reduction:
-                agrees = (
-                    agrees
-                    and spec.formula == spec.reduction.formula
-                    and spec.reduction.confirms(self.fields, spec.unit, exact)
-                )
+                agrees = agrees and spec.reduction.confirms(self.fields, spec.unit, exact)
         except (ArithmeticError, KeyError, ValueError, TypeError):
             return result(
                 "requested_quantity/" + spec.path,
@@ -451,6 +460,11 @@ class Offer:
                 "sources": fields,
                 "quantity": self.spec.target,
                 "expression": self.spec.formula,
+                **(
+                    {"basis": self.spec.reduction.basis()}
+                    if isinstance(self.spec.reduction, Profile)
+                    else {}
+                ),
                 **({"assumption": self.spec.network.description()} if self.spec.network else {}),
                 "before_display": canonical_measurement(answer.magnitude, answer.unit),
                 "units": self.spec.unit,
