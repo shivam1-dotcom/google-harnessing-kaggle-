@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 
 import taskbridge
-from axiom import quantity_request
+from axiom import calculation_draft, quantity_request
 from axiom.apps import Applications
 from axiom.cell_scope import requires_literals
 from axiom.checks import State, result
@@ -22,6 +22,7 @@ from axiom.checks.engineering import invariant
 from axiom.checks.files import inspect_file, select_rows, summary
 from axiom.checks.printed import PrintedPhrases
 from axiom.checks.relations import ASSUMPTION, Product
+from axiom.checks.variation import supports
 from axiom.control import Budget, Exhausted, StopRule
 from axiom.converted import Conflict, ConversionHold, Converted, converted_offer
 from axiom.delivery import FinalReads, PendingFiles, collect
@@ -341,6 +342,12 @@ class Worker:
         self.quantity_response: str | None = None
         self.quantity_saved = False
         self.quantity_verified = False
+        self.draft: calculation_draft.Draft | None = None
+        self.first_proposal: quantity_request.Offer | None = None
+        self.draft_started = False
+        self.draft_review = False
+        self.draft_agreement = False
+        self.draft_accepted = False
         self.conditional_outputs = ()
         self.proposed_schedule: ProposedSchedule | None = None
         self.schedule_offered = False
@@ -775,6 +782,9 @@ class Worker:
         ] + [SHOW]
 
     def expand(self):
+        self.draft = None
+        self.first_proposal = None
+        self.draft_review = False
         self.quantity_offer = None
         self.pending_method = None
         self.proposed_schedule = None
@@ -872,6 +882,8 @@ class Worker:
             raise ValueError(self.status_condition.guide())
         if self.quantity_offer and not self.is_single_call:
             raise ValueError("review one result in a single call")
+        if self.draft and not self.is_single_call:
+            raise ValueError("propose or review a single method at a time")
         if (self.field_pending or self.hold_pending) and not self.is_single_call:
             raise ValueError("review the field in a single action")
         if self.selection and not self.is_single_call:
@@ -881,7 +893,7 @@ class Worker:
         if name not in {"read_file", "session_state"}:
             self.quantity_inspection = None
         if name == "show_tools":
-            if self.quantity_offer and not self.quantity_revisited:
+            if self.quantity_offer and self.quantity_contract and not self.quantity_revisited:
                 self.quantity_inspection = set()
             self.expand()
             menu = {"available": [t["function"]["name"] for t in self.tools]}
@@ -898,6 +910,8 @@ class Worker:
             return menu
         if self.gateway.key in application_json(args):
             raise ValueError("credential in proposed task action")
+        if name == "draft_result":
+            return await self.try_draft(args)
         if self.measurement_offer and name == "write_file":
             raise ValueError("use show_tools before composing a different delivery")
         if name == "save_measurement":
@@ -1178,6 +1192,16 @@ class Worker:
             guard = self.retain
             if quantity:
                 # Consent applies only to this proposal and its source versions.
+                if quantity.spec.proposed:
+                    if (
+                        not self.draft
+                        or not self.draft_agreement
+                        or quantity is not self.first_proposal
+                    ):
+                        raise ValueError("missing separate calculation review")
+                    self.draft_accepted = True
+                    self.quantity_contract = quantity
+                    self.standard = [t for t in self.standard if t["function"]["name"] != "bash"]
                 self.expand()
                 versions = quantity.versions
 
@@ -2271,6 +2295,81 @@ class Worker:
         )
         return True
 
+    async def recover_calculation(self):
+        """Can one more focused review rescue a missing deliverable?"""
+        if (
+            self.interface != "guided"
+            or self.policy not in {"C", "D", "E"}
+            or self.session.mcp_servers
+            or self.session.cancelled.is_set()
+            or self.session.instruction != self.contracts.instruction
+            or self.rounds != 2
+            or not self.reviewed
+            or self.budget.tools
+            or self.output_recoveries
+            or self.tools is not self.standard
+            or self.standard_messages
+            or self.draft_started
+            or self.quantity_contract
+            or self.status_condition
+            or self.conditional_publication
+            or self.record_rule
+            or self.coverage
+            or self.form
+            or self.notice
+            or self.locations
+            or self.io.written
+            or self.projects
+            or self.apps.actions
+            or self.review_specs
+            or self.faults
+            or self.method_holds.pending
+        ):
+            return False
+        draft = await calculation_draft.prepare(self.io, self.budget, self.policy)
+        if not draft or self.session.cancelled.is_set():
+            return False
+        if self.gateway.clean(draft.preview()) != draft.preview():
+            return False
+        self.draft = draft
+        self.draft_started = True
+        self.standard_messages = self.messages[:2]
+        self.messages = draft.messages()
+        self.tools = [calculation_draft.DRAFT, SHOW]
+        return True
+
+    async def try_draft(self, args):
+        if (
+            not self.draft
+            or self.quantity_offer
+            or not self.is_single_call
+            or set(args) != {"expression"}
+        ):
+            raise ValueError("draft one expression before requesting review")
+        if self.session.cancelled.is_set() or self.draft.instruction != self.session.instruction:
+            raise ValueError("task changed")
+        # A rejected method cannot become an obligation or a write. Full tools
+        # remain available, but the model cannot keep sampling for agreement.
+        self.tools = [SHOW]
+        candidate = await self.draft.propose(self.io, self.budget, self.policy, args["expression"])
+        if not candidate or self.gateway.clean(candidate.preview()) != candidate.preview():
+            raise ValueError("could not confirm calculation from the original evidence")
+        if not self.first_proposal:
+            self.first_proposal = candidate
+            self.draft_review = True
+            return {"state": "unsaved, pending a separate check"}
+        if not await asyncio.to_thread(supports, self.first_proposal, candidate):
+            raise ValueError("could not establish agreement under input changes")
+        self.draft_agreement = True
+        self.quantity_offer = self.first_proposal
+        self.quantity_offered = True
+        self.tools = [quantity_request.SAVE, SHOW]
+        return {
+            "review": calculation_draft.REVIEW,
+            "proposal": json.loads(self.quantity_offer.preview()),
+            "second_expression": candidate.spec.formula,
+        }
+
     async def consider_quantity(self):
         proposal = await quantity_request.prepare_quantity(
             self.io, self.budget, self.policy, condition=self.status_condition
@@ -2674,6 +2773,8 @@ class Worker:
                         ]
                     )
                     continue
+                if issues and await self.recover_calculation():
+                    continue
                 break
             prior = self.work_version()
             self.audit_pending = True
@@ -2689,6 +2790,10 @@ class Worker:
                 self.session.final_message = self.closing("Work in progress. Final review incomplete.")
             self.messages.append(reply.message())
             self.messages.extend(results)
+            if self.draft_review:
+                self.draft_review = False
+                self.messages = self.draft.messages(fresh=True)
+                self.tools = [calculation_draft.DRAFT, SHOW]
             if self.quantity_revisited and self.quantity_offer:
                 self.expand()
             if self.status_requested and await self.finish_status():
@@ -2772,6 +2877,7 @@ class Worker:
             "repairs": self.repairs,
             "exit_reviews": self.exit_reviews,
             "form_offered": bool(self.standard_messages)
+            and not self.draft_started
             and not self.quantity_offered
             and not self.locations
             and not self.read_focus
@@ -2827,6 +2933,9 @@ class Worker:
             ),
             "form_saved": self.form_saved,
             "quantity_offered": self.quantity_offered,
+            "draft_started": self.draft_started,
+            "draft_agreement": self.draft_agreement,
+            "draft_accepted": self.draft_accepted,
             "quantity_revisited": self.quantity_revisited,
             "status_condition": self.status_condition.decision if self.status_condition else None,
             "status_acknowledged": bool(

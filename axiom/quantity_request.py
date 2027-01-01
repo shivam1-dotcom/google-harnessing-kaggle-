@@ -80,6 +80,7 @@ class Request:
     selector: tuple[str, str] | None
     network: Network | None = None
     reduction: Reduction | Allocation | Profile | Vector | Equation | None = None
+    proposed: bool = False
 
 
 def request(c: Contracts) -> Request | None:
@@ -482,6 +483,11 @@ class Offer:
                 "quantity": self.spec.target,
                 "expression": self.spec.formula,
                 **(
+                    {"method": "model proposal, physical applicability unresolved"}
+                    if self.spec.proposed
+                    else {}
+                ),
+                **(
                     {"basis": self.spec.reduction.basis()}
                     if isinstance(self.spec.reduction, (Profile, Vector, Equation))
                     else {}
@@ -521,6 +527,12 @@ class Offer:
         line = f"Verified {self.spec.target} = {value} {self.spec.unit} using {self.spec.formula}."
         if project.graph.nodes["calc/result"].root_places is not None:
             line = f"Verified {self.spec.target} rounded to {self.spec.places} decimal places as {value} {self.spec.unit} using {self.spec.formula}."
+        if self.spec.proposed:
+            return (
+                f"Checked arithmetic and saved line {self.expected.decode().strip()} "
+                f"for the proposed expression {self.spec.formula} in {self.spec.unit}. "
+                "Physical applicability requires independent review."
+            )
         if self.spec.network:
             line += " Checked by pairwise reduction for " + self.spec.network.description() + "."
         if isinstance(self.spec.reduction, Vector):
@@ -528,6 +540,33 @@ class Offer:
         elif self.spec.reduction:
             line += " Checked the balance against the named measurements."
         return line
+
+
+async def checked_offer(io, budget, policy, blocks, spec, required=None):
+    """Build a read-only proposal. Refuse any change in its evidence."""
+    plan, fields = await asyncio.to_thread(calculate, io.contracts, blocks, spec)
+    versions = {p: sha(raw) for p, raw in blocks.items()}
+    if required is not None and versions != required:
+        return None
+    project = Project(io, budget, policy)
+    project.plan(**plan)
+    await project.scan()
+    if project.source_versions != versions or not complete(project.source_checks()[0]):
+        return None
+    if project.coordinate_checks()[1] or project.conditions(spec.path):
+        return None
+    answer = project.facts["result"]
+    if spec.network and spec.network.equivalent() != answer.magnitude:
+        return None
+    expected = printed(spec, answer)
+    if not complete(project.validate({spec.path: expected})):
+        return None
+    offer = Offer(project, spec, versions, fields, expected)
+    if offer.verify(expected).state != State.PASS:
+        return None
+    if len(offer.preview()) <= 3500 and budget.left - budget.reserve >= 3:
+        return offer
+    return None
 
 
 async def prepare_quantity(io, budget, policy, *, condition=None):
@@ -562,28 +601,9 @@ async def prepare_quantity(io, budget, policy, *, condition=None):
                 None,
                 network,
             )
-        plan, fields = await asyncio.to_thread(calculate, c, blocks, spec)
-        versions = {p: sha(raw) for p, raw in blocks.items()}
-        if condition and versions != condition.versions:
-            return None
-        project = Project(io, budget, policy)
-        project.plan(**plan)
-        await project.scan()
-        if project.source_versions != versions or not complete(project.source_checks()[0]):
-            return None
-        if project.coordinate_checks()[1] or project.conditions(spec.path):
-            return None
-        answer = project.facts["result"]
-        if spec.network and spec.network.equivalent() != answer.magnitude:
-            return None
-        expected = printed(spec, answer)
-        if not complete(project.validate({spec.path: expected})):
-            return None
-        offer = Offer(project, spec, versions, fields, expected)
-        if offer.verify(expected).state != State.PASS:
-            return None
-        if len(offer.preview()) <= 3500 and budget.left - budget.reserve >= 3:
-            return offer
+        return await checked_offer(
+            io, budget, policy, blocks, spec, condition.versions if condition else None
+        )
     except (
         ValueError,
         TypeError,
