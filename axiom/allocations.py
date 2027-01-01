@@ -3,8 +3,10 @@
 import re
 
 from .checks.allocation import Allocation, quantity_kind
+from .checks.recorded_share import RecordedShare
+from .quantity_language import output
 from .reductions import destination_line
-from .scalar_syntax import _RESERVED, NAME
+from .scalar_syntax import _NEGATION, _RESERVED, NAME
 
 _FLAGS = re.ASCII | re.I
 _NON_FIELDS = _RESERVED | set(
@@ -119,3 +121,107 @@ def distribution(parts):
     if not measure or (label and label != measure):
         return None
     return Allocation(incoming, outgoing, n, measure), line
+
+
+_LABEL = r"[A-Za-z][A-Za-z0-9_]{0,30}(?: [A-Za-z][A-Za-z0-9_]{0,30}){0,3}"
+_NUMBER = r"(?:the )?(?:recorded|stated|listed|given) number of "
+_RESERVE = re.compile(
+    rf"(?:the )?(?:(?:stated|listed|recorded) )?(?P<out>{_LABEL}) (?:is|are) "
+    rf"(?:reserved|set aside|withheld) (?:within|from|out of) (?:the )?(?P<pool>{_LABEL})",
+    _FLAGS,
+)
+_SUBTRACT = re.compile(
+    rf"(?:deduct|subtract|remove|reserve|set aside) (?:the )?(?P<out>{_LABEL}) from (?:the )?(?P<pool>{_LABEL})",
+    _FLAGS,
+)
+_EVEN = re.compile(
+    rf"(?:split|share|divide|distribute|allocate) (?:the )?(?P<item>{_LABEL}) "
+    rf"(?:(?:equally|evenly) (?:among|across|over|into) {_NUMBER}|into {_NUMBER}equal )(?P<noun>{_SINGULARS})s",
+    _FLAGS,
+)
+_FINAL_EVEN = re.compile(
+    rf"(?:split|share|divide|distribute|allocate) (?:the )?(?P<item>{_LABEL}) "
+    rf"(?:among|across|over|into) {_NUMBER}(?P<noun>{_SINGULARS})s (?:equally|evenly)",
+    _FLAGS,
+)
+_REST = re.compile(
+    rf"(?:all )?(?:the )?(?P<item>remaining {_LABEL}|remainder|balance) "
+    rf"(?:goes into|is divided into|is split into|is shared among) {_NUMBER}equal (?P<noun>{_SINGULARS})s",
+    _FLAGS,
+)
+_FORBIDDEN = _RESERVED | set(
+    "not never excluding including net remaining balance rest remainder if unless only before "
+    "after plus less minus by either each every more per given stated a an the count or and "
+    "include optional approximately subject other separate already maximum minimum about "
+    "no ignore except rather without unapproved approved draft previous".split()
+)
+
+
+def share_role(line, name):
+    """Only an imperative with a typed share and an explicit file grants a target."""
+    if len(line) > 900 or "report" not in line.lower():
+        return ""
+    command, denied = _NEGATION.subn("", " ".join(line.split()).removesuffix("."), count=1)
+    match = re.fullmatch(
+        rf"report the ([a-z]+) (?:per|of each|in each) (?:{_SINGULARS}) "
+        rf"(in [a-z0-9²³*/.-]+(?: [a-z-]+)? to {re.escape(name)} as .{{1,110}})",
+        command,
+        _FLAGS,
+    )
+    if not match or not name.lower().endswith((".txt", ".md")):
+        return ""
+    if denied:
+        return "deny"
+    spec = destination_line("Report the result " + match[2])
+    if (
+        not spec
+        or not spec["unit"]
+        or not spec["style"]
+        or spec["file"] != name
+        or quantity_kind(spec["unit"]) != match[1].lower()
+    ):
+        return ""
+    return "target"
+
+
+def recorded(parts):
+    """Bind one equal share with a recipient count drawn from primary evidence."""
+    if len(parts) not in (3, 4):
+        return None
+    split = _EVEN.fullmatch(parts[-2]) or _FINAL_EVEN.fullmatch(parts[-2]) or _REST.fullmatch(parts[-2])
+    if not split:
+        return None
+    recipient = split["noun"].lower()
+    target = re.fullmatch(
+        rf"(write|save|store|record|report) (?:the ([a-z]+) (?:per {recipient}|(?:in|of) each {recipient})|"
+        rf"(?:a single|one|each) {recipient}['’]s ([a-z]+)|one {recipient} ([a-z]+)) "
+        r"(in .{1,240})",
+        parts[-1],
+        _FLAGS,
+    )
+    if not target:
+        return None
+    name = (target[2] or target[3] or target[4]).lower()
+    line = output(f"Write the result {target[5]}")
+    out = destination_line(line) if line else None
+    if not out or not out["style"] or not out["unit"] or quantity_kind(out["unit"]) != name:
+        return None
+    item = split["item"].lower()
+    kept = ""
+    if len(parts) == 4:
+        deduction = _SUBTRACT.fullmatch(parts[1]) or _RESERVE.fullmatch(parts[1])
+        if not deduction:
+            return None
+        pool, kept = deduction["pool"], deduction["out"]
+        nouns = {"remainder", "balance", "remaining " + name, "remaining " + pool.lower()}
+        if name == "area":
+            nouns.add("remaining land")
+        if item not in nouns:
+            return None
+    else:
+        pool = split["item"]
+    for token in (pool, kept):
+        words = re.split("[ _]", token.casefold())
+        if _FORBIDDEN.intersection(words):
+            return None
+    return RecordedShare(pool, kept, recipient, name), line

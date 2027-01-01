@@ -17,12 +17,13 @@ from fractions import Fraction
 
 import taskbridge
 
-from .allocations import distribution
+from .allocations import distribution, recorded
 from .checks import State, result
 from .checks.allocation import Allocation
 from .checks.arithmetic import display_value, recalculate
 from .checks.lumped import Group, Network
 from .checks.profile import Profile
+from .checks.recorded_share import RecordedShare
 from .checks.shared_terms import shared_keys
 from .checks.sources import DRAFT, STALE, subject
 from .checks.vector import Vector
@@ -81,7 +82,9 @@ class Request:
     places: int | None
     selector: tuple[str, str] | None
     network: Network | None = None
-    reduction: Reduction | Allocation | Profile | Vector | Equation | SupportResult | None = None
+    reduction: (
+        Reduction | Allocation | RecordedShare | Profile | Vector | Equation | SupportResult | None
+    ) = None
     proposed: bool = False
 
 
@@ -101,7 +104,13 @@ def request(c: Contracts) -> Request | None:
     text = " ".join(c.instruction.split()).removesuffix(".")
     parts = expand(clauses(text))
     interpretation = None
-    if parsed := distribution(parts) or profile(parts) or vector(parts) or equation(parts):
+    if (
+        parsed := distribution(parts)
+        or recorded(parts)
+        or profile(parts)
+        or vector(parts)
+        or equation(parts)
+    ):
         interpretation, line = parsed
         parts = [parts[0], f"Compute {interpretation.kind} = {interpretation.formula}", line]
     if len(parts) != 3:
@@ -280,6 +289,10 @@ def calculate(c, blocks, spec):
         aliases, relations = spec.reduction.resolve(c.instruction, catalog, readings, spec.unit)
         if set(names) != aliases.keys() or spec.formula != spec.reduction.formula:
             raise ValueError("the support calculation must use all three measurements")
+    elif isinstance(spec.reduction, RecordedShare):
+        aliases = spec.reduction.resolve(catalog, readings)
+        if set(names) != aliases.keys() or spec.formula != spec.reduction.formula:
+            raise ValueError("use all share measurements once in their printed roles")
     else:
         shared = set()
         if (
@@ -542,7 +555,9 @@ class Offer:
                 ),
                 **(
                     {"basis": self.spec.reduction.basis()}
-                    if isinstance(self.spec.reduction, (Profile, Vector, Equation, SupportResult))
+                    if isinstance(
+                        self.spec.reduction, (Profile, Vector, Equation, SupportResult, RecordedShare)
+                    )
                     else {}
                 ),
                 **({"assumption": self.spec.network.description()} if self.spec.network else {}),
