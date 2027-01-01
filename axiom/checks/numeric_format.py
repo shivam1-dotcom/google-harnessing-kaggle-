@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 
 from ..evidence import exact_unit
 from ..quantity_language import clauses, output
-from ..reductions import destination_line, spelled_unit
+from ..reductions import bare_output, destination_line, spelled_unit
 from ..requirements import destination
 from ..scalar_syntax import LITERAL, PATH, UNIT
 from . import State, result
@@ -89,6 +89,8 @@ class NumericLine:
             if spec["style"]:
                 return None
             name, unit, kind, places = spec["file"], spec["unit"], spec["label"], spec["places"]
+        elif short := bare_output(text):
+            name, unit, kind, places = short["path"], short["unit"], "bare number", short["places"]
         elif m := _LINE.fullmatch(text):
             name, unit, kind, places = m["path"], m["unit"], m["kind"], m["places"]
         else:

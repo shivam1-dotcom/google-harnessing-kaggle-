@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 
 from .evidence import ZERO, exact_convert, exact_unit
-from .scalar_syntax import _NEGATION, _RESERVED, NAME, PATH, SCALAR
+from .scalar_syntax import _NEGATION, _RESERVED, NAME, PATH, SCALAR, UNIT
 
 _LABELS = r"arithmetic mean|average|sum|product"
 _LIST = re.compile(rf"(?P<op>{_LABELS}) of (?P<items>{NAME}(?:, {NAME}){{0,6}},? and {NAME})", re.I)
@@ -92,6 +92,58 @@ _SPELLED = re.compile(
 def spelled_unit(label: str) -> bool:
     """A unit name in prose does not prescribe an abbreviation to print."""
     return label.casefold() in _NAMES
+
+
+_BEFORE_PATH = re.compile(
+    r"(?:please )?(?P<verb>report|enter|put|record|store|save|write) "
+    r"(?:the|its) (?P<subject>[a-z][a-z0-9_-]{0,34}(?: [a-z][a-z0-9_-]{0,34}){0,4}) "
+    rf"in (?P<unit>{UNIT}(?: [a-z-]{{1,24}})?) as a "
+    r"(?:bare number|number (?:only|alone|without (?:a )?units?)) "
+    rf"(?:in|to|into) (?P<path>{PATH})"
+    r"(?: (?:rounded )?to (?P<places>[0-9]) decimal places?)?",
+    re.ASCII | re.I,
+)
+_NON_SUBJECT = re.compile(
+    r"\b(?:or|and|if|not|never|no|only|unless|when|except|then|either|may|instead|"
+    r"optional|example|from|in|by|into|at|for|to|using|use|read|given|shown|found|"
+    r"provided|stored|written|is|has|was|are|were|as|file|report|write|enter|save|"
+    r"without|avoid|each|per|every|all|numbers|lines|results|units|rows|columns|values)\b",
+    re.ASCII | re.I,
+)
+
+
+def bare_output(line):
+    """Bind an explicit numerical format that precedes the path.
+
+    The written unit describes the requested quantity. It is not part
+    of the file. Do not supply an equation or infer any input authority.
+    """
+    if len(line) > 450 or "number" not in line.lower():
+        return None
+    out = _BEFORE_PATH.fullmatch(line)
+    if (
+        not out
+        or _NON_SUBJECT.search(out["subject"])
+        or not out["path"].lower().endswith((".txt", ".md"))
+    ):
+        return None
+    try:
+        exact_unit(_NAMES.get(out["unit"].casefold(), out["unit"]))
+    except (ValueError, ArithmeticError):
+        return None
+    return out
+
+
+def bare_role(line: str, name: str) -> str:
+    """Only the complete imperative distinguishes these verbs from nouns."""
+    if len(line) > 900 or "number" not in line.lower():
+        return ""
+    text = " ".join(line.split()).removesuffix(".")
+    body, denied = _NEGATION.subn("", text, count=1)
+    cmd = bare_output(body)
+    if not cmd or cmd["verb"].lower() not in {"report", "enter"} or cmd["path"] != name:
+        return ""
+    return "deny" if denied else "target"
 
 
 def destination_line(line):

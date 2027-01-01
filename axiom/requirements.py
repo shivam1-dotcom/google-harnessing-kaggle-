@@ -9,7 +9,7 @@ from pathlib import PurePosixPath
 
 from .allocations import share_role
 from .evidence import Requirement, stable, unit
-from .reductions import reduction_role
+from .reductions import bare_output, bare_role, reduction_role
 from .scalar_syntax import PATH, UNIT, report_role
 
 ACTION = re.compile(
@@ -130,6 +130,17 @@ def resource_role(line: str, name: str) -> str:
     except ValueError:
         return ""
     return "target"
+
+
+def destination_prohibited(prefix: str, line: str) -> bool:
+    """Only an exact formatting directive can scope 'without' to a unit."""
+    if not prohibited(prefix):
+        return False
+    if len(line) > 900 or not bare_output(" ".join(line.split()).removesuffix(".")):
+        return True
+    return prohibited(
+        re.sub(r"\bas a number without (?:a )?units? (?:in|into|to)\s*$", "", prefix, flags=re.I)
+    )
 
 
 def scalar_destination(before: str, after: str) -> str:
@@ -1018,6 +1029,7 @@ class Contracts:
                     # directive and never upgrade an existing input to a target.
                     direct = (
                         report_role(line, name)
+                        or bare_role(line, name)
                         or reduction_role(line, name)
                         or share_role(line, name)
                         or resource_role(line, name)
@@ -1044,7 +1056,7 @@ class Contracts:
                 deny = (
                     role == "deny"
                     or (context == "deny" and listed)
-                    or (last_write > last_read and prohibited(prefix[:last_write]))
+                    or (last_write > last_read and destination_prohibited(prefix[:last_write], line))
                     or bool(
                         _DESTINATION_BAN.search(prefix)
                         and _AS_OUTPUT.fullmatch(line[FILE.match(line, start).end() :])
@@ -1147,10 +1159,12 @@ class Contracts:
         if opening:
             if opening.withheld:
                 result.excluded.add(opening.path)
-            elif opening.path in result.ambiguous and opening.path not in result.denied:
+            elif (
+                opening.path in result.ambiguous or opening.path in result.outputs
+            ) and opening.path not in result.denied:
                 # Reading is not authority to change this input, nor does it
                 # determine which revision governs a particular calculation.
-                result.ambiguous.remove(opening.path)
+                result.ambiguous.discard(opening.path)
                 result.sources.add(opening.path)
         # Explicit restrictions apply even if the file was first listed as
         # an input. Retain any contradictory output obligation for review.
