@@ -110,6 +110,8 @@ If any original cannot be confirmed, the worker names the affected group and hol
 
 This protocol is optimistic. A digest is an observation at one instant. Another process could intervene between a check and a move or replace content with identical bytes. An interrupted machine can also leave a partial set. The [disk tests](tests/test_independent_edits.py) cover edits during a copy, lost backups, independent changes and repeated restoration. The [worker tests](tests/test_recovery_delivery.py) insert a separate revision after an actual temporary file update.
 
+When every proposed file already matches, the [transaction](axiom/repair.py) checks the inputs and then the outputs in groups of at most four. It checks the decision again before returning. This path records no new delivery. A validation callback can reject a file set. It cannot change the proposed bytes. See the [interruption and snapshot tests](tests/test_unchanged_transaction.py).
+
 ## Verification boundaries
 
 Use `read_file` to navigate a complete task file. An optional `find` argument searches for a literal, case-sensitive substring on the chosen sheet, PDF page or decoded document. Text positions count Unicode characters from one. Tabular positions count rows from one, including the header and skipping completely blank CSV records. Follow `next` with the same query, `start` set to the returned number and `sha256` set to the prior digest. A different file version rejects that continuation. `session_state` retains the 24 most recent read locators. Each request fetches a complete protocol response. Files too large for the relay need task-side tools.

@@ -171,7 +171,19 @@ class Transaction:
     ) -> dict[str, bytes]:
         # Compare the same observed evidence again in the task environment,
         # across the whole promotion, without sending each file over the wire.
+        # A validator sees a separate view. Keep the original byte snapshots
+        # across awaits, including when no output needs replacing.
+        proposed, previous = dict(proposed), dict(previous)
         dependencies = dict(dependencies or {})
+        if any(not isinstance(v, bytes) for v in proposed.values()) or any(
+            v is not None and not isinstance(v, bytes) for v in previous.values()
+        ):
+            raise ValueError("immutable file bytes required")
+
+        def accepted(data):
+            view = dict(data)
+            return validate(view) and view == data
+
         if dependencies.keys() & proposed.keys() or any(
             path != self.io.path(path) or not version for path, version in dependencies.items()
         ):
@@ -185,16 +197,25 @@ class Transaction:
             > MAX_PROJECT
         ):
             raise ValueError("transaction memory limit")
-        if not validate(proposed):
+        if not accepted(proposed):
             raise Regression("candidate rejected before staging")
         changed = [k for k in sorted(proposed) if proposed[k] != previous[k]]
         if not changed:
-            for path, version in dependencies.items():
-                if sha(await self.io.read(path, missing=True)) != version:
+
+            async def confirm_input(path):
+                if sha(await self.io.read(path, missing=True)) != dependencies[path]:
                     raise Regression("stale snapshot of a dependency")
-            for path, raw in proposed.items():
-                if await self.io.read(path, missing=True) != raw:
+
+            async def confirm_output(path):
+                if await self.io.read(path, missing=True) != proposed[path]:
                     raise Regression("stale snapshot on unchanged output")
+
+            # Discard the read bytes after each comparison. Keep evidence
+            # and deliverables in separate windows of at most four reads.
+            await batches(dependencies, confirm_input)
+            await batches(proposed, confirm_output)
+            if not accepted(proposed):
+                raise Regression("unchanged output no longer verified")
             return proposed
         # An unchanged member is still part of the verified candidate. Test
         # it in the same helper as each external input before replacing any
@@ -227,7 +248,7 @@ class Transaction:
         prepared = await batches(changed, prepare)
         staged = {k: pair[0] for k, pair in prepared.items()}
         records = [pair[1] for pair in prepared.values()]
-        if not validate({**proposed, **staged}):
+        if not accepted({**proposed, **staged}):
             raise Regression("candidate rejected after staging")
         payload = {
             "root": self.io.scratch,
@@ -243,7 +264,7 @@ class Transaction:
         try:
             await self.io.action(payload)
             actual = await self.io.read_set(proposed)
-            if actual != proposed or not validate(actual):
+            if actual != proposed or not accepted(actual):
                 raise Regression("final verification failed")
         except (Exception, asyncio.CancelledError) as original:
             entry["status"] = "recovery required"
