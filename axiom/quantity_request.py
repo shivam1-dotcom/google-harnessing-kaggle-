@@ -36,6 +36,7 @@ from .io import sha
 from .profiles import profile
 from .project import Project, complete
 from .quantity_language import LEADING, SOURCE, clauses
+from .rate_history import History, HistoryBrief
 from .reductions import Reduction, destination_line, expand, requested_unit
 from .render import display
 from .repair import Regression, merge_versions
@@ -93,6 +94,7 @@ class Request:
         | Equation
         | SupportResult
         | Interval
+        | History
         | None
     ) = None
     proposed: bool = False
@@ -271,7 +273,9 @@ def printed_name(loc):
 def calculate(c, blocks, spec):
     # The task's explicit names must each address exactly one record.
     tree, names = expression(spec.formula)
-    if not 1 <= len(names) <= 8 or len({v.casefold() for v in names}) != len(names):
+    history = spec.reduction if isinstance(spec.reduction, History) else None
+    limit = 2 * len(history.rows) if history else 8
+    if not 1 <= len(names) <= limit or len({v.casefold() for v in names}) != len(names):
         raise ValueError("ambiguous names")
     if any(isinstance(n, ast.Constant) and type(n.value) not in (float, int) for n in ast.walk(tree)):
         raise ValueError("non-numeric operand")
@@ -283,7 +287,8 @@ def calculate(c, blocks, spec):
         ):
             # A margin note could restrict use of the otherwise legible fields.
             raise ValueError("review unparsed lines before using a measurement")
-    groups = index(blocks, identity=spec.selector[0] if spec.selector else "")
+    identity = history.identity.casefold() if history else spec.selector[0] if spec.selector else ""
+    groups = index(blocks, identity=identity)
     if not unambiguous(groups):
         raise ValueError("review source metadata")
     candidate = catalogued(c, groups, printed_units=True)
@@ -300,6 +305,10 @@ def calculate(c, blocks, spec):
         aliases, relations = spec.reduction.resolve(c.instruction, catalog, readings, spec.unit)
         if set(names) != aliases.keys() or spec.formula != spec.reduction.formula:
             raise ValueError("the support calculation must use all three measurements")
+    elif history:
+        aliases, relations = history.resolve(catalog, readings)
+        if spec.selector or set(names) != aliases.keys() or spec.formula != history.formula:
+            raise ValueError("use every identified time and rate in the stated history")
     elif isinstance(spec.reduction, Interval):
         aliases, relations = spec.reduction.resolve(catalog, readings)
         if set(names) != aliases.keys() or spec.formula != spec.reduction.formula:
@@ -419,6 +428,19 @@ class Offer:
     def entity_matches(self):
         """Reconcile scoped operands with the original source locators."""
         selector = self.spec.selector
+        if isinstance(self.spec.reduction, History):
+            history = self.spec.reduction
+            source = history.brief
+            return (
+                selector is None
+                and self.spec.path == source.output
+                and self.spec.target == source.process.kind
+                and self.spec.places == source.places
+                and self.spec.show_unit == source.show_unit
+                and self.versions.keys() == {source.source}
+                and self.versions == self.project.source_versions
+                and history.check_bindings(self.project, self.fields)
+            )
         if not selector:
             return not any(item.get("match") for item in self.fields.values())
         keyed = False
@@ -463,7 +485,11 @@ class Offer:
                     reason="Restore the named measurements, order and factors before calculating.",
                 )
             places = self.project.graph.nodes["calc/result"].root_places
-            if places is None:
+            if isinstance(spec.reduction, History):
+                if places is not None:
+                    raise ValueError("an integrated amount cannot use root precision")
+                exact = spec.reduction.recalculate(self.fields, spec.unit)
+            elif places is None:
                 exact = recalculate(spec.formula, self.fields, spec.unit)
             else:
                 if places != spec.places:
@@ -562,7 +588,7 @@ class Offer:
                     {"basis": self.spec.reduction.basis()}
                     if isinstance(
                         self.spec.reduction,
-                        (Profile, Vector, Equation, SupportResult, RecordedShare, Interval),
+                        (Profile, Vector, Equation, SupportResult, RecordedShare, Interval, History),
                     )
                     else {}
                 ),
@@ -649,7 +675,11 @@ async def prepare_quantity(io, budget, policy, *, condition=None):
     c = io.contracts
     try:
         spec = released(c, condition) if condition else request(c)
-        group = None if spec or condition else Group.match(c) or SupportBrief.match(c)
+        group = (
+            None
+            if spec or condition
+            else Group.match(c) or SupportBrief.match(c) or HistoryBrief.match(c)
+        )
         if not spec and not group:
             return None
         output = spec.path if spec else group.output
@@ -663,7 +693,19 @@ async def prepare_quantity(io, budget, policy, *, condition=None):
             blocks[path] = raw
         if await io.read(output, missing=True) is not None:
             return None
-        if isinstance(group, SupportBrief):
+        if isinstance(group, HistoryBrief):
+            history = group.bind(blocks[group.source])
+            spec = Request(
+                output,
+                history.kind,
+                history.formula,
+                group.unit,
+                group.show_unit,
+                group.places,
+                None,
+                reduction=history,
+            )
+        elif isinstance(group, SupportBrief):
             support = group.bind(blocks[group.source])
             spec = Request(
                 output,
