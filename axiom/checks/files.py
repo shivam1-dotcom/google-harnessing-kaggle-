@@ -15,9 +15,9 @@ from ..archive import unpack
 from ..evidence import number
 from ..jsondata import decode, same
 from . import Check, State, compare, result
-from .formulas import check_formulas
+from .formulas import Sheet, inspect_sheet
 from .preview import summary as summary
-from .sheet_view import literal_cells_only
+from .sheet_view import SheetVisibility, literal_cells_only
 from .sources import (
     TITLE_FIELDS,
     Formula,
@@ -166,6 +166,20 @@ def select_rows(
     return result
 
 
+def _visibility(raw, ws, reader):
+    if ws.sheet_state != "visible":
+        return None
+    # Prefer the physical inspection already done for formulas, including
+    # its negative result. Raw dimensions are needed only for other checks.
+    path = ws._worksheet_path
+    if reader is not None and path in reader.pages:
+        return reader.visibility.get(path)
+    try:
+        return SheetVisibility.read(raw, path)
+    except (ValueError, OverflowError):
+        return None
+
+
 def inspect_file(
     path: str,
     raw: bytes | None,
@@ -214,6 +228,7 @@ def inspect_file(
             check("/applicability", None, ext, "compatible requested checks")
         if ext in TABLE:
             checked_formulas = []
+            layout = None
             if ext == ".xlsx":
                 with workbook(raw) as wb:
                     if literal_cells:
@@ -226,10 +241,13 @@ def inspect_file(
                         )
                     ws = wb[sheet] if sheet else wb.worksheets[0]
                     actual_sheet, rows = ws.title, sheet_rows(ws)
+                    reader = None
                     if formulas is not None:
-                        checked_formulas = check_formulas(
-                            path, rows, formulas, title=actual_sheet, workbook=wb
-                        )
+                        engine = Sheet(rows, actual_sheet, wb)
+                        checked_formulas = inspect_sheet(path, engine, formulas, title=actual_sheet)
+                        reader = engine.saved
+                    if headers or ids or id_field or expected_rows is not None or required:
+                        layout = _visibility(raw, ws, reader)
                 if sheet:
                     check("/sheet", actual_sheet == sheet, actual_sheet, sheet)
             else:
@@ -240,14 +258,31 @@ def inspect_file(
                 len(rows),
                 "nonempty table",
             )
+
+            def exposed(i, j):
+                return ext != ".xlsx" or (layout is not None and layout.exposed(i, j))
+
+            def check_cells(part, match, got, expected, visible):
+                if match and not visible:
+                    check(part, None, "matched cells have unresolved visibility", expected)
+                else:
+                    check(part, match, got, expected)
+
             if headers or ids or id_field:
                 records = table_records(rows)
+                indices = {h: j for j, h in enumerate(records[0], 1)}
                 if headers:
-                    check("/headers", all(h in records[0] for h in headers), list(records[0]), headers)
+                    check_cells(
+                        "/headers",
+                        all(h in indices for h in headers),
+                        list(indices),
+                        headers,
+                        all(exposed(1, indices[h]) for h in headers if h in indices),
+                    )
                 if id_field or ids:
                     name = id_field or str(rows[0][0])
                     found = [str(r[name]).strip() if r.get(name) is not None else "" for r in records]
-                    check(
+                    check_cells(
                         "/IDs",
                         bool(found)
                         and all(found)
@@ -255,6 +290,7 @@ def inspect_file(
                         and (not ids or set(found) == set(map(str, ids))),
                         found,
                         ids or "unique IDs",
+                        all(exposed(i, indices[name]) for i in range(1, len(rows) + 1)),
                     )
             if expected_rows is not None:
                 mismatches = []
@@ -265,7 +301,13 @@ def inspect_file(
                         _same_cell(x, y, workbook=ext == ".xlsx") for x, y in zip(a, b, strict=True)
                     ):
                         mismatches.append(i + 1)
-                check("/values", not mismatches, mismatches, "no changed rows")
+                visible = ext != ".xlsx" or all(
+                    exposed(i, j)
+                    for i, row in enumerate(rows, 1)
+                    for j, value in enumerate(row, 1)
+                    if value not in (None, "")
+                )
+                check_cells("/values", not mismatches, mismatches, "no changed rows", visible)
             checks.extend(checked_formulas)
             text = "\n".join("\t".join(str(c) for c in row) for row in rows)
         elif ext in TEXT:
@@ -364,18 +406,33 @@ def inspect_file(
             except Exception:
                 # The package was readable, but this is no proof of visibility.
                 verified = frozenset()
+        elif required and ext == ".xlsx":
+            # Keep row/column separators. Concealed or calculated text
+            # cannot be joined to adjacent cells to manufacture a phrase.
+            visible = "\n".join(
+                "\t".join(
+                    str(value)
+                    if exposed(i, j) and value is not None and not isinstance(value, Formula)
+                    else ""
+                    for j, value in enumerate(row, 1)
+                )
+                for i, row in enumerate(rows, 1)
+            ).casefold()
+            verified = frozenset(s for s in required if isinstance(s, str) and s.casefold() in visible)
         searchable = ext in TABLE | TEXT | {".json"} and bool(text.strip())
         folded = text.casefold() if required and searchable else ""
         for section in required:
             supported = searchable and isinstance(section, str) and bool(section.strip())
             matched = section.casefold() in folded if supported else None
             observed = "searched reopened file"
-            if matched and ext in {".pdf", ".docx"}:
+            if matched and ext in {".pdf", ".docx", ".xlsx"}:
                 if section not in verified:
                     matched = None
                     observed = "extracted text found, visibility unresolved"
                 elif ext == ".pdf":
                     observed = f"visible text confirmed on page {page}"
+                elif ext == ".xlsx":
+                    observed = "literal text in visible worksheet cells"
                 else:
                     observed = "body text and Word visibility styles agree"
             check(

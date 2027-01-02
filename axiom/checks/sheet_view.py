@@ -125,6 +125,14 @@ class SheetVisibility:
     hidden_columns: bytes
     worksheets: tuple[str, ...] = ()
 
+    def exposed(self, row: int, column: int) -> bool:
+        return (
+            1 <= row <= 1048576
+            and 1 <= column <= 16384
+            and row not in self.hidden_rows
+            and (not self.hidden_columns or not self.hidden_columns[column])
+        )
+
     def require(self, rows, columns):
         if any(i in self.hidden_rows for i in rows) or (
             self.hidden_columns and any(not 1 <= i <= 16384 or self.hidden_columns[i] for i in columns)
@@ -136,12 +144,8 @@ class SheetVisibility:
         cls, raw: bytes, sheet_path: str, *, worksheets=(), measurement_rows=None, reconcile=False
     ):
         """One bounded pass per selected worksheet version, after package checks."""
-        hidden_rows = set()
-        # Excel permits columns 1 through 16384. Use a difference array to
-        # handle large overlapping ranges without expanding each one.
-        boundaries = {}
+        visibility = VisibilityScan()
         seen = set()
-        number = 0
         with ZipFile(BytesIO(raw)) as archive, archive.open(sheet_path) as stream:
             for _, item in iterparse(stream, events=("end",), forbid_dtd=True):
                 tag = item.tag.rsplit("}", 1)[-1]
@@ -151,39 +155,57 @@ class SheetVisibility:
                         continue
                     if tag == "c":
                         _physical_number(item, measurement_rows, seen, reconcile=reconcile)
-                if tag == "sheetFormatPr":
-                    if (
-                        item.get("zeroHeight", "0") not in {"0", "false"}
-                        or _zero(item.get("defaultRowHeight"))
-                        or _zero(item.get("defaultColWidth"))
-                    ):
-                        raise ConcealedSheet("worksheet defaults conceal cells")
-                elif tag == "row":
-                    row = int(item.get("r", number + 1))
-                    if row <= number or row > 1048576:
-                        raise ValueError("ambiguous worksheet row position")
-                    number = row
-                    if item.get("hidden", "0") not in {"0", "false"} or _zero(item.get("ht")):
-                        hidden_rows.add(row)
-                elif tag == "col" and (
-                    item.get("hidden", "0") not in {"0", "false"} or _zero(item.get("width"))
-                ):
-                    first = int(item.get("min", "0"))
-                    end = int(item.get("max", "0")) + 1
-                    if not 1 <= first < end <= 16385:
-                        raise ValueError("invalid hidden column range")
-                    boundaries[first] = boundaries.get(first, 0) + 1
-                    boundaries[end] = boundaries.get(end, 0) - 1
+                if tag in {"sheetFormatPr", "row", "col"}:
+                    visibility.observe(item)
                 item.clear()
+        return visibility.finish(worksheets)
+
+
+class VisibilityScan:
+    """Share a worksheet's streaming pass with literal and formula evidence."""
+
+    def __init__(self):
+        self.hidden_rows = set()
+        self.boundaries = {}
+        self.row = 0
+
+    def observe(self, item):
+        tag = item.tag.rsplit("}", 1)[-1]
+        if tag == "sheetFormatPr":
+            if (
+                item.get("zeroHeight", "0") not in {"0", "false"}
+                or _zero(item.get("defaultRowHeight"))
+                or _zero(item.get("defaultColWidth"))
+            ):
+                raise ConcealedSheet("worksheet defaults conceal cells")
+        elif tag == "row":
+            row = int(item.get("r", self.row + 1))
+            if row <= self.row or row > 1048576:
+                raise ValueError("ambiguous worksheet row position")
+            self.row = row
+            if item.get("hidden", "0") not in {"0", "false"} or _zero(item.get("ht")):
+                self.hidden_rows.add(row)
+        elif tag == "col" and (
+            item.get("hidden", "0") not in {"0", "false"} or _zero(item.get("width"))
+        ):
+            first = int(item.get("min", "0"))
+            end = int(item.get("max", "0")) + 1
+            if not 1 <= first < end <= 16385:
+                raise ValueError("invalid hidden column range")
+            self.boundaries[first] = self.boundaries.get(first, 0) + 1
+            self.boundaries[end] = self.boundaries.get(end, 0) - 1
+
+    def finish(self, worksheets=()) -> SheetVisibility:
+        # A difference array bounds large overlapping column groups.
         mask = b""
-        if boundaries:
+        if self.boundaries:
             hidden = bytearray(16385)
             total = 0
             for i in range(1, len(hidden)):
-                total += boundaries.get(i, 0)
+                total += self.boundaries.get(i, 0)
                 hidden[i] = total > 0
             mask = bytes(hidden)
-        return cls(frozenset(hidden_rows), mask, tuple(worksheets))
+        return SheetVisibility(frozenset(self.hidden_rows), mask, tuple(worksheets))
 
 
 @dataclass(frozen=True)

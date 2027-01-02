@@ -171,8 +171,19 @@ def invariant(
         if path.lower().endswith(".xlsx"):
             with workbook(raw) as book:
                 sheet = sheet or book.worksheets[0].title
-                rows, _ = measurement_rows(raw, book, sheet)
+                rows, visibility = measurement_rows(raw, book, sheet)
             records = table_records(rows)
+            # The balance uses these identities, units and frames even when
+            # none of their cells appear in a spreadsheet formula.
+            quantities = {columns[k] for k in required}
+            material = {id_column, *quantities, *(name + "_unit" for name in quantities)}
+            if frame_column:
+                material.add(frame_column)
+            used = [i for i, name in enumerate(records[0], 1) if name in material]
+            try:
+                visibility.require(range(1, len(rows) + 1), used)
+            except ValueError:
+                return unknown("a measurement, identifier, unit or frame is concealed")
         else:
             records = table_records(rows_from(raw, path, sheet))
         if method == "balanced_three_phase" and any(

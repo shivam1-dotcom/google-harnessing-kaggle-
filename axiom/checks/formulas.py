@@ -334,6 +334,8 @@ class Sheet:
                     self.issues.setdefault(at, issue)
                 if display is not None:
                     self.displays[at] = display
+            if not self.saved.exposed(ws, at[1:]):
+                self.issues.setdefault(at, "hidden or unresolved target or supporting cell")
         self.values[at] = out
         return out
 
@@ -442,9 +444,13 @@ class Sheet:
 def check_formulas(
     path: str, rows: list[list], formulas: dict, *, title: str = "", workbook=None
 ) -> list[Check]:
+    return inspect_sheet(path, Sheet(rows, title, workbook), formulas, title=title)
+
+
+def inspect_sheet(path: str, sheet: Sheet, formulas: dict, *, title: str) -> list[Check]:
+    """Reuse the same version's physical cell and visibility inspection."""
     if not isinstance(formulas, dict) or not 1 <= len(formulas) <= 128:
         raise ValueError("unsupported number of formula obligations")
-    sheet = Sheet(rows, title, workbook)
     checks = []
     seen = set()
     for cell, spec in formulas.items():

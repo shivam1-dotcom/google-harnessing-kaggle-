@@ -30,6 +30,14 @@ A [withdrawal log](tests/test_issue_notices.py) can dispute the release even if 
 
 A different revision or a similar asset name cannot revoke a release. An unreadable or incomplete search remains unresolved. Notices without a clear field or revision still need human review.
 
+## How can a correct spreadsheet total remain unresolved?
+
+A formula can give the right answer while a reviewer cannot see a supporting value. In [the workbook test](tests/test_formula_visibility.py), the 52 kN load uses a 6.5 m span and two readings on another tab. Hiding either reading makes the total and its dependent reaction unresolved. A calculation on an unrelated visible column still passes. An incorrect total remains a failure.
+
+The [saved-cell reader](axiom/checks/saved_results.py) records worksheet dimensions in the same pass as the physical number and cache checks. The formula evaluator propagates a visibility warning even when it reuses a previously calculated cell. Checks of [balances, required text and IDs](tests/test_audit_visibility.py) also examine the relevant headings, rows, units and frame columns. A hidden copy of a phrase cannot hide an otherwise visible occurrence.
+
+These checks cover hidden tabs, rows, columns and zero-size dimensions. They do not establish how every style, filter or chart appears in a particular spreadsheet application.
+
 ## Does a directory listing count as evidence?
 
 It can locate a source. A calculation still needs the file contents. The [directory reader](axiom/inventory.py) prioritizes visible files named in the brief, excludes forbidden paths and reports whether the scan was partial. Use `folder` to narrow the search and `find` for a literal path fragment. To request another page, keep the filters and pass the returned `next` as `start` along with the returned `sha256`. The stamp describes the search and file metadata. It cannot establish that file contents are unchanged.

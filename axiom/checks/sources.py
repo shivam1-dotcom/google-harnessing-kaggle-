@@ -196,6 +196,10 @@ def sheet_rows(ws) -> list[list]:
                 value.position = (cell.row, cell.column)
             values.append(value)
         rows.append(values)
+    # A dimension-only row after the last physical cell is formatting.
+    # Keep every interior gap and every row with even one stored blank cell.
+    while rows and not rows[-1]:
+        rows.pop()
     for row in rows:
         row.extend([None] * (width - len(row)))
     return rows

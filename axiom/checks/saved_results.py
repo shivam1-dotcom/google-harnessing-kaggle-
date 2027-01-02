@@ -9,7 +9,7 @@ from fractions import Fraction
 from defusedxml.ElementTree import iterparse
 
 from ..evidence import number
-from .sheet_view import DECIMAL, NS, literal_number
+from .sheet_view import DECIMAL, NS, VisibilityScan, literal_number
 from .sources import MAX_CELLS
 
 ORDINARY = object()
@@ -50,6 +50,7 @@ class SavedResults:
     def __init__(self, book):
         self.archive = book._archive
         self.pages = {}
+        self.visibility = {}
         self.remaining = MAX_CELLS
         paths = [ws._worksheet_path for ws in book.worksheets]
         self.unique = len(paths) == len(set(paths))
@@ -58,6 +59,7 @@ class SavedResults:
         from openpyxl.utils.cell import coordinate_to_tuple
 
         results = {}
+        visibility = VisibilityScan()
         data = 0
         with self.archive.open(path) as stream:
             for _, element in iterparse(stream, events=("end",), forbid_dtd=True):
@@ -85,12 +87,28 @@ class SavedResults:
                     else:
                         results[position] = INVALID
                     element.clear()
-                elif element.tag == NS + "row":
+                elif element.tag in (NS + "row", NS + "col", NS + "sheetFormatPr"):
+                    if visibility is not None:
+                        try:
+                            visibility.observe(element)
+                        except (ValueError, OverflowError):
+                            # An uncertain layout cannot support approval.
+                            # Keep the numbers for any provable discrepancy.
+                            visibility = None
                     element.clear()
                 elif element.tag == NS + "sheetData":
                     data += 1
                     element.clear()
-        return results if data == 1 and element.tag == NS + "worksheet" else None
+        if data != 1 or element.tag != NS + "worksheet":
+            return None
+        if visibility is not None:
+            self.visibility[path] = visibility.finish()
+        return results
+
+    def exposed(self, ws, position):
+        # Called after checking this operand or formula in the same page.
+        layout = self.visibility.get(ws._worksheet_path)
+        return layout is not None and layout.exposed(*position)
 
     def _entry(self, ws, position):
         path = ws._worksheet_path
