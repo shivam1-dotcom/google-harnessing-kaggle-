@@ -134,6 +134,12 @@ A file named `peak.csv` can contain steady measurements. Before matching an equa
 
 A row instruction describes how to present the results. It gives no evidence that a row represents multiple solids. For a [uniform rectangular solid](tests/test_record_layout.py), a request for its plan area can support an independent area and volume check. Cutouts, bevels and ambiguous references can prevent that check. At a [single fully open duct section](tests/test_engineering_terms.py), the internal dimensions and uniform normal speed can establish instantaneous flow. That observation alone cannot establish the volume delivered over a shift.
 
+## Can the worker approve an editable schedule?
+
+Set `AXIOM_SHEET_REVIEW=1` to try this option in the guided schedule interface. The default path asks the worker to supply the equations. An eligible [preview](axiom/checks/schedule_sheet.py) shows the worksheet headers, ordered rows and actual formulas alongside the results. Each formula must use the intended cells on its own row. The checker tests the original measurements and two substitutions that make equal-looking inputs distinguishable.
+
+A preview writes nothing. The worker can approve it, supply a different method or return to the full tools. The [delivery tests](tests/test_worksheet_delivery.py) exercise the choices on disk, including a register change after approval and a destination created by another writer. The usual checks still apply to the stored tables, worksheet formulas and governing versions.
+
 ## Verification boundaries
 
 Use `read_file` to navigate a complete task file. An optional `find` argument searches for a literal, case-sensitive substring on the chosen sheet, PDF page or decoded document. Text positions count Unicode characters from one. Tabular positions count rows from one, including the header and skipping completely blank CSV records. Follow `next` with the same query, `start` set to the returned number and `sha256` set to the prior digest. A different file version rejects that continuation. `session_state` retains the 24 most recent read locators. Each request fetches a complete protocol response. Files too large for the relay need task-side tools.

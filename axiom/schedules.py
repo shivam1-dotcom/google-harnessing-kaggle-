@@ -21,6 +21,7 @@ import taskbridge
 from .checks.registers import read_tables
 from .checks.relations import Product
 from .checks.schedule_approval import ScheduleDelivery, digest, plan_digest
+from .checks.schedule_sheet import inspected_rows
 from .checks.sources import TITLE_FIELDS, Formula, identifier, read_series, subject
 from .columns import Columns, separate
 from .forms import FILE, PROSE, RECORD, Form, catalogued, describe, extension
@@ -352,8 +353,10 @@ class Schedule:
                 "calculated_rows": results,
                 "worksheet": head.layout.sheet,
             }
+            if self.columns:
+                review["worksheet_rows"] = inspected_rows(self, check)
             data = json.dumps(review, ensure_ascii=False, separators=(",", ":"))
-            if len(data.encode()) > 8400:
+            if len(data.encode()) > 8400 or budget.left <= budget.reserve:
                 return None
             formulas = tuple(method.items())
             plan = plan_digest(check, preview=self)

@@ -2780,11 +2780,10 @@ class Worker:
                 system = FORM_SYSTEM
                 if isinstance(self.form, Schedule):
                     system = SCHEDULE_SYSTEM
-                    # For editable sheets the worker supplies the equations
-                    # explicitly. Keep the same compiler, source rechecks,
-                    # formula verification and option to use the full catalog.
+                    # The editable worksheet experiment also exposes the
+                    # actual input columns and each proposed cell formula.
                     proposal = None
-                    if self.form.columns is None:
+                    if self.form.columns is None or os.getenv("AXIOM_SHEET_REVIEW") == "1":
                         proposal = await asyncio.to_thread(
                             self.form.proposal, self.io, self.budget, self.policy
                         )
@@ -2795,6 +2794,11 @@ class Worker:
                         self.proposed_schedule = proposal
                         self.schedule_offered = True
                         system = SCHEDULE_REVIEW
+                        if self.form.columns:
+                            system += (
+                                "\nCheck worksheet_rows against worksheet_headers. Every formula must "
+                                "use the right cells and units for its row. If unsure use show_tools."
+                            )
                         data = proposal.preview
                         self.tools.insert(
                             0,
