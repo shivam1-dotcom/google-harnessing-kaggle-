@@ -57,6 +57,45 @@ ORDER_REFERENCE = re.compile(
 )
 
 
+# Work on position-preserving path markers, so "preserve the formatting in
+# notes.csv" cannot turn into "preserve notes.csv". A list stops at its last
+# path, before any new command or acknowledgement.
+_KEEP_LEAD = r"(?:^|[;,:]|\b(?:then|and|but|also|must|shall)\b)\s*(?:please\s+)?"
+_KEEP_FILES = r"(?P<files>\x00(?:\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)\x00)*)"
+_KEEP_NAMES = r"(?:(?:the|original|existing|current|files?)\s+){0,4}" + _KEEP_FILES
+_KEEP_STATE = r"(?:unchanged|untouched|unmodified|intact|as[ -]is)"
+_KEEP_END = r"(?=\s*(?:$|[.,;:!?]|\b(?:then|and|but|or|unless|if|when|until|during|except)\b))"
+_PRESERVE = re.compile(
+    _KEEP_LEAD + r"(?:(?P<keep>leave|keep)|preserve|protect|(?:do not|never|don['’]t)\s+"
+    r"(?:write(?:\s+to)?|modify|alter|edit|overwrite|update|change|replace|delete))"
+    r"\s+" + _KEEP_NAMES + r"(?(keep)\s+" + _KEEP_STATE + r"|(?:\s+" + _KEEP_STATE + r")?)" + _KEEP_END,
+    re.I,
+)
+_UNTOUCHED = re.compile(
+    _KEEP_LEAD
+    + _KEEP_NAMES
+    + r"\s+(?:must|shall)\s+(?:(?:remain|be left)\s+"
+    + _KEEP_STATE
+    + r"|not\s+be\s+(?:modified|altered|edited|overwritten|updated|changed|replaced|deleted))"
+    + _KEEP_END,
+    re.I,
+)
+
+
+def preserved_positions(line: str) -> set[int]:
+    """Match the literal object of a preservation order, including quoted paths."""
+    if not re.search(r"\b(?:leave|keep|preserve|protect|never|not|don['’]t|shall|must)\b", line, re.I):
+        return set()
+    marked = FILE.sub(lambda m: "\x00" + " " * (len(m[0]) - 1), line.replace("\x00", " "))
+    return {
+        i
+        for rule in (_PRESERVE, _UNTOUCHED)
+        for match in rule.finditer(marked)
+        for i in range(*match.span("files"))
+        if marked[i] == "\x00"
+    }
+
+
 def prohibited(prefix: str) -> bool:
     """Is the immediately following verb in a negative clause?"""
     return bool(NEGATED.search(SEP.split(prefix)[-1]))
@@ -1003,6 +1042,7 @@ class Contracts:
                 )
             potential_zip = ""
             zip_start = 0
+            protected = preserved_positions(line)
             for start, name in extract_paths(line):
                 try:
                     path = destination(name, workdir)
@@ -1064,6 +1104,8 @@ class Contracts:
                         and path not in result.excluded
                     ):
                         role = direct
+                if start in protected:
+                    role = "deny"
                 if role == "unresolved" and not (context == "deny" and listed):
                     if path not in result.sources and path not in result.outputs:
                         result.ambiguous.add(path)
