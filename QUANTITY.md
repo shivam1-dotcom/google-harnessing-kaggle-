@@ -86,6 +86,23 @@ A transactional save checks the original bytes again. A change between staging a
 
 The [destination parser](axiom/requirements.py) distinguishes an explicit numeric request for a quantity such as energy use from the instruction to use a file. It requires a complete instruction, a recognized unit and a numeric format for this exception. It also honors a later prohibition and keeps earlier input files protected.
 
+## Does the remainder account for the whole amount?
+
+A scale ticket shows 11 kg for a loaded container and 3,000 g for its tare. A proposed 8 kg of contents only passes if adding the tare back recovers the gross mass in common units. If the tare happens to be zero, simply copying the gross mass would give the same number. The [independent check](axiom/checks/remainder.py) perturbs the starting amount and the deduction on scratch copies and evaluates the proposed formula again. Both readings stay in their physical range.
+
+```text
+Read records.txt. Calculate the net mass from gross mass and tare mass.
+Write the result in kg to result.txt as a number only.
+```
+
+The two printed labels in this example are `gross mass` and `tare mass`. A separate form allows an explicitly stated initial amount minus a withdrawal of mass, volume, length, energy or charge. In a linked calculation, the reviewer binds the printed roles to the same document and asset. A deduction larger than the original amount, a negative amount or a mismatched frame cannot establish the requested physical balance. An adjustment for a second container or an unstated loss needs another method.
+
+Set `AXIOM_BALANCE_REVIEW=1` to try a guided preview for two explicit fields. It stays off by default. The preview shows both labels, the expression, units, exact result and proposed output. A single approval applies only to the displayed evidence and destination. [Read-back tests](tests/test_remainder_review.py) exercise changes after preview, including an equivalent measurement expressed in another unit.
+
+```sh
+python -m pytest -q tests/test_remainder.py tests/test_remainder_scope.py tests/test_remainder_review.py
+```
+
 ## How much did the reading fall?
 
 A feeder register gives the starting power as 2 kW and the final power as 1,850 W. A drop relative to the start is 7.5%. Dividing by the final value answers a different question.

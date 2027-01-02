@@ -20,6 +20,7 @@ from .checks.point_load import bind_point
 from .checks.ramps import bind_ramps
 from .checks.reading import Reader, primary_path
 from .checks.relations import PhysicalRelation, linked_rectangle
+from .checks.remainder import bind_remainder
 from .checks.sources import (
     ACTIVE,
     Reading,
@@ -268,6 +269,7 @@ class Project:
                 # clauses. Its full matches consume the paths as paths,
                 # separately from the declaration of constant rate.
                 or bind_interval(contracts.instruction, *criteria[1:])
+                or bind_remainder(contracts, self.readings, *criteria[1:])
                 or bind_continuity(*criteria)
             )
             if root_places is not None and self.relations:

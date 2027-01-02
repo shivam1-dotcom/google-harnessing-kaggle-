@@ -28,6 +28,7 @@ from .checks.lumped import Group, Network
 from .checks.preview import complete_view
 from .checks.profile import Profile
 from .checks.recorded_share import RecordedShare
+from .checks.remainder import Remainder, remainder
 from .checks.review_binding import ReviewBinding
 from .checks.shared_terms import shared_keys
 from .checks.sources import DRAFT, STALE, subject
@@ -102,6 +103,7 @@ class Request:
         | Equation
         | SupportResult
         | Interval
+        | Remainder
         | History
         | Mean
         | None
@@ -132,6 +134,7 @@ def request(c: Contracts) -> Request | None:
         parsed := distribution(parts)
         or recorded(parts)
         or interval(parts)
+        or (remainder(parts) if os.getenv("AXIOM_BALANCE_REVIEW") == "1" else None)
         or profile(parts)
         or vector(parts)
         or equation(parts)
@@ -342,7 +345,7 @@ def calculate(c, blocks, spec):
         aliases, relations = history.resolve(catalog, readings)
         if spec.selector or set(names) != aliases.keys() or spec.formula != history.formula:
             raise ValueError("use every identified time and rate in the stated history")
-    elif isinstance(spec.reduction, (Interval, Mean)):
+    elif isinstance(spec.reduction, (Interval, Mean, Remainder)):
         aliases, relations = spec.reduction.resolve(catalog, readings)
         if set(names) != aliases.keys() or spec.formula != spec.reduction.formula:
             raise ValueError("use both original inputs in their stated roles")
@@ -632,6 +635,7 @@ class Offer:
                 SupportResult,
                 RecordedShare,
                 Interval,
+                Remainder,
                 History,
                 Mean,
                 RelativeChange,
