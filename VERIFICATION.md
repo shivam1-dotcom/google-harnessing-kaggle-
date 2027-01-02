@@ -17,6 +17,34 @@ python -m pytest -q tests/test_dc_limit.py tests/test_linked_action.py
 
 The example uses scripted proposals and temporary storage. The original run and a repeat from the reconstructed source ZIP gave the same measurements. The blank PDF page and character advances in `axiom/report-paper.pdf` and `axiom/report-fonts.json` were generated locally with ReportLab 4.4.10. The page uses standard PDF font names and contains no embedded font program. A local Poppler installation warned about its missing Symbol display font. The measured labels and bars remained visible on both inspected pages.
 
+## Reproduce the 12,000-test run
+
+The [frozen worker](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/5620bac1f4bb98cdf7339d5c4ac2b9a1a17d16db) passed all 12,000 cases on Windows and the same 12,000 on Linux. Both runs used CPython 3.12. The Linux guest had no external network, ran under UID 1000 and took 2,004.625 seconds including setup. Two deliberately disconnected controls failed for the expected reason on each platform. These controls run separately from the passing suite.
+
+Start on the current integrated-review branch in a fresh clone with the [development dependencies](README.md#start-offline). Run from the repository root. The first command copies the [report verifier](tools/suite_identity.py) outside the checkout so it remains available on the earlier commit. Use a new parent directory for the outputs.
+
+```sh
+git show HEAD:tools/suite_identity.py > ../check-axiom-tests.py
+git switch --detach 5620bac1f4bb98cdf7339d5c4ac2b9a1a17d16db
+git rev-parse 'HEAD^{tree}'
+python -m pytest -q --tb=short --junitxml ../axiom-tests.xml tests
+python -I -B ../check-axiom-tests.py ../axiom-tests.xml --expect 823a16383a9ae1e641889dbdd2d8c2aa2de6e1fe667691609eb58b4c5eb1d227
+python -m tools release-check --source-only
+```
+
+Expect Git tree `45eac5b8895f4ccf8c03e1b44277b78aced4cfae`. The check compared individual test identities. For two parametrized workbook fixtures, generated timestamps vary. The comparison retained member order, names and content while excluding ZIP and Office creation or modification times. To check that a new run retains every earlier test, use the verifier with the new XML as its first argument and `--contains ../axiom-tests.xml`. Matching test names check coverage. The source commit and a clean checkout establish which code was run. The newer work on disputed issues and hidden formula inputs has separate targeted tests.
+
+### Two local model checks
+
+Each model used a separate local configuration with a preloaded Linux builder. Both passed the file, model, listener, smoke and MCP checks from the [pinned public kit](https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3). The service column covers those stages and the cancellation attempt. Each timing is one observation.
+
+| Local model | Passed stages | Cancellation | Build seconds | Service seconds |
+|---|---:|---|---:|---:|
+| Qwen3 1.7B Q8 | 5 | Skipped after early completion | 159.14 | 52.15 |
+| Qwen3 0.6B Q8 | 6 | Passed | 147.33 | 108.22 |
+
+A cancellation attempt that ends before the kit sends the request gives no evidence about live interruption. A separate scripted test exercised cancellation. Both local checks warned about missing task exports. The standard full kit command, sponsored deployment and official grader remain untested. Do not use these software tests to estimate a benchmark score.
+
 ## Check the merged worker
 
 The [tested source](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/981f8d3c5d5c473a91ac36e2f2e24f6eea060ad9) joins the [register and repair changes](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/96e29b0bff616da4a85c6446a5379d7bd2f8557c), the [operator changes](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/b5803a2aceef2987c8e2b1a438eb1dee0808102b) and the permission fix below. Its clean Windows run passed all 24 stages. The Windows suite and the unprivileged Linux guest each passed the same 6,729 tests. Two intentionally broken controls failed as expected on both systems. The Linux run took 1,392.235 seconds including setup, with the guest network disabled. The two suite totals cover the same test identities.
