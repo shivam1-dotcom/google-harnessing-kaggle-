@@ -207,10 +207,24 @@ def digest(q):
     return hashlib.sha256(q.read_bytes()).hexdigest()
 def unchanged(q,expected):
     if digest(safe(q))!=expected: raise ValueError("concurrent change")
-def copyatomic(src,dst,expected,prior):
+def identity(path):
+    st=safe(path).stat()
+    if not st.st_ino: raise ValueError("file identity unavailable")
+    return [st.st_dev,st.st_ino,st.st_mtime_ns]
+def witness(item,path):
+    key=staged(item["new"]+".owner")
+    data=[item["path"],item["before"],item["after"],identity(path)]
+    return key,json.dumps(data,separators=(",",":")).encode()
+def installed(item,dst):
+    unchanged(dst,item["after"])
+    key,contents=witness(item,dst)
+    if digest(key)!=hashlib.sha256(contents).hexdigest():
+        raise ValueError("different file at destination")
+def copyatomic(src,dst,expected,prior,*,install=None,restore=None):
     if src is None:
-        unchanged(dst,prior)
-        if dst.exists(): dst.unlink()
+        if restore is None: raise ValueError("missing creation record")
+        installed(restore,dst)
+        dst.unlink()
         return
     dst.parent.mkdir(parents=True,exist_ok=True)
     fd,t=tempfile.mkstemp(prefix=".axiom-",dir=str(dst.parent))
@@ -220,9 +234,25 @@ def copyatomic(src,dst,expected,prior):
             f.flush()
             os.fsync(f.fileno())
         if digest(P(t))!=expected: raise ValueError("copy checksum")
-        # A large file can take time to copy. Check again just before the move.
-        unchanged(dst,prior)
-        os.replace(t,dst)
+        # This file identity survives loss of the acknowledgement or staged
+        # bytes. Write the receipt before publication so a failed exclusive
+        # create cannot turn an equal file from another writer into our own.
+        if install is not None:
+            key,contents=witness(install,P(t))
+            with key.open("xb") as receipt:
+                receipt.write(contents)
+                receipt.flush()
+                os.fsync(receipt.fileno())
+        if restore is not None:
+            installed(restore,dst)
+        else:
+            unchanged(dst,prior)
+        if prior is None:
+            # Both paths are siblings. Linking is an atomic create-if-absent
+            # operation. Do not fall back to replacement on unsupported mounts.
+            os.link(t,dst)
+        else:
+            os.replace(t,dst)
     finally:
         if os.path.exists(t): os.unlink(t)
 def halt(*_): raise InterruptedError()
@@ -244,7 +274,7 @@ def recover(items):
             if digest(dest)==item["before"]: continue
             old=staged(item["old"]) if item["old"] else None
             if (old is None)!=(item["before"] is None): raise ValueError("missing backup")
-            copyatomic(old,dest,item["before"],item["after"])
+            copyatomic(old,dest,item["before"],item["after"],restore=item)
             unchanged(dest,item["before"])
         except (OSError,ValueError,RuntimeError):
             failed=True
@@ -272,10 +302,10 @@ else:
         for dest,new,item in entries:
             unchanged(dest,item["before"])
             done.append(item)
-            copyatomic(new,dest,item["after"],item["before"])
+            copyatomic(new,dest,item["after"],item["before"],install=item)
         check_dependencies()
         for dest,_,item in entries:
-            unchanged(dest,item["after"])
+            installed(item,dest)
     except BaseException:
         recover(done)
         raise

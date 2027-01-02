@@ -20,7 +20,7 @@ kind=sys.argv[2]
 index=int(sys.argv[3])
 target=pathlib.Path(events[index]["path"])
 real_copy=shutil.copyfileobj
-real_replace=os.replace
+real_replace,real_link=os.replace,os.link
 def copying(source, output, *args, **kwargs):
     answer=real_copy(source,output,*args,**kwargs)
     current=events[index]
@@ -28,12 +28,12 @@ def copying(source, output, *args, **kwargs):
             kind=="restore-copy" and source.name==current["old"]):
         target.write_bytes(b"independently revised")
     return answer
-def publishing(src,dst):
+def publishing(src,dst,operation):
     current=pathlib.Path(dst)
     if kind=="stop" and str(current)==events[-1]["path"]:
         target.write_bytes(b"independently revised")
         raise InterruptedError()
-    real_replace(src,dst)
+    operation(src,dst)
     if current==target:
         if kind=="after":
             target.write_bytes(b"independently revised")
@@ -42,7 +42,8 @@ def publishing(src,dst):
     if kind=="drift" and str(current)==events[-1]["path"]:
         target.write_bytes(b"independently revised")
         pathlib.Path(next(iter(json.loads(sys.argv[1])["dependencies"]))).write_bytes(b"new input")
-os.replace=publishing
+os.replace=lambda a,b:publishing(a,b,real_replace)
+os.link=lambda a,b:publishing(a,b,real_link)
 shutil.copyfileobj=copying
 """
 

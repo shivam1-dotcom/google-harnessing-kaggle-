@@ -69,19 +69,20 @@ def transaction(tmp_path):
 
 
 INJECT = r"""import os, sys, json
-real = os.replace
+real,real_link = os.replace,os.link
 cfg = json.loads(sys.argv[1])
 replacements = 0
-def observed(src, dst):
+def observed(src, dst, operation):
     global replacements
     replacements += 1
     if replacements == 2 and sys.argv[2] == "partial":
         raise InterruptedError("interrupted while promoting the second file")
-    real(src, dst)
+    operation(src, dst)
     if replacements == 1 and sys.argv[2] == "drift":
         with open(next(iter(cfg["dependencies"])), "wb") as f:
             f.write(b"later observation")
-os.replace = observed
+os.replace = lambda a,b: observed(a,b,real)
+os.link = lambda a,b: observed(a,b,real_link)
 if sys.argv[2]=="lost acknowledgment":
     def print(*args):
         raise BrokenPipeError("interrupted after promotion")
