@@ -13,9 +13,13 @@ def write(value, key):
 
 @pytest.mark.asyncio
 async def test_size_recovery_drops_even_valid_prefix_calls_and_bills_all_attempts():
-    step = CutOff(
-        [write("DISCARD-WHOLE-TURN", "would-write"), call("bash", '{"command":"incomplete', "partial")]
-    )
+    # Test both identifiers and both payloads. Common words such as
+    # "partial" can also appear in the static tool descriptions.
+    first_id = "discard-prefix-tool-id"
+    broken_id = "discard-incomplete-tool-id"
+    first_text = "DISCARD-WHOLE-TURN"
+    fragment = "DISCARD-UNCLOSED-ARGUMENT"
+    step = CutOff([write(first_text, first_id), call("bash", '{"command":"' + fragment, broken_id)])
     script = [step, [write("final", "fresh")], "finished"]
     async with Model(script) as model, server(model, "E") as url:
         ev = Evaluator(
@@ -29,7 +33,11 @@ async def test_size_recovery_drops_even_valid_prefix_calls_and_bills_all_attempt
     assert [item[2] for item in ev.memory.promoted] == [b"final"]
     assert len([x for x in ev.frames if x["type"] == "exec"]) == 1
     changed = json.dumps(model.seen[1])
-    assert "DISCARD-WHOLE-TURN" not in changed and "partial" not in changed
+    for marker in (first_id, broken_id, first_text, fragment):
+        assert marker not in changed
+    assert model.seen[1]["tools"] == model.seen[0]["tools"]
+    assert model.seen[1]["messages"][:-1] == model.seen[0]["messages"]
+    assert model.seen[1]["messages"][-1]["role"] == "user"
     assert "smaller" in changed
     assert model.seen[0]["messages"] != model.seen[1]["messages"]
     totals = ev.logs[-1]
