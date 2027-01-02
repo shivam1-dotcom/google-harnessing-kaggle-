@@ -17,7 +17,7 @@ HEADER = re.compile(
 INSTRUCTION = re.compile(
     r"(?:please\s+)?(?:"
     r"(?:use|supply|write|enter|keep|use\s+editable)\s+(?:live\s+|excel\s+|cell\s+|spreadsheet\s+){0,2}formulas?"
-    r"\s+(?:for|in)\s+(?:the\s+|all\s+)?(?:calculated\s+|computed\s+)?(?:results?|outputs?|result\s+cells?|columns?)"
+    r"\s+(?:for|in)\s+(?:(?:the|all|every|each)\s+)?(?:calculated\s+|computed\s+)?(?:results?|outputs?|result\s+cells?|columns?)"
     r"|(?:calculate|derive|compute)\s+(?:the\s+|all\s+)?(?:results?|outputs?)\s+(?:with|using)\s+(?:excel\s+|live\s+|cell\s+){0,2}formulas?)"
     r"(?:\s+(?:using|from|referencing)\s+(?:the\s+)?(?:input\s+cells?|inputs?))?"
     r"(?:\s+(?:in|of|on|for)\s+(?:each|every|the same|that|its own)\s+row)?"

@@ -253,6 +253,25 @@ def destination(path: str, workdir: str = "/app") -> str:
     return normalized
 
 
+def physical_scope(instruction, paths, workdir="/app"):
+    """Keep a recognized path from supplying or negating a physical premise.
+
+    The original task still governs authorization, locations and file type.
+    Replace the entire matching token with a separator so adjacent words
+    cannot combine to form a new premise.
+    """
+    known = set(paths)
+
+    def filed(match):
+        try:
+            path = destination(next(p for p in match.groups() if p), workdir)
+        except ValueError:
+            return match[0]
+        return "[file]" if path in known else match[0]
+
+    return FILE.sub(filed, instruction)
+
+
 def technical_token(m: re.Match) -> bool:
     """Separate unquoted unit notation and tagged assets from requested paths."""
     value = m[4]

@@ -45,6 +45,7 @@ from .evidence import (
 )
 from .io import MAX_PROJECT, TaskIO, sha
 from .repair import Regression, RejectedMethod, Transaction, merge_versions, prefer
+from .requirements import physical_scope
 
 
 def complete(checks: list[Check]) -> bool:
@@ -241,8 +242,11 @@ class Project:
             pending[name] = (item, deps)
         if self.policy != "B" and not self.relations:
             primary = {item["key"]: item for item in inputs if item.get("sources")}
+            contracts = self.io.contracts
             criteria = (
-                self.io.contracts.instruction,
+                physical_scope(
+                    contracts.instruction, (*contracts.sources, *contracts.outputs), contracts.workdir
+                ),
                 primary,
                 {key: key for key in primary},
                 {key: (key, spec["unit"]) for key, (spec, _) in pending.items()},

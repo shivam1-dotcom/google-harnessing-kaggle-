@@ -38,6 +38,7 @@ from .requirements import (
     Contracts,
     destination,
     extract_paths,
+    physical_scope,
     prohibited,
 )
 from .symbols import bind, choices, symbols
@@ -391,6 +392,7 @@ class Form:
     inputs: dict
     outputs: tuple[str, ...]
     versions: dict
+    workdir: str
 
     @cached_property
     def symbols(self):
@@ -398,15 +400,16 @@ class Form:
 
     @cached_property
     def relations(self):
-        args = (self.instructions, self.layout, self.catalog, self.symbols)
+        text = physical_scope(self.instructions, (*self.outputs, *self.versions), self.workdir)
+        args = (text, self.layout, self.catalog, self.symbols)
         return (
             rectangle(*args)
             or simple_supports(*args)
             or (
-                bind_point(self.instructions, self.catalog, self.symbols, self.layout.columns)
-                or bind_ramps(self.instructions, self.catalog, self.symbols, self.layout.columns)
-                or bind_steady(self.instructions, self.catalog, self.symbols, self.layout.columns)
-                or bind_continuity(self.instructions, self.catalog, self.symbols, self.layout.columns)
+                bind_point(text, self.catalog, self.symbols, self.layout.columns)
+                or bind_ramps(text, self.catalog, self.symbols, self.layout.columns)
+                or bind_steady(text, self.catalog, self.symbols, self.layout.columns)
+                or bind_continuity(text, self.catalog, self.symbols, self.layout.columns)
                 if self.layout.record
                 else ()
             )
@@ -680,6 +683,7 @@ def assemble(c, layout, blocks):
         inputs,
         tuple(c.outputs),
         {p: sha(raw) for p, raw in blocks.items()},
+        workdir=c.workdir,
     )
     return form if form.symbols else None
 

@@ -128,6 +128,12 @@ Approval covers one set of files and source versions. A revision that arrives du
 
 The [revision tests](tests/test_schedule_revision.py) change a real register just after a file group is delivered. They include a change from 3.6 W to 7.2 W and a change to both operands which leaves the product at 3.6 W. Neither edit carries the original approval forward.
 
+## How does a register establish a physical condition?
+
+A file named `peak.csv` can contain steady measurements. Before matching an equation, the worker resolves the declared paths against the [task directory](tests/test_location_terms.py) and removes those path tokens from the text used to identify physical conditions. The complete instruction still determines which files the worker may read and write. A real qualification such as “peak current” remains in force.
+
+A row instruction describes how to present the results. It gives no evidence that a row represents multiple solids. For a [uniform rectangular solid](tests/test_record_layout.py), a request for its plan area can support an independent area and volume check. Cutouts, bevels and ambiguous references can prevent that check. At a [single fully open duct section](tests/test_engineering_terms.py), the internal dimensions and uniform normal speed can establish instantaneous flow. That observation alone cannot establish the volume delivered over a shift.
+
 ## Verification boundaries
 
 Use `read_file` to navigate a complete task file. An optional `find` argument searches for a literal, case-sensitive substring on the chosen sheet, PDF page or decoded document. Text positions count Unicode characters from one. Tabular positions count rows from one, including the header and skipping completely blank CSV records. Follow `next` with the same query, `start` set to the returned number and `sha256` set to the prior digest. A different file version rejects that continuation. `session_state` retains the 24 most recent read locators. Each request fetches a complete protocol response. Files too large for the relay need task-side tools.

@@ -334,8 +334,50 @@ _MEASUREMENT_LABELS = frozenset(
 _DIMENSIONS = frozenset({"length", "width", "thickness", "height", "depth"})
 
 
+_SOLID = re.compile(
+    r"\brectangular\s+(?:(?:foundation|concrete|base|solid)\s+)?(?:pad|plate|slab|block)\b", re.I
+)
+_REQUEST = re.compile(
+    r"\s+(?:has|with|of|is\s+of)\s+(?:a\s+)?(?:uniform|constant)\s+(?:height|thickness|depth)"
+    r"\s*[,.;]\s*(?:please\s+)?(?:calculate|find|report|compute|determine|give)\s+"
+    r"(?:(?:its|the)\s+)?(?:plan|footprint)\s+area(?:\s+and\s+(?:its\s+)?(?:gross\s+)?volume)?"
+    r"(?=\s*[.,;\n]|\s*$)",
+    re.I,
+)
+_IRREGULAR = re.compile(
+    r"\b(?:rounded|radiused|chamfer\w*|fillet\w*|notch\w*|bevel\w*|rebate\w*|curved|another|adjacent|"
+    r"hollow|overlap\w*|cut[- ]?out\w*|drill\w*|perforat\w*|step(?:ped|s)?|segmented)\b",
+    re.I,
+)
+_OTHER_SOLID = re.compile(
+    r"\b(?:not|beside|near|different|borders?|adjoining|both(?!\s+(?:tables|files|outputs|sheets)\b)|every\s+(?:pad|slab|block|plate)|"
+    r"(?:pads|slabs|blocks|plates)|\w+[- ]shaped|multip\w*|subtract\w*|deduct\w*)\b",
+    re.I,
+)
+_RECORD_LAYOUT = re.compile(
+    r"\b(?:(?:start|begin)\s+each\s+record\s+with|(?:one|a\s+single)\s+(?:data\s+)?row\s+for\s+each)"
+    r"\s+(?:(?:asset|item|element|member|part|component|circuit|record)[ _-]id|id|tag)\b",
+    re.I,
+)
+
+
+def _plan(instruction):
+    if _IRREGULAR.search(instruction):
+        return False
+    if PLAN.search(instruction):
+        return True
+    # A request that names a solid instead of an explicit footprint must
+    # link the plan area to that same solid and its uniform section.
+    matches = list(_SOLID.finditer(instruction))
+    return bool(
+        len(matches) == 1
+        and _REQUEST.match(instruction, matches[0].end())
+        and not _OTHER_SOLID.search(instruction)
+    )
+
+
 def _footprint(instruction, columns, aliases) -> tuple[Product, ...]:
-    if not PLAN.search(instruction) or QUALIFIED.search(NONE.sub("", instruction)):
+    if not _plan(instruction) or QUALIFIED.search(NONE.sub("", instruction)):
         return ()
     roles = set(aliases)
     if not ({"length", "width"} <= roles <= _DIMENSIONS) or len(roles) > 3:
@@ -378,7 +420,9 @@ def rectangle(instruction, layout, catalog, aliases) -> tuple[Product, ...]:
         item = catalog[key]
         if item["unit"] != "m" or number(item["value"]) <= 0 or _printed_roles(item) != {role}:
             return ()
-    return _footprint(instruction, layout.columns, aliases)
+    # A record marker describes the file layout. Keep other instances of
+    # "each" in scope since they may ask for several bodies per record.
+    return _footprint(_RECORD_LAYOUT.sub("record", instruction), layout.columns, aliases)
 
 
 def linked_rectangle(instruction, catalog, columns) -> tuple[Product, ...]:
@@ -389,7 +433,7 @@ def linked_rectangle(instruction, catalog, columns) -> tuple[Product, ...]:
     """
     from .sources import identifier, subject
 
-    if not PLAN.search(instruction):
+    if not _plan(instruction):
         return ()
     aliases = {}
     entity = None

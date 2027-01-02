@@ -154,7 +154,13 @@ def assemble_schedule(c, layout, origin, blocks, headings=()):
         if len({v["frame"] for v in local.values()}) > 1:
             return None
         form = Form(
-            replace(layout, record=name), c.instruction, observations, local, tuple(c.outputs), versions
+            replace(layout, record=name),
+            c.instruction,
+            observations,
+            local,
+            tuple(c.outputs),
+            versions,
+            workdir=c.workdir,
         )
         if (
             form.assumptions

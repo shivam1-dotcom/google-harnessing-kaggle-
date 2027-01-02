@@ -194,12 +194,24 @@ def bind_steady(instruction, catalog, aliases, columns) -> tuple[SteadyBalance, 
     if QUALIFIED.search(text):
         return ()
     electric = bool(IDEAL.search(text) and CONSTANT.search(text))
+    # A local section flow rate uses only the given velocity field,
+    # geometry and density. It makes no claim about a later time interval.
+    local_rate = (
+        DENSE.search(text)
+        and all(unit(label)[2] in {"m3/s", "kg/s"} for _, label in columns.values())
+        and not re.search(
+            r"\b(?:unsteady|puls\w*|revers\w*|startup|shut[- ]?down|bypass\w*|outlets?|"
+            r"inlets?|time\w*|averag\w*|cycle\w*|durations?|cumulative|periods?|integrat\w*|"
+            r"per day|per year|over the|total volume|total mass|moving boundary)\b",
+            text,
+        )
+    )
     stream = bool(
         DUCT.search(text)
         and AXIAL.search(text)
         and re.search(r"\b(?:internal|clear) dimensions\b", text)
         and re.search(r"\bfully open\b", text)
-        and re.search(r"\bsteady\b", text)
+        and (re.search(r"\bsteady\b", text) or local_rate)
     )
     if electric == stream:
         return ()
