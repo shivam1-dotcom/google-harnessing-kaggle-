@@ -140,6 +140,12 @@ Set `AXIOM_SHEET_REVIEW=1` to try this option in the guided schedule interface. 
 
 A preview writes nothing. The worker can approve it, supply a different method or return to the full tools. The [delivery tests](tests/test_worksheet_delivery.py) exercise the choices on disk, including a register change after approval and a destination created by another writer. The usual checks still apply to the stored tables, worksheet formulas and governing versions.
 
+## What if the delivery is suspended?
+
+A final instruction to leave every file unchanged can require a short acknowledgement instead of the earlier deliverables. For a [conditional stop](axiom/checks/suspension.py), the worker compares approved measurements for the same field and record in two named registers. It checks units, frames, revision links and supersession. Equivalent readings in metres and millimetres agree. An unreadable or ambiguous input cannot establish a conflict.
+
+The worker can explicitly confirm the hold. It rereads the evidence and every destination, including files originally absent. A change invalidates the acknowledgement even when the displayed number has stayed constant. The [disk checks](tests/test_suspension_wire.py) cover changed sources and a new file created by a different writer.
+
 ## Verification boundaries
 
 Use `read_file` to navigate a complete task file. An optional `find` argument searches for a literal, case-sensitive substring on the chosen sheet, PDF page or decoded document. Text positions count Unicode characters from one. Tabular positions count rows from one, including the header and skipping completely blank CSV records. Follow `next` with the same query, `start` set to the returned number and `sha256` set to the prior digest. A different file version rejects that continuation. `session_state` retains the 24 most recent read locators. Each request fetches a complete protocol response. Files too large for the relay need task-side tools.

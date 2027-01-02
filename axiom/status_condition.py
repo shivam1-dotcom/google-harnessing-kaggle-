@@ -17,6 +17,7 @@ import taskbridge
 from .checks import State, result
 from .checks.pair import Comparison
 from .checks.sources import ACTIVE, DRAFT, STALE, resolve
+from .checks.suspension import Conflict, Suspension
 from .evidence import exact_convert
 from .forms import extension, index, positive_inputs
 from .io import sha
@@ -238,6 +239,8 @@ class Agreement:
 
 
 def assess(rule, blocks):
+    if isinstance(rule, Suspension):
+        return rule.assess(blocks)
     if isinstance(rule, Rule):
         return rule.decide(blocks), None
     comparison = Comparison.from_records(blocks, rule)
@@ -249,11 +252,11 @@ def assess(rule, blocks):
 
 @dataclass(frozen=True)
 class StatusCondition:
-    rule: Rule | Agreement
+    rule: Rule | Agreement | Suspension
     decision: str
     versions: dict[str, str]
     prior: dict[str, str | None]
-    comparison: Comparison | None = None
+    comparison: Comparison | Conflict | None = None
 
     @property
     def version(self):
@@ -349,7 +352,7 @@ class StatusCondition:
 
 
 async def inspect_status(io):
-    rule = Rule.match(io.contracts) or Agreement.match(io.contracts)
+    rule = Rule.match(io.contracts) or Agreement.match(io.contracts) or Suspension.match(io.contracts)
     if not rule:
         return None
     try:
