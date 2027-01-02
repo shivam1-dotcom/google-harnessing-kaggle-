@@ -256,7 +256,10 @@ class Project:
                 or bind_point(*criteria)
                 or bind_ramps(*criteria)
                 or bind_steady(*criteria)
-                or bind_interval(*criteria)
+                # This parser requires complete source and destination
+                # clauses. Its full matches consume the paths as paths,
+                # separately from the declaration of constant rate.
+                or bind_interval(contracts.instruction, *criteria[1:])
                 or bind_continuity(*criteria)
             )
             if root_places is not None and self.relations:
