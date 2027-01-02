@@ -8,6 +8,7 @@ import pytest
 
 from tests.simulator import Evaluator, Model, call, server
 from tests.test_disputed_issue import alert, inputs
+from tests.test_issue_notices import schedule
 
 
 @pytest.mark.asyncio
@@ -16,6 +17,18 @@ from tests.test_disputed_issue import alert, inputs
 async def test_reviewed_file_group_after_a_context_restart(policy, conflict):
     notice = alert("withdrawn", "json", revision="R2" if conflict else "R9")
     files, text, plan = inputs("recalls.json", notice)
+    await check_review(policy, conflict, files, text, plan)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", "CDE")
+@pytest.mark.parametrize("conflict", [True, False])
+async def test_non_numeric_notice_after_a_context_restart(policy, conflict):
+    files, text, plan = schedule("json", name="recalls", revision="R2" if conflict else "R9")
+    await check_review(policy, conflict, files, text, plan)
+
+
+async def check_review(policy, conflict, files, text, plan):
     files["/app/appendix.txt"] = b"q" * 20000
     script = [
         [call("linked_outputs", plan, "save")],

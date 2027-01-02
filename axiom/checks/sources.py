@@ -18,6 +18,7 @@ from time import perf_counter
 from typing import Any
 
 from ..evidence import (
+    Graph,
     Quantity,
     Source,
     decimal_view,
@@ -74,6 +75,19 @@ class Reading:
     computed: Computed | None = None
     count_from_label: bool = False
     components: str = ""
+    notices: tuple[Source, ...] = ()
+
+    def record(self, graph: Graph) -> None:
+        """Preserve adverse evidence without giving it a numerical value."""
+        graph.put(self.source)
+        for notice in self.notices:
+            graph.put(notice)
+            a, b = sorted((self.source.id, notice.id))
+            graph.link(a, "conflicts-with", b)
+
+
+def evidence_ids(readings: list[Reading]) -> tuple[str, ...]:
+    return tuple(sorted({s.id for r in readings for s in (r.source, *r.notices)}))
 
 
 @dataclass(frozen=True)
@@ -489,6 +503,66 @@ class RecordIndex:
         if len(hits) <= 16:
             self.last = columns, sought, hits
         return hits
+
+
+@dataclass(frozen=True)
+class IssueNotice:
+    """Administrative evidence, never a reading or a supersession link."""
+
+    source: Source
+    entity: tuple[tuple[str, str], ...]
+    field: str
+
+    def contests(self, reading: Reading) -> bool:
+        return (
+            self.entity == reading.entity
+            and self.field == reading.field
+            and self.source.revision == reading.source.revision
+            and self.source.status != reading.source.status
+        )
+
+
+def issue_notices(index, hits, *, path, digest, selector, method, match, expected):
+    """Read only printed, field-specific notices in the matching table rows."""
+    for position, row in hits:
+        names = [k for k in row if k.strip().casefold() in {"field", "measurement"}]
+        if not names or not any(metric(str(row[k])) == expected for k in names):
+            continue
+        if len(names) != 1:
+            raise ValueError("ambiguous issue notice scope")
+        name = names[0]
+        if index.layout is not None:
+            index.layout.check(
+                position,
+                row,
+                lambda k, scope=name: (
+                    k in match or subject(k) or k == scope or k.strip().casefold() in TITLE_FIELDS
+                ),
+            )
+        status = _metadata(row, "status").casefold()
+        revision = _metadata(row, "revision")
+        if not status or status in ACTIVE or not revision:
+            continue
+        # Computed metadata cannot establish the scope of a release.
+        for k, v in row.items():
+            if k == name or k.strip().casefold() in {"revision", "status"}:
+                identifier(v)
+        entity = entity_fields(row, match, name)
+        address = (
+            f"{selector} record {position + 1} "
+            f"{json.dumps(dict(entity), sort_keys=True)} {name}={row[name]} status"
+        )
+        source = Source(
+            stable("source", path, revision, address, digest),
+            path,
+            revision,
+            status,
+            address,
+            method,
+            "issue notice",
+            digest,
+        )
+        yield IssueNotice(source, entity, expected)
 
 
 class SheetRecords:
@@ -979,6 +1053,8 @@ def resolve(
         return unknown("missing, unreadable or truncated evidence")
     if len({(r.field, r.entity) for r in rows}) > 1:
         return unknown("asset or measurement selector changed across evidence")
+    if any(r.notices for r in rows):
+        return unknown("conflicting issue notice for the same measurement and revision")
     if common_frame(rows, frame) is None:
         return unknown("source frame not established or conflicting coordinate frames")
     if any(r.source.status and r.source.status not in ACTIVE | STALE | DRAFT for r in rows):
@@ -1096,7 +1172,7 @@ def verify_source(
         tolerance=str(q.uncertainty or 0),
         # An unresolved finding needs locators for review. The decision's
         # proven set stays empty until the authority conflict is resolved.
-        evidence=choice.proven or tuple(sorted({r.source.id for r in readings})),
+        evidence=choice.proven or evidence_ids(readings),
         outputs=outputs,
         reason=choice.reason,
     ), choice

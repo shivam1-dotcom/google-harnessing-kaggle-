@@ -26,7 +26,9 @@ The [closing review](tests/test_review_close.py) temporarily marks every record 
 
 Two named registers can agree on a measurement and give different publication states for the same issue. In a [linked example](tests/test_disputed_issue.py), one register approves a 6.5 m span and another withdraws that revision. The worker reads both records for the same field and asset even if the proposed plan cites only the older file. The graph retains the conflicting source IDs for the calculation, workbook and memo. Their shared 52 kN load is arithmetically consistent, but the source check returns UNKNOWN. The worker withholds the automatic correction and records the unresolved decision with both source references.
 
-This check needs a matching measurement and an identified revision in a supported record. A draft for a different revision cannot establish a new value. A different asset with a similar name cannot revoke a release. An unreadable or incomplete search remains unresolved. A free-standing notice without an identifiable measurement may still require manual review.
+A [withdrawal log](tests/test_issue_notices.py) can dispute the release even if it omits the span itself. A named CSV, TSV, JSON or XLSX table must identify the same asset, the measurement by its Field or Measurement column, the revision and an adverse status. The graph retains the notice. It supplies no number, additional corroboration or replacement issue. An approval in that log cannot fill a missing span.
+
+A different revision or a similar asset name cannot revoke a release. An unreadable or incomplete search remains unresolved. Notices without a clear field or revision still need human review.
 
 ## Does a directory listing count as evidence?
 

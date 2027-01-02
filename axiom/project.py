@@ -20,7 +20,15 @@ from .checks.point_load import bind_point
 from .checks.ramps import bind_ramps
 from .checks.reading import Reader, primary_path
 from .checks.relations import PhysicalRelation, linked_rectangle
-from .checks.sources import ACTIVE, Reading, common_frame, issue_ids, resolve, verify_source
+from .checks.sources import (
+    ACTIVE,
+    Reading,
+    common_frame,
+    evidence_ids,
+    issue_ids,
+    resolve,
+    verify_source,
+)
 from .checks.steady import bind_steady
 from .control import Action, Budget, Scheduler, StopRule
 from .evidence import (
@@ -867,8 +875,10 @@ class Project:
             observed = []
             for reading in readings:
                 source = reading.source
-                self.graph.put(source)
+                reading.record(self.graph)
                 self.graph.link(key, "derived-from", source.id)
+                for notice in reading.notices:
+                    self.graph.link(key, "derived-from", notice.id)
                 for other in observed:
                     if source.supersedes and other.source.revision == source.supersedes:
                         self.graph.link(source.id, "supersedes", other.source.id)
@@ -1195,9 +1205,7 @@ class Project:
             # Keep both masked alternatives and primary locators through compaction.
             q = replace(
                 self.facts[name],
-                lineage=choice.proven
-                if c.state == State.PASS
-                else tuple(r.source.id for r in readings),
+                lineage=choice.proven if c.state == State.PASS else evidence_ids(readings),
                 alternatives=tuple(
                     f"{r.value} {r.unit} @ {r.source.id}"
                     for r in readings

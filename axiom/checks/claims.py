@@ -27,7 +27,7 @@ from ..io import TaskIO
 from . import Check, State, compare, result
 from .reading import Reader, primary_path
 from .recalculation import RecalculationError, saved_reading
-from .sources import common_frame, pdf_series, resolve
+from .sources import common_frame, evidence_ids, pdf_series, resolve
 
 
 @dataclass
@@ -54,9 +54,18 @@ async def audit_claim(
     key = stable("claim", output, formula)
     meta = {"outputs": (path,), "unit": unit_label, "start": start}
 
-    def unknown(msg):
+    def unknown(msg, *, sources=()):
         return ClaimAudit(
-            result(key, State.UNKNOWN, msg, "independent primary evidence", **meta), graph
+            result(
+                key,
+                State.UNKNOWN,
+                msg,
+                "independent primary evidence",
+                evidence=sources,
+                reason=msg if sources else "",
+                **meta,
+            ),
+            graph,
         )
 
     if not 1 <= len(inputs) <= 24 or not 0 <= number(tolerance):
@@ -81,7 +90,9 @@ async def audit_claim(
                 return unknown("ambiguous IDs or sources")
             readings, incomplete = await reader.gather(field["sources"], (path,))
             for reading in readings:
-                graph.put(reading.source)
+                reading.record(graph)
+                for notice in reading.notices:
+                    io.contracts.sources.add(notice.path)
                 lineages.add(reading.source.lineage)
                 io.contracts.sources.add(reading.source.path)
             binding = field.get("frame") or frame
@@ -89,7 +100,7 @@ async def audit_claim(
                 return unknown("input frame contradicts the required frame")
             expected = resolve(readings, field["unit"], binding, incomplete=incomplete)
             if expected.state != State.PASS:
-                return unknown(expected.reason)
+                return unknown(expected.reason, sources=evidence_ids(readings))
             # The binding's dimensions and every active issue were checked
             # above. Evaluate from the original printed value so a repeating
             # unit ratio is never truncated before a later multiplication.

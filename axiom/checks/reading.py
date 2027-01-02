@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from time import perf_counter
 
@@ -20,6 +20,7 @@ from .sources import (
     DRAFT,
     INTERMEDIATE,
     STALE,
+    IssueNotice,
     NoMatch,
     pdf_series,
     read_series,
@@ -328,6 +329,8 @@ class Reader:
                 return readings, True
         # Reach a fixed point before choosing. A later file may link via a
         # second intermediate revision found after it in the sort order.
+        notices = [r for r in extra if isinstance(r, IssueNotice)]
+        extra = [r for r in extra if not isinstance(r, IssueNotice)]
         inactive = [r for r in extra if r.source.status in STALE | DRAFT]
         issued = {r.source.revision for r in readings if r.source.revision}
         while extra:
@@ -367,6 +370,13 @@ class Reader:
             ):
                 readings.append(row)
                 known_ids.add(row.source.id)
+        # Check explicit and discovered issues after resolving the entire
+        # chain. Notices must never participate in the search for a successor.
+        if notices:
+            for i, row in enumerate(readings):
+                conflicts = tuple(n.source for n in notices if n.contests(row))
+                if conflicts:
+                    readings[i] = replace(row, notices=conflicts)
         if len(readings) > len(explicit) and any(
             not loc.get("match") and r.source.method != "labelled text" for loc, r in explicit
         ):

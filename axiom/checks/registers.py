@@ -18,12 +18,14 @@ from .sheet_view import SheetVisibility, TablePosition
 from .sources import (
     MAX_BYTES,
     MAX_CELLS,
+    IssueNotice,
     NoMatch,
     Reading,
     RecordIndex,
     WorkbookRecords,
     document,
     guard_zip,
+    issue_notices,
     json_document,
     metric,
     read_series,
@@ -265,7 +267,7 @@ def discover(
     cited: set[str | tuple[str, ...]] | None = None,
     only: str = "",
     form_version: str | None = None,
-) -> list[Reading]:
+) -> list[Reading | IssueNotice]:
     """Check all bounded candidate tables. A malformed match cannot be skipped."""
     if not anchor.get("match") or anchor.get("cell"):
         raise ValueError("an independent entity key is required")
@@ -297,6 +299,19 @@ def discover(
         candidates = {k for _, row in hits for k in row}
         columns = {k for k in candidates if metric(k) == expected}
         if not columns:
+            for notice in issue_notices(
+                rows,
+                hits,
+                path=path,
+                digest=digest,
+                selector=table.selector,
+                method=table.method,
+                match=anchor["match"],
+                expected=expected,
+            ):
+                found.append(notice)
+                if len(found) > 64:
+                    raise ValueError("excessive issue notices")
             continue
         if len(columns) != 1:
             raise ValueError("ambiguous register measurement")
