@@ -7,7 +7,18 @@ from zipfile import ZipFile
 
 import pytest
 
-from tools.suite_identity import PARAMETER, case_identity, main, summary
+from tools.suite_identity import PARAMETER, case_identity, main, pytest_make_parametrize_id, summary
+
+
+def test_only_raw_workbook_ids_use_reversible_byte_escapes():
+    header = b"PK\x03\x04"
+    encode = pytest_make_parametrize_id
+    assert encode(None, header, "file") is None
+    assert encode(None, b"text", "raw") is None
+    assert encode(None, "text", "raw") is None
+    assert encode(None, header + b"\n", "raw") == r"PK\x03\x04\x0a"
+    assert encode(None, header + b"\\n", "raw") == r"PK\x03\x04\x5cn"
+    assert len({encode(None, header + bytes([byte]), "raw") for byte in range(256)}) == 256
 
 
 def xml(path, pairs, *, observer=None):
@@ -92,7 +103,7 @@ def fixture(year, content=b"data", *, reverse=False):
         z.writestr("docProps/core.xml", properties)
         for n in sorted(range(8), reverse=reverse):
             z.writestr(f"data/{n}", content)
-    return PARAMETER + repr(buf.getvalue())[2:-1] + "]"
+    return PARAMETER + pytest_make_parametrize_id(None, buf.getvalue(), "raw") + "]"
 
 
 def test_only_named_workbook_creation_metadata_is_normalized():

@@ -13,6 +13,15 @@ from xml.etree import ElementTree
 from zipfile import BadZipFile
 
 
+def pytest_make_parametrize_id(config, val, argname):
+    # Default bytes display cannot distinguish a literal backslash followed
+    # by n from a newline. Keep printable ASCII except the escape marker.
+    # Escaping every byte would exceed the Windows PYTEST_CURRENT_TEST limit.
+    if argname == "raw" and isinstance(val, bytes) and val.startswith(b"PK\x03\x04"):
+        return "".join(chr(b) if 32 <= b < 127 and b != 92 else f"\\x{b:02x}" for b in val)
+    return None
+
+
 def need(ok, reason):
     if not ok:
         raise ValueError(reason)

@@ -21,14 +21,16 @@ The example uses scripted proposals and temporary storage. The original run and 
 
 The [frozen worker](https://github.com/shivam1-dotcom/google-harnessing-kaggle-/commit/5620bac1f4bb98cdf7339d5c4ac2b9a1a17d16db) passed all 12,000 cases on Windows and the same 12,000 on Linux. Both runs used CPython 3.12. The Linux guest had no external network, ran under UID 1000 and took 2,004.625 seconds including setup. Two deliberately disconnected controls failed for the expected reason on each platform. These controls run separately from the passing suite.
 
-Start on the current integrated-review branch in a fresh clone with the [development dependencies](README.md#start-offline). Run from the repository root. The first command copies the [report verifier](tools/suite_identity.py) outside the checkout so it remains available on the earlier commit. Use a new parent directory for the outputs.
+Start on the current integrated-review branch in a fresh clone with the [development dependencies](README.md#start-offline). Run from the repository root. Keep a copy of the [report verifier](tools/suite_identity.py) outside the checkout so it remains available on the earlier commit. Its pytest hook gives workbook bytes unambiguous names, including the distinction between a newline and a literal backslash followed by `n`. Use a fresh directory for the outputs.
 
 ```sh
-git show HEAD:tools/suite_identity.py > ../check-axiom-tests.py
+set -eu
+mkdir ../axiom-test-helper
+git show HEAD:tools/suite_identity.py > ../axiom-test-helper/axiom_suite.py
 git switch --detach 5620bac1f4bb98cdf7339d5c4ac2b9a1a17d16db
-git rev-parse 'HEAD^{tree}'
-python -m pytest -q --tb=short --junitxml ../axiom-tests.xml tests
-python -I -B ../check-axiom-tests.py ../axiom-tests.xml --expect 823a16383a9ae1e641889dbdd2d8c2aa2de6e1fe667691609eb58b4c5eb1d227
+test "$(git rev-parse 'HEAD^{tree}')" = 45eac5b8895f4ccf8c03e1b44277b78aced4cfae
+PYTHONPATH="$(cd ../axiom-test-helper && pwd)" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTEST_PLUGINS=pytest_asyncio.plugin,axiom_suite python -m pytest -q --tb=short --junitxml ../axiom-tests.xml tests
+python -I -B ../axiom-test-helper/axiom_suite.py ../axiom-tests.xml --expect 823a16383a9ae1e641889dbdd2d8c2aa2de6e1fe667691609eb58b4c5eb1d227
 python -m tools release-check --source-only
 ```
 
