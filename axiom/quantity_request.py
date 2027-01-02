@@ -11,6 +11,7 @@ import ast
 import asyncio
 import csv
 import json
+import os
 import re
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -36,6 +37,7 @@ from .equations import Equation, equation
 from .evidence import Calculation, describe, exact_convert, exact_unit, expression
 from .forms import COLUMN, ENTITY, catalogued, extension, index, positive_inputs
 from .io import sha
+from .mean_request import Mean, MeanBrief
 from .profiles import profile
 from .project import Project, complete
 from .quantity_language import LEADING, SOURCE, clauses
@@ -101,6 +103,7 @@ class Request:
         | SupportResult
         | Interval
         | History
+        | Mean
         | None
     ) = None
     proposed: bool = False
@@ -339,10 +342,10 @@ def calculate(c, blocks, spec):
         aliases, relations = history.resolve(catalog, readings)
         if spec.selector or set(names) != aliases.keys() or spec.formula != history.formula:
             raise ValueError("use every identified time and rate in the stated history")
-    elif isinstance(spec.reduction, Interval):
+    elif isinstance(spec.reduction, (Interval, Mean)):
         aliases, relations = spec.reduction.resolve(catalog, readings)
         if set(names) != aliases.keys() or spec.formula != spec.reduction.formula:
-            raise ValueError("the calculation must use the rate and the full duration")
+            raise ValueError("use both original inputs in their stated roles")
     elif isinstance(spec.reduction, RecordedShare):
         aliases = spec.reduction.resolve(catalog, readings)
         if set(names) != aliases.keys() or spec.formula != spec.reduction.formula:
@@ -630,6 +633,7 @@ class Offer:
                 RecordedShare,
                 Interval,
                 History,
+                Mean,
                 RelativeChange,
             ),
         ):
@@ -757,7 +761,10 @@ async def prepare_quantity(io, budget, policy, *, condition=None):
         group = (
             None
             if spec or condition
-            else Group.match(c) or SupportBrief.match(c) or HistoryBrief.match(c)
+            else Group.match(c)
+            or SupportBrief.match(c)
+            or HistoryBrief.match(c)
+            or (MeanBrief.match(c) if os.getenv("AXIOM_MEAN_REVIEW") == "1" else None)
         )
         if not spec and not group:
             return None
@@ -772,29 +779,17 @@ async def prepare_quantity(io, budget, policy, *, condition=None):
             blocks[path] = raw
         if await io.read(output, missing=True) is not None:
             return None
-        if isinstance(group, HistoryBrief):
-            history = group.bind(blocks[group.source])
+        if isinstance(group, (HistoryBrief, SupportBrief, MeanBrief)):
+            method = group.bind(blocks if isinstance(group, MeanBrief) else blocks[group.source])
             spec = Request(
                 output,
-                history.kind,
-                history.formula,
+                method.kind,
+                method.formula,
                 group.unit,
                 group.show_unit,
                 group.places,
                 None,
-                reduction=history,
-            )
-        elif isinstance(group, SupportBrief):
-            support = group.bind(blocks[group.source])
-            spec = Request(
-                output,
-                support.kind,
-                support.formula,
-                group.unit,
-                group.show_unit,
-                group.places,
-                None,
-                reduction=support,
+                reduction=method,
             )
         elif group:
             network = group.bind(blocks[group.source])

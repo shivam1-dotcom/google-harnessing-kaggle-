@@ -9,16 +9,15 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from fractions import Fraction
 
-from .checks.arithmetic import literal
 from .checks.point_load import bind_point, role_of, stated
 from .evidence import exact_convert, exact_unit
 from .forms import extension, positive_inputs
+from .primary_record import Reading, record
 from .quantity_language import LEADING, SOURCE, clauses
 from .reductions import destination_line, expand, requested_unit
 from .requirements import destination
-from .scalar_syntax import LITERAL, UNIT
+from .scalar_syntax import LITERAL
 
 _BEAM = r"(?:a |the )?simply[- ]supported (?:horizontal )?beam"
 _LOAD = r"(?:a single|single|one|only one) (?:vertical )?downward (?:point|concentrated) (?:load|force)"
@@ -36,22 +35,6 @@ _QUESTION = re.compile(
     r"(?:upward |magnitude of (?:the )?)(?P<side>left|right) (?:support )?reaction)\??",
     re.I | re.ASCII,
 )
-_RECORD = re.compile(
-    r"(?P<label>[A-Za-z][A-Za-z_ -]{0,39}?)\s*[:=]\s*"
-    r"(?P<number>[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[Ee][+-]?[0-9]{1,2})?)"
-    rf"\s+(?P<unit>{UNIT})",
-    re.ASCII,
-)
-
-
-@dataclass(frozen=True)
-class Reading:
-    label: str
-    amount: Fraction
-    unit: str
-
-    def as_unit(self, target):
-        return exact_convert(self.amount, self.unit, target)
 
 
 @dataclass(frozen=True)
@@ -88,14 +71,7 @@ class SupportResult:
         return {"span": self.length, "point_load": self.load, self.distance: self.offset}
 
     def same(self, observed, reading):
-        return (
-            observed["field"] == reading.label.casefold()
-            and not observed["match"]
-            and not observed["issues"]
-            and observed["files"] == [self.source]
-            and observed["unit"] == reading.unit
-            and literal(observed["value"]) == reading.amount
-        )
+        return reading.matches(observed, self.source)
 
     def resolve(self, instruction, catalog, readings, unit):
         if len(catalog) != 3 or catalog.keys() != readings.keys():
@@ -207,19 +183,12 @@ class SupportBrief:
         )
 
     def bind(self, raw):
-        if len(raw) > 2048:
-            raise ValueError("review the complete beam source")
         fields = {}
-        for text in raw.decode("utf-8-sig").splitlines():
-            if not text.strip():
-                continue
-            if (
-                not (m := _RECORD.fullmatch(text.strip()))
-                or not (key := role_of(m["label"]))
-                or key in fields
-            ):
+        for reading in record(raw):
+            key = role_of(reading.label)
+            if not key or key in fields:
                 raise ValueError("conflicting or incomplete beam record")
-            fields[key] = Reading(m["label"], literal(m["number"]), m["unit"])
+            fields[key] = reading
         if len(fields) != 3 or not {"span", "load"} <= fields.keys():
             raise ValueError("missing span, force or offset")
         (origin,) = fields.keys() - {"span", "load"}

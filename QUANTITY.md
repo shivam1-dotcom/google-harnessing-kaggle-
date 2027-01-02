@@ -88,6 +88,18 @@ A meter reads `300 L/min` for `12 min 40 s`. The [mixed measurement reader](axio
 
 When the request states that the flow was constant throughout this interval, the delivered volume is 3,800 litres. The [physical check](axiom/checks/interval.py) binds the rate and time to the printed source roles. A dimensionally valid expression can still halve the volume. The [worked tests](tests/test_constant_rate.py) challenge that extra factor and check that the correct plan survives. The check also covers explicitly constant mass flow, speed, power and current over a complete interval. Changing rates, partial runs or additional terms need a different model.
 
+## How can a mean be checked without assuming a constant rate?
+
+With `AXIOM_MEAN_REVIEW=1`, the guided worker can review a single explicitly named physical mean. Leave it unset for the ordinary worker. A mean can describe readings that vary across a period, surface or material. A single instantaneous reading cannot replace it.
+
+> Read motion.txt. Find the average speed. Write the result in m/s to result.txt as a number and unit.
+
+Suppose the file says `distance: 2.1 km` and `elapsed time: 5 min`. The proposed calculation gives 7 m/s. The checker recovers the original 2,100 m from 300 seconds and the proposed speed. It also changes each measurement and both together on scratch copies. When the distance is zero, a nonzero probe distinguishes the correct method from a formula that always returns zero.
+
+The same rule can solve for either input when the record explicitly names the mean. The total and the extent must describe the same measurement. A complete record can occupy one or two small text files. Each printed field and location must agree with the project index. The review shows both labels, the selected identity, the expression and the exact output line. It requires one explicit save decision. A later edit to either input invalidates that decision, even when the numbers remain equivalent.
+
+The [supported definitions](axiom/mean_request.py) cover speed, power, current, volumetric and mass flow, three mass densities, contact pressure, tensile stress, heat flux and current density. Only named nonnegative magnitudes and positive extents are supported. A request for peak speed, a velocity inferred from distance, an ambiguous direction, extra observations, conflicting revisions or an unresolved condition stays with the ordinary tools. The [identity tests](tests/test_mean_review.py) and [worker tests](tests/test_mean_worker.py) use synthetic records. Model performance and unfamiliar instructions require separate evaluation.
+
 ## When does a column of times describe a duration?
 
 The instruction and the table must agree. Consider this request.
