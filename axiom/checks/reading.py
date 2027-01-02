@@ -159,7 +159,9 @@ class Reader:
                 # that no competing revision exists in that file.
                 incomplete = True
                 continue
-            found.extend(r for r in options if r.source.status not in (STALE - INTERMEDIATE) | DRAFT)
+            # Keep adverse records through collection. A later file can
+            # identify the same revision as governing.
+            found.extend(options)
             if len(found) > 64:
                 return [], True
         return found, incomplete
@@ -326,6 +328,7 @@ class Reader:
                 return readings, True
         # Reach a fixed point before choosing. A later file may link via a
         # second intermediate revision found after it in the sort order.
+        inactive = [r for r in extra if r.source.status in STALE | DRAFT]
         issued = {r.source.revision for r in readings if r.source.revision}
         while extra:
             found = [
@@ -343,11 +346,27 @@ class Reader:
         # A disconnected record cannot replace a stale issue. It can still
         # contradict a live issue for the exact same entity. Let resolution
         # compare units, frames, revision metadata and values in that case.
-        extra = [r for r in extra if r.source.status not in STALE]
+        extra = [r for r in extra if r.source.status not in STALE | DRAFT]
         if any(r.source.status not in STALE | DRAFT for r in readings):
             readings.extend(extra)
         elif extra:
             incomplete = True
+
+        # A matching withdrawal can disprove authority, even when its
+        # magnitude agrees exactly. Include it only after the complete
+        # chain is known, including any superseded intermediates. Neither
+        # drafts nor withdrawals may supply a link or a replacement value.
+        issues = {r.source.revision: r.source for r in readings if r.source.revision}
+        known_ids = {r.source.id for r in readings}
+        for row in inactive:
+            other = issues.get(row.source.revision)
+            if (
+                other is not None
+                and row.source.id not in known_ids
+                and row.source.disputes_issue(other)
+            ):
+                readings.append(row)
+                known_ids.add(row.source.id)
         if len(readings) > len(explicit) and any(
             not loc.get("match") and r.source.method != "labelled text" for loc, r in explicit
         ):

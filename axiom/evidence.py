@@ -48,6 +48,14 @@ class Source:
     supersedes: str = ""
     frame: str = ""
 
+    def disputes_issue(self, other: Source) -> bool:
+        """Compare publication metadata within a single measurement history."""
+        return (
+            bool(self.revision)
+            and self.revision == other.revision
+            and (self.status, self.supersedes) != (other.status, other.supersedes)
+        )
+
 
 @dataclass(frozen=True)
 class Requirement:

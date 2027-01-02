@@ -22,6 +22,12 @@ The closing audit adds the governing source IDs and keeps superseded readings as
 
 The [closing review](tests/test_review_close.py) temporarily marks every record unconfirmed while it reopens files. It can compare the saved bytes during this step. A receipt stays unavailable until the source and output digests agree and the complete review finishes. Cancellation leaves the records unconfirmed.
 
+## Can an omitted withdrawal notice change the decision?
+
+Two named registers can agree on a measurement and give different publication states for the same issue. In a [linked example](tests/test_disputed_issue.py), one register approves a 6.5 m span and another withdraws that revision. The worker reads both records for the same field and asset even if the proposed plan cites only the older file. The graph retains the conflicting source IDs for the calculation, workbook and memo. Their shared 52 kN load is arithmetically consistent, but the source check returns UNKNOWN. The worker withholds the automatic correction and records the unresolved decision with both source references.
+
+This check needs a matching measurement and an identified revision in a supported record. A draft for a different revision cannot establish a new value. A different asset with a similar name cannot revoke a release. An unreadable or incomplete search remains unresolved. A free-standing notice without an identifiable measurement may still require manual review.
+
 ## Does a directory listing count as evidence?
 
 It can locate a source. A calculation still needs the file contents. The [directory reader](axiom/inventory.py) prioritizes visible files named in the brief, excludes forbidden paths and reports whether the scan was partial. Use `folder` to narrow the search and `find` for a literal path fragment. To request another page, keep the filters and pass the returned `next` as `start` along with the returned `sha256`. The stamp describes the search and file metadata. It cannot establish that file contents are unchanged.

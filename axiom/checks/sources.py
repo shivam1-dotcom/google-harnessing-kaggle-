@@ -1094,7 +1094,9 @@ def verify_source(
         unit=q.unit,
         start=start,
         tolerance=str(q.uncertainty or 0),
-        evidence=choice.proven,
+        # An unresolved finding needs locators for review. The decision's
+        # proven set stays empty until the authority conflict is resolved.
+        evidence=choice.proven or tuple(sorted({r.source.id for r in readings})),
         outputs=outputs,
         reason=choice.reason,
     ), choice

@@ -878,7 +878,7 @@ class Project:
                         diff = exact_convert(reading.value, reading.unit, other.unit) != other.value
                     except ValueError:
                         diff = True
-                    if diff:
+                    if diff or source.disputes_issue(other.source):
                         first, last = sorted([source.id, other.source.id])
                         self.graph.link(first, "conflicts-with", last)
                 observed.append(reading)
