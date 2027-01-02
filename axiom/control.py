@@ -133,6 +133,9 @@ class Budget:
         self.generation_s = max(self.generation_s * 0.8, seconds)
 
 
+HIGH_RISK = 0.4
+
+
 @dataclass(frozen=True)
 class Action:
     key: str
@@ -167,7 +170,12 @@ class Action:
         spend: float | None = None,
         *,
         forecast: tuple[float, int] | None = None,
+        weight: float | None = None,
     ) -> float:
+        if weight is None:
+            weight = self.uncertainty
+        if not 0 <= weight <= 1:
+            raise ValueError("invalid uncertainty weight")
         duration, usage = forecast if forecast is not None else (self.seconds, self.tokens)
         if forecast is not None and (
             duration < 0 or usage < 0 or not math.isfinite(duration) or not math.isfinite(usage)
@@ -176,7 +184,41 @@ class Action:
         cost = max(duration / max(seconds, 1e-9), usage / max(tokens, 1), 0.01)
         if spend is not None:
             cost = max(cost, self.spend / max(spend, 1e-9))
-        return self.uncertainty * self.impact * (1 + math.log2(1 + len(set(self.outputs)))) / cost
+        return weight * self.impact * (1 + math.log2(1 + len(set(self.outputs)))) / cost
+
+
+@dataclass
+class ReviewHistory:
+    """Use verified disagreements to order this scan. Discard it after the scan."""
+
+    seen: set[Hashable] = field(default_factory=set)
+    checks: Counter = field(default_factory=Counter)
+    conflicts: Counter = field(default_factory=Counter)
+
+    @staticmethod
+    def group(a: Action):
+        return a.family, a.mandatory, a.uncertainty >= HIGH_RISK
+
+    def record(self, a: Action, *, disputed: bool | None, witnesses: set[Hashable]) -> None:
+        # Unreadable evidence supplies no verdict. A copied reading or the
+        # same cell reached through another path supplies no fresh feedback.
+        if disputed is None or not witnesses or not self.seen.isdisjoint(witnesses):
+            return
+        if type(disputed) is not bool:
+            raise ValueError("expected a verified discrepancy or agreement")
+        self.seen.update(witnesses)
+        key = self.group(a)
+        self.checks[key] += 1
+        self.conflicts[key] += int(disputed)
+
+    def weight(self, a: Action) -> float:
+        # Smooth the observed yield of comparable checks with the prior
+        # heuristic and one example of each outcome. This is a ranking weight.
+        key = self.group(a)
+        family, required, high = key
+        if not a.uncertainty or not (self.checks[key] or self.checks[family, required, not high]):
+            return a.uncertainty
+        return (1 + a.uncertainty + self.conflicts[key]) / (3 + self.checks[key])
 
 
 @dataclass
@@ -189,7 +231,13 @@ class Scheduler:
     log: list[dict] = field(default_factory=list)
 
     def choose(
-        self, pending: list[Action], seconds: float, tokens: int, spend: float | None = None
+        self,
+        pending: list[Action],
+        seconds: float,
+        tokens: int,
+        spend: float | None = None,
+        *,
+        history: ReviewHistory | None = None,
     ) -> Action | None:
         if not pending:
             return None
@@ -216,9 +264,18 @@ class Scheduler:
                 if a.mandatory:
                     break
                 continue
-            priority = a.priority(seconds, tokens, spend, forecast=predicted)
+            priority = a.priority(
+                seconds,
+                tokens,
+                spend,
+                forecast=predicted,
+                weight=history.weight(a) if history else None,
+            )
+            # Keep the original coverage guarantee for an unvisited deliverable.
             neglected = (
-                a.impact >= 0.75 and a.uncertainty >= 0.4 and not self.covered.issuperset(a.outputs)
+                a.impact >= 0.75
+                and a.uncertainty >= HIGH_RISK
+                and not self.covered.issuperset(a.outputs)
             )
             order = (not a.mandatory, not neglected, -priority, a.key)
             if best is None or order < best:
@@ -238,6 +295,12 @@ class Scheduler:
                 "remaining_tokens": tokens,
             }
         )
+        if history is not None and self.adaptive:
+            self.log[-1].update(
+                prior=round(selected.uncertainty, 6),
+                weight=round(history.weight(selected), 6),
+                observations=history.checks[history.group(selected)],
+            )
         return selected
 
     def observe(self, a: Action, seconds: float, tokens: int = 0) -> None:

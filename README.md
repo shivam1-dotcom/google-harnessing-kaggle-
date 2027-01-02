@@ -67,7 +67,9 @@ The model adapter validates the entire streamed choice before tool dispatch. It 
 | D | Independent, risk ordered | Affected descendants |
 | E, default | Independent, fixed order | Affected descendants |
 
-D is experimental. Its heuristic can spend scarce reads on the wrong inputs when source hints are misleading. The default protects mandatory checks and avoids rebuilding unrelated branches. On every arm a reviewer can request `review_inputs` and propose a change with primary evidence. A proposal alone cannot authorize replacement.
+D is experimental. Suppose readings with two source references mostly agree with the proposed calculation, while readings with one reference repeatedly disagree. After each independent check, [the scheduler](axiom/control.py) adjusts the order for comparable readings left in this scan. Repeated evidence and unresolved checks add no votes. It discards the counts at the end of the scan. These [ranking weights](tests/test_source_feedback.py) are heuristics and can still direct scarce time to the wrong inputs.
+
+The reviewer checks every required source and returns decisions in plan order. The default E keeps the plan order during reading too. On every arm a reviewer can request `review_inputs` and propose a change with primary evidence. A proposal alone cannot authorize replacement.
 
 ## Working from evidence
 

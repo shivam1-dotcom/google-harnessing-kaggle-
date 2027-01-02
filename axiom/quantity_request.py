@@ -735,8 +735,7 @@ async def checked_offer(io, budget, policy, blocks, spec, required=None):
         return None
     project = Project(io, budget, policy)
     project.plan(**plan)
-    await project.scan()
-    checks, decisions = project.source_checks()
+    checks, decisions = await project.scan()
     if project.source_versions != versions or not complete(checks):
         return None
     if project.coordinate_checks()[1] or project.conditions(spec.path):

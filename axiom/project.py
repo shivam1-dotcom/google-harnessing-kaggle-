@@ -31,7 +31,7 @@ from .checks.sources import (
     verify_source,
 )
 from .checks.steady import bind_steady
-from .control import Action, Budget, Scheduler, StopRule
+from .control import Action, Budget, ReviewHistory, Scheduler, StopRule
 from .evidence import (
     Calculation,
     Deliverable,
@@ -681,8 +681,7 @@ class Project:
 
     async def verify_issue(self):
         """Honor an explicit no-draft condition on the first real destination."""
-        await self.scan()
-        _, decisions = self.source_checks()
+        _, decisions = await self.scan()
         if self.coordinate_checks()[1]:
             raise ValueError("output withheld because coordinate frames are unresolved")
         linked = set()
@@ -839,12 +838,14 @@ class Project:
             req = stable("req", path)
             self.graph.put(replace(self.graph.nodes[req], status="PASS"))
 
-    async def scan(self) -> None:
+    async def scan(self) -> tuple[list[Check], dict]:
         # A fresh read after saving. Only locators and bytes reach the primary parser.
         self.incomplete.clear()
         self.evidence.clear()
         reader = self.primary_reader(self.readings)
         self.observers.clear()
+        reviews = {}
+        history = ReviewHistory() if self.schedule.adaptive else None
         # The plan's inputs and output paths are fixed during this scan.
         # Costs, coverage and remaining resources still change after each read.
         pending = {}
@@ -864,6 +865,7 @@ class Project:
                 list(pending.values()),
                 self.budget.left - self.budget.reserve,
                 self.budget.token_cap - self.budget.spent,
+                history=history,
             )
             key = action.key
             del pending[key]
@@ -895,6 +897,16 @@ class Project:
                         self.graph.link(first, "conflicts-with", last)
                 observed.append(reading)
             self.evidence[key] = observed
+            # The value enters only after all primary reads for this action.
+            check, decision = self.check_reading(key, action.outputs)
+            reviews[key] = check, decision
+            if history is not None and check.state in (State.PASS, State.FAIL):
+                witnesses = {
+                    (r.source.lineage, r.field, r.entity)
+                    for r in observed
+                    if r.source.id in decision.proven
+                }
+                history.record(action, disputed=check.state == State.FAIL, witnesses=witnesses)
             self.schedule.observe(action, perf_counter() - start)
         self.source_versions = {path: sha(data) for path, data in reader.blocks.items()}
         if self.template_versions:
@@ -902,6 +914,8 @@ class Project:
             for spec in self.specs.values():
                 if "_form" in spec:
                     self.observers.setdefault(spec["template"], set()).add(spec["_form"].identity)
+        # Report in plan order regardless of when each source was checked.
+        return [reviews[k][0] for k in self.readings], {k: reviews[k][1] for k in self.readings}
 
     def begin_review(self) -> None:
         """Keep an interrupted review conservative until every read has returned."""
@@ -997,16 +1011,19 @@ class Project:
         self.graph.unconfirmed = uncertain
         return review
 
+    def check_reading(self, key, outputs):
+        return verify_source(
+            self.facts[key],
+            self.evidence.get(key, []),
+            outputs,
+            incomplete=key in self.incomplete,
+        )
+
     def source_checks(self) -> tuple[list[Check], dict]:
         outcomes = []
         decisions = {}
         for key in self.readings:
-            check, decision = verify_source(
-                self.facts[key],
-                self.evidence.get(key, []),
-                self.graph.review_outputs(key),
-                incomplete=key in self.incomplete,
-            )
+            check, decision = self.check_reading(key, self.graph.review_outputs(key))
             decisions[key] = decision
             outcomes.append(check)
         return outcomes, decisions
@@ -1174,11 +1191,10 @@ class Project:
         old_sources = self.source_versions
         if proposals and (not complete(saved_checks) or actual != self.saved):
             raise Regression("review requires the previous verified files")
-        await self.scan()
+        sources, decisions = await self.scan()
         if self.drawing_sources:
             if any(self.source_versions.get(p) != h for p, h in self.drawing_sources.items()):
                 raise Regression("geometry inputs changed after the initial observation")
-        sources, decisions = self.source_checks()
         frames, blocked = self.coordinate_checks()
         if proposals:
             if blocked.intersection(proposals):
